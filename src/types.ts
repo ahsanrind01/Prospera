@@ -156,6 +156,8 @@ export interface RawLeadData {
   googleMapsUrl?: string;
   thumbnailUrl?: string;
   discoverySource?: 'apify_google_maps' | 'geoapify_fallback' | 'geoapify' | 'social_first' | 'web_search';
+  discoveryQuery?: string;
+  discoveryEvidence?: string[];
   socialProfile?: {
     platform: 'instagram' | 'facebook';
     followerCount?: number;

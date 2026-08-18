@@ -83,7 +83,8 @@ export function assessCommercialEligibility(
   const evidence: string[] = [];
   const isEducation = /school|academy|education|university|college|institute|tuition|tutor|preschool|kindergarten/.test(identityText);
 
-  const publicMarker = PUBLIC_ENTITY_MARKERS.find((marker) => text.includes(marker));
+  const hasMarker = (marker: string) => new RegExp(`(?:^|\\s)${marker.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}(?:$|\\s)`, 'i').test(text);
+  const publicMarker = PUBLIC_ENTITY_MARKERS.find(hasMarker);
   if (publicMarker || /\.(gov|gob|govt)(\.|$)/i.test(website || '')) {
     const reason = publicMarker
       ? `Explicit public-sector marker: ${publicMarker}`
@@ -110,7 +111,7 @@ export function assessCommercialEligibility(
     };
   }
 
-  const nonprofitMarker = NONPROFIT_MARKERS.find((marker) => text.includes(marker));
+  const nonprofitMarker = NONPROFIT_MARKERS.find(hasMarker);
   if (nonprofitMarker) {
     return {
       entityType: 'nonprofit',
@@ -394,9 +395,17 @@ export function mapApifyResultToRawLead(
     googleMapsUrl: item.url || item.googleMapsUrl,
     thumbnailUrl: item.imageUrl || item.thumbnailUrl || item.image,
     discoverySource: 'apify_google_maps',
+    discoveryEvidence: [address, phone, website || '', item.url || item.googleMapsUrl || ''].filter(Boolean),
   };
 
   return annotateLeadEligibility(rawLead);
+}
+
+function isAddressInRequestedCity(address: string, requestedCity: string): boolean {
+  if (!address || !requestedCity) return true;
+  const cityName = requestedCity.split(',')[0].trim().toLowerCase();
+  if (!cityName) return true;
+  return address.toLowerCase().includes(cityName);
 }
 
 /**
@@ -408,9 +417,9 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
   const { category, city, limit = 4 } = input;
 
   const apifyToken = process.env.APIFY_API_TOKEN?.trim();
-  const maxQueries = parseInt(process.env.APIFY_MAX_QUERIES_PER_CATEGORY || '3', 10);
+  const maxQueries = Math.max(1, Math.min(parseInt(process.env.APIFY_MAX_QUERIES_PER_CATEGORY || '1', 10), 5));
   const maxResultsPerQuery = parseInt(
-    process.env.APIFY_MAX_RESULTS_PER_QUERY || process.env.APIFY_MAX_RESULTS_PER_SEARCH || '30',
+    process.env.APIFY_MAX_RESULTS_PER_QUERY || process.env.APIFY_MAX_RESULTS_PER_SEARCH || '15',
     10
   );
   const perQueryCost = apifyBudgetTracker.estimateCost(maxResultsPerQuery);
@@ -418,25 +427,24 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
   // 1. Apify Google Maps Discovery (Primary Source)
   if (apifyToken) {
     try {
-      // 4a. Category Expansion
-      const categoryTerms = await expandCategoryToQueries(category);
+      // Spend the first paid query on the exact request. Only diversify after
+      // that, so a small monthly budget is not consumed by overlapping areas.
+      const categoryTerms = maxQueries > 1 ? await expandCategoryToQueries(category) : [category];
+      const subAreas = maxQueries > 1 ? await getCitySubAreas(city) : [city];
 
-      // 4b. Geo Sub-Areas
-      const subAreas = await getCitySubAreas(city);
-
-      // 4c. Cartesian product capped at maxQueries
-      // Prioritize unmodified category paired with each sub-area first
       const queryCandidates: { term: string; area: string }[] = [];
-      for (const area of subAreas) {
-        if (queryCandidates.length >= maxQueries) break;
-        queryCandidates.push({ term: category, area });
-      }
+      queryCandidates.push({ term: category, area: city });
 
       // Fill remaining query budget slots with category variants against primary city
       for (const term of categoryTerms) {
         if (queryCandidates.length >= maxQueries) break;
         if (term.toLowerCase() === category.toLowerCase()) continue;
         queryCandidates.push({ term, area: city });
+      }
+
+      for (const area of subAreas) {
+        if (queryCandidates.length >= maxQueries) break;
+        if (area.toLowerCase() !== city.toLowerCase()) queryCandidates.push({ term: category, area });
       }
 
       logger.info(
@@ -449,27 +457,12 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
         '[Finder] Constructed cartesian Google Maps search queries'
       );
 
-      // 4d. Pre-calculate estimated cost and fit against budget
-      const runnableQueries = [...queryCandidates];
-      while (
-        runnableQueries.length > 0 &&
-        !apifyBudgetTracker.hasBudgetRemaining(runnableQueries.length * perQueryCost)
-      ) {
-        const skipped = runnableQueries.pop();
-        const currentSpend = apifyBudgetTracker.getCurrentMonthSpend();
-        const budgetCap = process.env.APIFY_MONTHLY_BUDGET_USD || '5';
-        logger.warn(
-          { skippedQuery: `${skipped?.term} in ${skipped?.area}`, currentSpend, budgetCap },
-          `Apify query skipped: monthly budget exhausted ($${currentSpend}/$${budgetCap} USD used)`
-        );
-      }
-
-      if (runnableQueries.length > 0) {
+      if (queryCandidates.length > 0) {
         const apifyLeads: RawLeadData[] = [];
 
-        // 4e. Run each remaining query sequentially
-        for (const { term, area } of runnableQueries) {
-          if (!apifyBudgetTracker.hasBudgetRemaining(perQueryCost)) {
+        for (const { term, area } of queryCandidates) {
+          const reservationId = apifyBudgetTracker.tryReserve(perQueryCost);
+          if (!reservationId) {
             logger.warn({ term, area }, '[Finder] Mid-run budget limit reached, stopping further queries');
             break;
           }
@@ -477,11 +470,18 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
           try {
             logger.info({ term, area, maxResultsPerQuery }, '[Finder] Executing Apify Google Maps query');
             const { results, costUsd } = await runGoogleMapsActor(term, area, maxResultsPerQuery);
-            apifyBudgetTracker.recordSpend(costUsd);
+            apifyBudgetTracker.settleReservation(reservationId, costUsd);
 
-            // 4f. Map and deduplicate leads across queries
             for (const item of results) {
-              const lead = mapApifyResultToRawLead(item, area, category);
+              const itemAddress = item.address || item.formattedAddress || '';
+              if (!isAddressInRequestedCity(itemAddress, city)) {
+                logger.info({ name: item.title || item.name, address: itemAddress, city }, '[Finder] Rejected Apify result outside requested city');
+                continue;
+              }
+              const lead = mapApifyResultToRawLead(item, city, category);
+              lead.discoveryQuery = `${term} in ${area}`;
+              const categoryCheck = validateCategoryRelevance(item.categories || [], '', lead.name, category);
+              if (categoryCheck.isDisqualified) continue;
               if (
                 lead.commercialEligibility !== 'excluded' &&
                 lead.name &&
@@ -491,6 +491,9 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
               }
             }
           } catch (queryErr: any) {
+            // A failed actor may still incur provider-side usage; retain the
+            // conservative estimate so failures cannot create free retries.
+            apifyBudgetTracker.settleReservation(reservationId, perQueryCost);
             logger.warn(
               { err: queryErr.message || String(queryErr), term, area },
               '[Finder] Apify query failed, proceeding with remaining queries'
@@ -500,13 +503,21 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
 
         if (apifyLeads.length > 0) {
           logger.info(
-            { totalDiscovered: apifyLeads.length, queriesExecuted: runnableQueries.length },
+            { totalDiscovered: apifyLeads.length, queriesExecuted: queryCandidates.length },
             '[Finder] Apify discovery successful across query set'
           );
 
-          // Social enrichment pass
+          // Do not spend optional social credits on the whole Maps result set.
+          // Keep only a small, useful candidate buffer for downstream agents.
+          apifyLeads.sort((a, b) =>
+            Number(Boolean(b.phone)) - Number(Boolean(a.phone)) ||
+            Number(Boolean(b.website)) - Number(Boolean(a.website)) ||
+            (b.userRatingsTotal || 0) - (a.userRatingsTotal || 0)
+          );
+          const candidateBuffer = apifyLeads.slice(0, Math.max(limit * 2, 5));
+
           const enrichedWithSocial: RawLeadData[] = [];
-          for (const l of apifyLeads) {
+          for (const l of candidateBuffer) {
             const enriched = await enrichLeadWithApifySocial(l);
             enrichedWithSocial.push(enriched);
           }
@@ -654,7 +665,9 @@ export function validateCategoryRelevance(
     .map((c) => c.trim().toLowerCase())
     .filter(Boolean);
 
-  const targetPrefixes = targetCategories.map((c) => c.split('.')[0]);
+  const genericTaxonomies = new Set(['commercial', 'service', 'healthcare', 'catering', 'office', 'leisure', 'accommodation']);
+  const specificTargetCategories = targetCategories.filter((c) => !genericTaxonomies.has(c));
+  const targetPrefixes = specificTargetCategories.map((c) => c.split('.')[0]);
 
   // If candidate has categories from Geoapify
   if (Array.isArray(candidateCategories) && candidateCategories.length > 0) {
@@ -677,7 +690,7 @@ export function validateCategoryRelevance(
 
     // Check for positive taxonomy overlap
     const hasDirectMatch = normCandidateCats.some((cc) =>
-      targetCategories.some((tc) => cc === tc || cc.startsWith(tc) || tc.startsWith(cc))
+      specificTargetCategories.some((tc) => cc === tc || cc.startsWith(tc) || tc.startsWith(cc))
     );
 
     const hasPrefixMatch = normCandidateCats.some((cc) => {
@@ -938,6 +951,11 @@ async function searchGeoapifyPlaces(
         detailedProps.formatted ||
         props.formatted ||
         `${props.address_line1 ? props.address_line1 + ', ' : ''}${city}`;
+
+      if (!isAddressInRequestedCity(formattedAddress, city)) {
+        logger.info({ name: businessName, address: formattedAddress, city }, '[Finder] Rejected Geoapify result outside requested city');
+        continue;
+      }
 
       const featCategories: string[] = detailedProps.categories || props.categories || [];
       const catCheck = validateCategoryRelevance(featCategories, geoCategories, businessName, category);

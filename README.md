@@ -31,7 +31,9 @@ Prospera uses **Apify's Google Maps Scraper** (`compass/crawler-google-places`) 
    APIFY_API_TOKEN="apify_api_..."
    APIFY_GOOGLE_MAPS_ACTOR_ID="compass/crawler-google-places"
    APIFY_MONTHLY_BUDGET_USD="5"
-   APIFY_MAX_RESULTS_PER_SEARCH="30"
+   APIFY_MAX_RESULTS_PER_SEARCH="15"
+   APIFY_MAX_QUERIES_PER_CATEGORY="1"
+   APIFY_ALLOW_BACKFILL="false"
    ```
 
 ### Budget Guard & Fallback Behavior
@@ -65,4 +67,3 @@ Prospera supports optional local Instagram profile scraping via [Instaloader](ht
 
 > [!WARNING]
 > **Account Safety Warning**: Always use a **secondary, throwaway Instagram account** when generating a session file for automated scraping. **NEVER** use a personal or primary business account, as Instagram automation can result in rate limits or action blocks on the logged-in account.
-

@@ -19,6 +19,7 @@ interface LiveTraceFeedProps {
   events: TraceEvent[];
   activeRunId?: string;
   onSelectLead?: (leadId: string) => void;
+  compact?: boolean;
 }
 
 const AGENT_CONFIG: Record<
@@ -69,7 +70,7 @@ const AGENT_CONFIG: Record<
   },
 };
 
-export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, onSelectLead }) => {
+export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, onSelectLead, compact }) => {
   const [filterAgent, setFilterAgent] = useState<string>('all');
   const [expandedEvents, setExpandedEvents] = useState<Record<string, boolean>>({});
   const [autoScroll, setAutoScroll] = useState(true);
@@ -100,17 +101,17 @@ export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, onSelectLe
   };
 
   return (
-    <div className="bg-white border border-[#E6E0D4] rounded-3xl p-7 sm:p-8" id="live-trace-panel">
+    <div className={`bg-white border border-[#E6E0D4] ${compact ? 'rounded-2xl p-4 sm:p-5' : 'rounded-3xl p-7 sm:p-8'}`} id="live-trace-panel">
       {/* Panel Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-6 mb-6 border-b border-[#F0EBE0]">
-        <div className="flex items-center gap-3.5">
-          <div className="h-9 w-9 rounded-full bg-[#E9EEF2] border border-[#CAD8E2] flex items-center justify-center text-[#5C7690]">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 mb-4 border-b border-[#F0EBE0]">
+        <div className="flex items-center gap-3">
+          <div className="h-8 w-8 rounded-full bg-[#E9EEF2] border border-[#CAD8E2] flex items-center justify-center text-[#5C7690] shrink-0">
             <Activity className="h-4 w-4" strokeWidth={1.75} />
           </div>
           <div>
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h3 className="text-[19px] font-serif font-medium text-[#2C2924]">
-                Live Agent Activity Stream
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className={`${compact ? 'text-[15px]' : 'text-[19px]'} font-serif font-medium text-[#2C2924]`}>
+                Live Agent Activity
               </h3>
               <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#E9F0E9] text-[#4B6B53] text-[11px] font-medium">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#5B7F63] pulse-dot" />

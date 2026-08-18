@@ -14,6 +14,7 @@ import {
 interface SearchFormProps {
   onStartRun: (category: string, city: string, limit: number) => Promise<void>;
   isLoading: boolean;
+  compact?: boolean;
 }
 
 // Research-backed high-converting B2B niches ranked by cold email reply rates & deal size
@@ -142,7 +143,7 @@ export const COUNTRIES_AND_CITIES: Record<
   },
 };
 
-export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading }) => {
+export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, compact }) => {
   const [selectedIndustry, setSelectedIndustry] = useState(
     HIGH_CONVERTING_INDUSTRIES[0].items[0].name
   );
@@ -195,22 +196,24 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading })
   };
 
   return (
-    <div className="bg-white border border-[#E6E0D4] rounded-3xl p-7 sm:p-8" id="search-form-card">
-      <div className="pb-6 mb-6 border-b border-[#F0EBE0] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <div className={`bg-white border border-[#E6E0D4] ${compact ? 'rounded-2xl p-4 sm:p-5' : 'rounded-3xl p-7 sm:p-8'}`} id="search-form-card">
+      <div className={`pb-4 mb-4 border-b border-[#F0EBE0] flex flex-col gap-2 ${compact ? '' : 'sm:flex-row sm:items-center sm:justify-between'}`}>
         <div>
-          <h2 className="text-[19px] font-serif font-medium text-[#2C2924]">
-            Find businesses worth reaching out to
+          <h2 className={`${compact ? 'text-[16px]' : 'text-[19px]'} font-serif font-medium text-[#2C2924]`}>
+            Find businesses worth reaching out
           </h2>
-          <p className="text-[13px] text-[#8C8478] mt-1.5 leading-relaxed max-w-2xl">
-            Target high-ticket local service niches with proven high email conversion rates. We audit their digital presence, evaluate true need, and draft personalized outreach.
-          </p>
+          {!compact && (
+            <p className="text-[13px] text-[#8C8478] mt-1.5 leading-relaxed max-w-2xl">
+              Target high-ticket local service niches with proven high email conversion rates. We audit their digital presence, evaluate true need, and draft personalized outreach.
+            </p>
+          )}
         </div>
 
         <button
           type="button"
           onClick={pickRandomNiche}
           disabled={isLoading}
-          className="self-start sm:self-auto px-3.5 py-1.5 rounded-full border border-[#E6E0D4] bg-[#FAF8F4] hover:bg-[#F4F1EA] text-[12px] font-medium text-[#58524A] flex items-center gap-1.5 transition-colors shrink-0"
+          className="self-start px-3 py-1 rounded-full border border-[#E6E0D4] bg-[#FAF8F4] hover:bg-[#F4F1EA] text-[11.5px] font-medium text-[#58524A] flex items-center gap-1.5 transition-colors shrink-0"
           title="Pick another top converting niche"
         >
           <Sparkles className="h-3.5 w-3.5 text-[#5B7F63]" />
@@ -218,8 +221,8 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading })
         </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className={compact ? 'flex flex-col gap-3.5' : 'grid grid-cols-1 md:grid-cols-12 gap-4'}>
           {/* 1. Industry / Category Dropdown */}
           <div className="md:col-span-5 space-y-1.5">
             <div className="flex items-center justify-between">

@@ -329,7 +329,8 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
     }
 
     // Backfill if too many candidates were filtered out as already-seen (less than 2x limit)
-    if (freshCandidates.length < run.limit * 2 && !rawLeads.some((l) => l.isSynthetic)) {
+    const allowPaidBackfill = process.env.APIFY_ALLOW_BACKFILL === 'true';
+    if (allowPaidBackfill && freshCandidates.length < run.limit * 2 && !rawLeads.some((l) => l.isSynthetic)) {
       emitTrace({
         runId,
         agent: 'finder',
@@ -878,7 +879,6 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
             message: `Lead "${raw.name}" qualified at ${finalScore}/100 but requires identity/category verification before drafting.`,
             data: { verificationRequired: true, reasons: raw.verificationReasons || [] },
           });
-          qualifiedCount++;
           continue;
         }
 

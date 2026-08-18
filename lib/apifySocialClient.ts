@@ -100,7 +100,9 @@ export async function scrapeInstagramProfile(
 
   if (!cleanHandle) return null;
 
-  const isLiveTest = process.env.RUN_LIVE_APIFY_TESTS === 'true';
+  const isLiveTest =
+    process.env.RUN_LIVE_APIFY_TESTS === 'true' ||
+    (process.env.NODE_ENV === 'production' && process.env.APIFY_USE_MOCKS !== 'true');
 
   if (!isLiveTest) {
     logger.info(
@@ -217,7 +219,9 @@ export async function scrapeFacebookPage(
 
   if (!cleanHandle) return null;
 
-  const isLiveTest = process.env.RUN_LIVE_APIFY_TESTS === 'true';
+  const isLiveTest =
+    process.env.RUN_LIVE_APIFY_TESTS === 'true' ||
+    (process.env.NODE_ENV === 'production' && process.env.APIFY_USE_MOCKS !== 'true');
 
   if (!isLiveTest) {
     logger.info(

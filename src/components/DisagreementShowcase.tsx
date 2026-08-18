@@ -16,6 +16,7 @@ import { LeadRecord } from '../types';
 interface DisagreementShowcaseProps {
   leads: LeadRecord[];
   onSelectLead: (leadId: string) => void;
+  compact?: boolean;
 }
 
 interface DateGroup {
@@ -25,7 +26,7 @@ interface DateGroup {
   leads: LeadRecord[];
 }
 
-export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ leads, onSelectLead }) => {
+export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ leads, onSelectLead, compact }) => {
   const disagreedLeads = leads.filter((l) => l.arbiter && !l.arbiter.agrees);
 
   // Group disagreed leads by date (Today first, then descending chronological order)
@@ -104,25 +105,27 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
   }
 
   return (
-    <div className="bg-white border border-[#D9CADD] rounded-3xl p-7 sm:p-8" id="disagreement-showcase-panel">
+    <div className={`bg-white border border-[#D9CADD] ${compact ? 'rounded-2xl p-4 sm:p-5' : 'rounded-3xl p-7 sm:p-8'}`} id="disagreement-showcase-panel">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-5 mb-5 border-b border-[#F0EBE0]">
-        <div className="flex items-center gap-3.5">
-          <div className="h-9 w-9 rounded-full bg-[#EFE9F0] border border-[#D9CADD] flex items-center justify-center text-[#7A6683]">
+      <div className="flex flex-col gap-2 pb-4 mb-4 border-b border-[#F0EBE0]">
+        <div className="flex items-center gap-3">
+          <div className="h-8 w-8 rounded-full bg-[#EFE9F0] border border-[#D9CADD] flex items-center justify-center text-[#7A6683] shrink-0">
             <Scale className="h-4 w-4" strokeWidth={1.75} />
           </div>
           <div>
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h3 className="text-[16px] font-serif font-medium text-[#2C2924]">
-                Second opinions worth a look
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className={`${compact ? 'text-[15px]' : 'text-[16px]'} font-serif font-medium text-[#2C2924]`}>
+                Second opinion worth a look
               </h3>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#EFE9F0] text-[#7A6683]">
-                {disagreedLeads.length} {disagreedLeads.length === 1 ? 'lead' : 'leads'} across {dateGroups.length} {dateGroups.length === 1 ? 'date' : 'dates'}
+              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#EFE9F0] text-[#7A6683]">
+                {disagreedLeads.length} {disagreedLeads.length === 1 ? 'lead' : 'leads'}
               </span>
             </div>
-            <p className="text-[13px] text-[#8C8478] mt-1">
-              A second, more skeptical pass revised the score on these leads. Organized by discovery date folders.
-            </p>
+            {!compact && (
+              <p className="text-[13px] text-[#8C8478] mt-1">
+                A second, more skeptical pass revised the score on these leads. Organized by discovery date folders.
+              </p>
+            )}
           </div>
         </div>
       </div>

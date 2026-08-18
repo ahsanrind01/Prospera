@@ -8,7 +8,7 @@ import { LeadDetailModal } from './components/LeadDetailModal';
 import { SalesDashboardModal } from './components/SalesDashboardModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LeadRecord, LeadStatus, RunRecord, TraceEvent } from './types';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, Search, Scale, Activity, ChevronDown, ChevronUp } from 'lucide-react';
 
 export default function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -18,6 +18,10 @@ export default function App() {
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+
+  // Left sidebar tab selection: 'find' | 'second_opinion' | 'activity'
+  const [sidebarTab, setSidebarTab] = useState<'find' | 'second_opinion' | 'activity'>('find');
+  const [isActivityOpenInCockpit, setIsActivityOpenInCockpit] = useState(false);
 
   // Selected lead for detail modal
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
@@ -472,6 +476,8 @@ export default function App() {
     leads.some((l) => l.raw?.isSynthetic || l.isSynthetic)
   );
 
+  const disagreedLeadsCount = leads.filter((l) => l.arbiter && !l.arbiter.agrees).length;
+
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#2C2924] flex flex-col font-sans" id="prospera-app-root">
       {/* Top Header */}
@@ -483,11 +489,12 @@ export default function App() {
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenDashboard={() => setIsDashboardOpen(true)}
         onNewSearch={() => {
+          setSidebarTab('find');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
       />
 
-      {/* Persistent Demo Mode Banner — quiet notice, not an alarm */}
+      {/* Persistent Demo Mode Banner */}
       {isDemoMode && (
         <div
           id="demo-mode-warning-banner"
@@ -501,35 +508,141 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-5 sm:px-8 py-8 space-y-6">
-        {/* 1. Search & Pipeline Starter */}
-        <SearchForm onStartRun={handleStartRun} isLoading={isLoading} />
+      {/* Main Responsive Split Layout: 20% Sidebar Column + 80% Main Sales Intelligence Cockpit */}
+      <main className="flex-1 flex flex-col lg:flex-row w-full max-w-[1760px] mx-auto">
+        {/* Left Column Sidebar (~20-22% width on desktop) */}
+        <aside className="w-full lg:w-[26%] xl:w-[22%] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E6E0D4] bg-[#FAF8F4] p-4 sm:p-5 flex flex-col gap-4">
+          {/* Navigation Tabs Header */}
+          <div className="bg-[#F4EFDF] p-1 rounded-2xl flex items-center border border-[#E6E0D4] gap-1">
+            <button
+              type="button"
+              onClick={() => setSidebarTab('find')}
+              className={`flex-1 py-2 px-2 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all ${
+                sidebarTab === 'find'
+                  ? 'bg-white text-[#2C2924] shadow-sm font-semibold'
+                  : 'text-[#8C8478] hover:text-[#58524A]'
+              }`}
+            >
+              <Search className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Find</span>
+            </button>
 
-        {/* 2. Lead Pipeline Board (Cockpit Kanban & Table Views) */}
-        <LeadBoard
-          leads={leads}
-          runs={runs}
-          onSelectLead={handleSelectLead}
-          onApproveLead={handleApproveLead}
-          onRejectLead={handleRejectLead}
-          onSendLead={handleSendLead}
-          onBulkApprove={handleBulkApprove}
-          onBulkReject={handleBulkReject}
-          onBulkSend={handleBulkSend}
-          onUpdateOutcome={handleUpdateOutcome}
-          onFilteredLeadsChange={setActiveFilteredLeads}
-        />
+            <button
+              type="button"
+              onClick={() => setSidebarTab('second_opinion')}
+              className={`flex-1 py-2 px-1.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1 transition-all ${
+                sidebarTab === 'second_opinion'
+                  ? 'bg-white text-[#2C2924] shadow-sm font-semibold'
+                  : 'text-[#8C8478] hover:text-[#58524A]'
+              }`}
+            >
+              <Scale className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span className="truncate">2nd Opinion</span>
+              {disagreedLeadsCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[#EFE9F0] text-[#7A6683] font-semibold shrink-0">
+                  {disagreedLeadsCount}
+                </span>
+              )}
+            </button>
 
-        {/* 3. Live Agent Activity Stream (Full Width Panel) */}
-        <LiveTraceFeed
-          events={events}
-          activeRunId={activeRunId || undefined}
-          onSelectLead={handleSelectLead}
-        />
+            <button
+              type="button"
+              onClick={() => setSidebarTab('activity')}
+              className={`flex-1 py-2 px-2 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all ${
+                sidebarTab === 'activity'
+                  ? 'bg-white text-[#2C2924] shadow-sm font-semibold'
+                  : 'text-[#8C8478] hover:text-[#58524A]'
+              }`}
+            >
+              <Activity className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Activity</span>
+            </button>
+          </div>
 
-        {/* 4. Arbitration & Disagreement Showcase ("Second opinions worth a look") */}
-        <DisagreementShowcase leads={leads} onSelectLead={handleSelectLead} />
+          {/* Left Column Content according to selected tab */}
+          <div className="flex-1 space-y-4">
+            {sidebarTab === 'find' && (
+              <SearchForm onStartRun={handleStartRun} isLoading={isLoading} compact={true} />
+            )}
+
+            {sidebarTab === 'second_opinion' && (
+              <DisagreementShowcase leads={leads} onSelectLead={handleSelectLead} compact={true} />
+            )}
+
+            {sidebarTab === 'activity' && (
+              <LiveTraceFeed
+                events={events}
+                activeRunId={activeRunId || undefined}
+                onSelectLead={handleSelectLead}
+                compact={true}
+              />
+            )}
+          </div>
+        </aside>
+
+        {/* Right Main Screen: Sales Intelligence Cockpit (~78-80% width) */}
+        <section className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-6">
+          {/* Sales Intelligence Cockpit Board */}
+          <LeadBoard
+            leads={leads}
+            runs={runs}
+            onSelectLead={handleSelectLead}
+            onApproveLead={handleApproveLead}
+            onRejectLead={handleRejectLead}
+            onSendLead={handleSendLead}
+            onBulkApprove={handleBulkApprove}
+            onBulkReject={handleBulkReject}
+            onBulkSend={handleBulkSend}
+            onUpdateOutcome={handleUpdateOutcome}
+            onFilteredLeadsChange={setActiveFilteredLeads}
+          />
+
+          {/* Integrated Collapsible Agent Activity Panel in Cockpit */}
+          <div className="bg-white border border-[#E6E0D4] rounded-3xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="h-8 w-8 rounded-full bg-[#E9EEF2] border border-[#CAD8E2] flex items-center justify-center text-[#5C7690]">
+                  <Activity className="h-4 w-4" strokeWidth={1.75} />
+                </div>
+                <div>
+                  <h3 className="text-[15px] font-serif font-medium text-[#2C2924] flex items-center gap-2">
+                    <span>Live Agent Activity Stream</span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#E9F0E9] text-[#4B6B53] text-[10.5px] font-medium">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#5B7F63] animate-ping" />
+                      Live ({events.length})
+                    </span>
+                  </h3>
+                  <p className="text-[12px] text-[#8C8478]">
+                    Real-time execution log of search, enrichment, scoring, and drafting agents.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsActivityOpenInCockpit(!isActivityOpenInCockpit)}
+                className="px-3.5 py-1.5 rounded-full border border-[#E6E0D4] bg-[#FAF8F4] hover:bg-[#F4F1EA] text-[12px] font-medium text-[#58524A] flex items-center gap-1.5 transition-colors"
+              >
+                <span>{isActivityOpenInCockpit ? 'Collapse activity' : 'Expand live feed'}</span>
+                {isActivityOpenInCockpit ? (
+                  <ChevronUp className="h-3.5 w-3.5 text-[#8C8478]" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-[#8C8478]" />
+                )}
+              </button>
+            </div>
+
+            {isActivityOpenInCockpit && (
+              <div className="pt-3 border-t border-[#F0EBE0]">
+                <LiveTraceFeed
+                  events={events}
+                  activeRunId={activeRunId || undefined}
+                  onSelectLead={handleSelectLead}
+                />
+              </div>
+            )}
+          </div>
+        </section>
       </main>
 
       {/* Interactive Undo Toast Banner (Gap 5 Fix) */}

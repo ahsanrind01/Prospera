@@ -408,7 +408,9 @@ async function startServer() {
 
     const totalLeads = allLeads.length;
     const qualifiedLeads = allLeads.filter(
-      (l) => (l.finalScore ?? 0) >= 60 && !['rejected', 'failed'].includes(l.status)
+      (l) =>
+        (l.finalScore ?? 0) >= 60 &&
+        !['rejected', 'failed', 'verification_required'].includes(l.status)
     ).length;
     const p1Leads = allLeads.filter((l) => l.priority === 'P1' || l.scoring?.priority === 'P1').length;
     

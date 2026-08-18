@@ -29,6 +29,7 @@ export async function enrichLeadWithApifySocial(lead: RawLeadData): Promise<RawL
     return lead;
   }
 
+  let activeReservation: string | null = null;
   try {
     // 1. Try Instagram scraping first if handle resolved
     if (instagram) {
@@ -58,8 +59,11 @@ export async function enrichLeadWithApifySocial(lead: RawLeadData): Promise<RawL
       // (b) Fall back to Apify Instagram scrape if Instaloader returned null and Apify social enrichment is enabled
       if (isApifyEnabled && token) {
         const estimatedCost = apifyBudgetTracker.estimateCost(1);
-        if (apifyBudgetTracker.hasBudgetRemaining(estimatedCost)) {
+        activeReservation = apifyBudgetTracker.tryReserve(estimatedCost);
+        if (activeReservation) {
           const instaData = await scrapeInstagramProfile(instagram);
+          apifyBudgetTracker.settleReservation(activeReservation, 0);
+          activeReservation = null;
           if (instaData) {
             logger.info(
               { leadName: lead.name, handle: instagram, followers: instaData.followerCount },
@@ -85,10 +89,13 @@ export async function enrichLeadWithApifySocial(lead: RawLeadData): Promise<RawL
     }
 
     // 2. Try Facebook scraping if Facebook handle resolved, Instagram gave no result, and Apify social enrichment is enabled
-    if (facebook && isApifyEnabled && token) {
-      const estimatedCost = apifyBudgetTracker.estimateCost(1);
-      if (apifyBudgetTracker.hasBudgetRemaining(estimatedCost)) {
+      if (facebook && isApifyEnabled && token) {
+        const estimatedCost = apifyBudgetTracker.estimateCost(1);
+      activeReservation = apifyBudgetTracker.tryReserve(estimatedCost);
+      if (activeReservation) {
         const fbData = await scrapeFacebookPage(facebook);
+        apifyBudgetTracker.settleReservation(activeReservation, 0);
+        activeReservation = null;
         if (fbData) {
           logger.info(
             { leadName: lead.name, handle: facebook, followers: fbData.followerCount },
@@ -109,6 +116,7 @@ export async function enrichLeadWithApifySocial(lead: RawLeadData): Promise<RawL
       }
     }
   } catch (err: any) {
+    apifyBudgetTracker.settleReservation(activeReservation, 0);
     logger.warn({ err: err.message, leadName: lead.name }, '[SocialEnrichment] Social profile enrichment failed gracefully');
   }
 

@@ -57,11 +57,33 @@ export function isSyntheticPlaceId(placeId?: string | null): boolean {
 export function isDuplicateLead(a: RawLeadData, b: RawLeadData): boolean {
   if (!a.name || !b.name) return false;
 
+  const normalizePhone = (value: string = '') => value.replace(/\D/g, '');
+  const normalizeHost = (value: string | null) => {
+    if (!value) return '';
+    try {
+      return new URL(value).hostname.replace(/^www\./i, '').toLowerCase();
+    } catch {
+      return '';
+    }
+  };
+
+  if (a.placeId && b.placeId && !isSyntheticPlaceId(a.placeId) && a.placeId === b.placeId) return true;
+
   const normA = normalizeName(a.name);
   const normB = normalizeName(b.name);
 
   if (!normA || !normB || normA !== normB) {
-    return false;
+    // Contact identity can bridge branding/name variants, but only when it is
+    // not contradicted by a different physical GPS location.
+    const hasGpsA = typeof a.lat === 'number' && typeof a.lon === 'number';
+    const hasGpsB = typeof b.lat === 'number' && typeof b.lon === 'number';
+    if (hasGpsA && hasGpsB && calculateHaversineDistance(a.lat!, a.lon!, b.lat!, b.lon!) >= 150) return false;
+    const phoneA = normalizePhone(a.phone);
+    const phoneB = normalizePhone(b.phone);
+    if (phoneA.length >= 7 && phoneA === phoneB) return true;
+    const hostA = normalizeHost(a.website);
+    const hostB = normalizeHost(b.website);
+    return Boolean(hostA && hostA === hostB);
   }
 
   // 1. Stable, non-synthetic placeId match

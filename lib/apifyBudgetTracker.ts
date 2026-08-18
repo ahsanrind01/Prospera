@@ -3,6 +3,7 @@ import path from 'path';
 import { logger } from './logger';
 
 const BUDGET_FILE_PATH = path.join(process.cwd(), 'data', 'apify_budget.json');
+const activeReservations = new Map<string, number>();
 
 function getCurrentMonthKey(): string {
   const now = new Date();
@@ -60,6 +61,26 @@ export function recordSpend(amountUsd: number): void {
   );
 }
 
+/** Reserve estimated spend before starting an Apify request. */
+export function tryReserve(amountUsd: number): string | null {
+  if (amountUsd <= 0 || !hasBudgetRemaining(amountUsd + getReservedSpend())) return null;
+  const id = `apify_res_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  activeReservations.set(id, amountUsd);
+  return id;
+}
+
+export function getReservedSpend(): number {
+  let total = 0;
+  for (const amount of activeReservations.values()) total += amount;
+  return Number(total.toFixed(6));
+}
+
+export function settleReservation(reservationId: string | null, actualAmountUsd: number = 0): void {
+  if (!reservationId) return;
+  activeReservations.delete(reservationId);
+  if (actualAmountUsd > 0) recordSpend(actualAmountUsd);
+}
+
 /**
  * Rough cost estimate before running, using $5 per 1000 results baseline ($0.005 / result).
  */
@@ -85,4 +106,7 @@ export const apifyBudgetTracker = {
   estimateCost,
   hasBudgetRemaining,
   hasbudgetRemaining,
+  tryReserve,
+  getReservedSpend,
+  settleReservation,
 };
