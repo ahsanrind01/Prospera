@@ -1,0 +1,188 @@
+import { ApifyClient } from 'apify-client';
+import { logger } from './logger';
+
+export class ApifyRunError extends Error {
+  constructor(message: string, public readonly cause?: unknown) {
+    super(message);
+    this.name = 'ApifyRunError';
+  }
+}
+
+export interface ApifyOpeningHours {
+  day: string;
+  hours: string;
+}
+
+export interface ApifyMapsResult {
+  title?: string;
+  name?: string;
+  placeId?: string;
+  cid?: string;
+  id?: string;
+  address?: string;
+  formattedAddress?: string;
+  phone?: string;
+  website?: string;
+  location?: { lat?: number; lng?: number };
+  lat?: number;
+  lng?: number;
+  latitude?: number;
+  longitude?: number;
+  categoryName?: string;
+  categories?: string[];
+  totalScore?: number;
+  stars?: number;
+  rating?: number;
+  reviewsCount?: number;
+  userRatingsTotal?: number;
+  openingHours?: ApifyOpeningHours[] | any;
+  businessStatus?: 'OPERATIONAL' | 'CLOSED_TEMPORARILY' | 'CLOSED_PERMANENTLY' | string;
+  price?: string;
+  priceLevel?: string;
+  popularTimesHistogram?: any;
+  popularTimesLiveText?: string;
+  popularTimesLivePercent?: number;
+  popularTimesAvailable?: boolean;
+  url?: string;
+  googleMapsUrl?: string;
+  imageUrl?: string;
+  thumbnailUrl?: string;
+  image?: string;
+  [key: string]: any;
+}
+
+export interface ApifyRunResponse {
+  results: ApifyMapsResult[];
+  costUsd: number;
+}
+
+import fs from 'fs';
+import path from 'path';
+
+/**
+ * Runs the Apify Google Maps Scraper actor ("compass/crawler-google-places") with budget-safe options.
+ * Returns dataset items along with actual run cost in USD.
+ * Defaults to mocked fixture data ($0 cost) unless RUN_LIVE_APIFY_TESTS=true is explicitly set.
+ * Throws ApifyRunError on failure.
+ */
+export async function runGoogleMapsActor(
+  searchQuery: string,
+  city: string,
+  maxResults: number
+): Promise<ApifyRunResponse> {
+  const isLiveTest = process.env.RUN_LIVE_APIFY_TESTS === 'true';
+
+  if (!isLiveTest) {
+    logger.info(
+      { searchQuery, city, maxResults },
+      '[Apify:MOCK] Using mocked fixture response for Google Maps actor (cost $0)'
+    );
+    try {
+      const fixturePath = path.join(process.cwd(), 'eval', 'fixtures', 'apifyMapsSample.json');
+      if (fs.existsSync(fixturePath)) {
+        const raw = fs.readFileSync(fixturePath, 'utf-8');
+        const items = JSON.parse(raw) as ApifyMapsResult[];
+        return {
+          results: items.slice(0, maxResults),
+          costUsd: 0,
+        };
+      }
+    } catch (err: any) {
+      logger.warn({ err: err.message }, '[Apify:MOCK] Error reading maps fixture, returning fallback mock');
+    }
+    return {
+      results: [
+        {
+          title: `${searchQuery} Specialist`,
+          placeId: `mock_${city.toLowerCase().replace(/\s+/g, '_')}_1`,
+          address: `123 Main St, ${city}`,
+          phone: '+1 303-555-0100',
+          website: 'https://www.exampledentistry.com',
+          location: { lat: 39.7392, lng: -104.9903 },
+          totalScore: 4.8,
+          reviewsCount: 150,
+          categories: [searchQuery],
+          businessStatus: 'OPERATIONAL',
+          openingHours: [{ day: 'Monday', hours: '8:00 AM - 5:00 PM' }],
+          url: `https://maps.google.com/?q=${encodeURIComponent(searchQuery)}`,
+        },
+      ],
+      costUsd: 0,
+    };
+  }
+
+  const token = process.env.APIFY_API_TOKEN;
+  const actorId = process.env.APIFY_GOOGLE_MAPS_ACTOR_ID || 'compass/crawler-google-places';
+
+
+  if (!token) {
+    throw new ApifyRunError('APIFY_API_TOKEN is not set in environment');
+  }
+
+  try {
+    const client = new ApifyClient({ token });
+    logger.info({ searchQuery, city, maxResults, actorId }, '[Apify] Starting Google Maps Scraper actor');
+
+    // Start actor run with input parameters
+    const run = await client.actor(actorId).call(
+      {
+        searchStringsArray: [`${searchQuery} in ${city}`],
+        maxCrawledPlacesPerSearch: maxResults,
+        language: 'en',
+        exportPlaceUrls: false,
+        scrapeReviewsPersonalData: false,
+      },
+      { waitSecs: 120 }
+    );
+
+    if (!run || !run.id) {
+      throw new ApifyRunError('Failed to start Apify actor run or invalid run response received');
+    }
+
+    let finishedRun = run;
+    if (
+      run.status !== 'SUCCEEDED' &&
+      run.status !== 'FAILED' &&
+      run.status !== 'TIMED-OUT' &&
+      run.status !== 'ABORTED'
+    ) {
+      finishedRun = await client.run(run.id).waitForFinish({ waitSecs: 120 });
+    }
+
+    if (finishedRun.status !== 'SUCCEEDED') {
+      throw new ApifyRunError(
+        `Apify actor run failed with status "${finishedRun.status}"${
+          finishedRun.statusMessage ? `: ${finishedRun.statusMessage}` : ''
+        }`
+      );
+    }
+
+    const defaultDatasetId = finishedRun.defaultDatasetId;
+    if (!defaultDatasetId) {
+      throw new ApifyRunError('Apify run completed but defaultDatasetId is missing');
+    }
+
+    const datasetClient = client.dataset(defaultDatasetId);
+    const { items } = await datasetClient.listItems();
+
+    const costUsd =
+      typeof finishedRun.usageTotalUsd === 'number'
+        ? finishedRun.usageTotalUsd
+        : maxResults * 0.005;
+
+    logger.info(
+      { itemCount: items.length, costUsd, runId: finishedRun.id },
+      '[Apify] Actor run completed successfully'
+    );
+
+    return {
+      results: items as ApifyMapsResult[],
+      costUsd,
+    };
+  } catch (err: any) {
+    if (err instanceof ApifyRunError) {
+      throw err;
+    }
+    throw new ApifyRunError(`Apify execution error: ${err.message || String(err)}`, err);
+  }
+}

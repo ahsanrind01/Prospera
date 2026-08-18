@@ -1,0 +1,420 @@
+import { LLMClient } from '../lib/llmClient';
+import {
+  BuyerIntelligenceOutput,
+  EnrichmentOutput,
+  RawLeadData,
+  ScoringOutput,
+  ScoringBreakdown,
+  SalesPriority,
+} from '../src/types';
+import { getIndustryProfile } from '../lib/industryProfiles';
+import { computeWeightedTotal } from '../lib/scoringMath';
+import { Type } from '@google/genai';
+
+function clamp(val: any, min: number, max: number, fallback: number = min): number {
+  const num = typeof val === 'number' && !isNaN(val) ? val : Number(val);
+  if (isNaN(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+/**
+ * Deterministically computes evidence confidence (0-100) based purely on verified data availability.
+ * Rule-based, decoupled from opportunity score, and immune to model hallucinations.
+ */
+export function calculateEvidenceConfidence(
+  lead: RawLeadData,
+  enrichment: EnrichmentOutput,
+  buyerIntelligence?: BuyerIntelligenceOutput
+): number {
+  let confidence = 0;
+
+  // 1. Verified website audit & existence (up to 25 pts)
+  if (enrichment.websiteExistenceStatus === 'js_rendered_uncertain') {
+    // Unverifiable site due to bot protection or JS rendering — do not award verified website confidence
+  } else if (enrichment.hasWebsite && enrichment.websiteQuality !== 'none') {
+    confidence += 25;
+  } else if (!enrichment.hasWebsite && enrichment.signals.length > 0) {
+    confidence += 20; // verified lack of website
+  }
+
+  // 2. Direct, valid phone or WhatsApp number (up to 25 pts)
+  if (lead.phone && lead.phone.replace(/[^0-9+]/g, '').length >= 7) {
+    confidence += 20;
+    if (enrichment.detectedFeatures?.hasWhatsAppCta || enrichment.detectedSocials?.includes('WhatsApp')) {
+      confidence += 5;
+    }
+  }
+
+  // 3. Directory social proof & reputation corroborate business activity (up to 25 pts)
+  if (
+    (lead.socialProfile?.dataSource === 'apify' || lead.socialProfile?.dataSource === 'instaloader_local') &&
+    lead.socialProfile.followerCount !== undefined
+  ) {
+    if (lead.socialProfile.followerCount >= 2000) {
+      confidence += 25;
+    } else if (lead.socialProfile.followerCount >= 200) {
+      confidence += 20;
+    } else {
+      confidence += 15;
+    }
+  } else if (
+    lead.isEstimatedFromHeuristic &&
+    lead.discoverySource !== 'apify_google_maps' &&
+    lead.socialProfile?.dataSource !== 'apify' &&
+    lead.socialProfile?.dataSource !== 'instaloader_local'
+  ) {
+    // Heuristic estimates from social/web-search discovery award at most +10 (lowest directory tier)
+    if (lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null) {
+      confidence += 10;
+    }
+  } else if (lead.userRatingsTotal && lead.userRatingsTotal >= 10) {
+    confidence += 25;
+  } else if (lead.rating && lead.rating > 0) {
+    confidence += 15;
+  } else if (lead.userRatingsTotal && lead.userRatingsTotal > 0) {
+    confidence += 15;
+  } else if (lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null) {
+    confidence += 10;
+  }
+
+  // 4. Independently confirmed contact / email / decision maker data (up to 25 pts)
+  if (enrichment.detectedEmail) {
+    confidence += 15;
+  }
+  if (buyerIntelligence?.likelyDecisionMakerRole && buyerIntelligence.decisionMakerConfidence >= 60) {
+    confidence += 10;
+  } else if (enrichment.detectedSocials && enrichment.detectedSocials.length > 0) {
+    confidence += 5;
+  }
+
+  // 5. Commercial Intent & Budget Proxies
+  if (enrichment.detectedAdSpend === true) {
+    confidence += 15;
+  }
+  if (enrichment.hiringSignal === true) {
+    confidence += 10;
+  }
+
+  return Math.min(100, Math.max(10, confidence));
+}
+
+/**
+ * Computes deterministic Sales Priority (P1-P4, REJECT) based on opportunity score,
+ * evidence confidence, and business eligibility.
+ */
+export function calculateSalesPriority(
+  score: number,
+  confidence: number,
+  isDisqualified: boolean = false
+): SalesPriority {
+  if (isDisqualified || score < 30) return 'REJECT';
+  if (score >= 75 && confidence >= 60) return 'P1';
+  if (score >= 60) return 'P2';
+  if (score >= 45 || (score >= 75 && confidence < 60)) return 'P3';
+  return 'P4';
+}
+
+/**
+ * Upgraded Scoring Agent: Evaluates lead attractiveness using a strict 7-dimension 100-point sales opportunity model
+ * calibrated with dynamic industry profiles and budget weightings.
+ */
+export async function runScoringAgent(
+  lead: RawLeadData,
+  enrichment: EnrichmentOutput,
+  retryFeedbackOrIntelligence?: string | BuyerIntelligenceOutput,
+  retryFeedback?: string
+): Promise<ScoringOutput> {
+  const profile = getIndustryProfile(lead.category || '');
+  const buyerIntelligence: BuyerIntelligenceOutput | undefined =
+    typeof retryFeedbackOrIntelligence === 'object' ? retryFeedbackOrIntelligence : undefined;
+  const actualRetryFeedback =
+    typeof retryFeedbackOrIntelligence === 'string' ? retryFeedbackOrIntelligence : retryFeedback;
+
+  const popSignal =
+    lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null
+      ? `Estimated popularity: ${lead.estimatedPopularity}/100 (directory ranking metadata, NOT a verified Google review count)`
+      : lead.rating
+      ? `${lead.rating}★ (${lead.userRatingsTotal || 0} reviews)`
+      : 'No directory rating';
+
+  const buyerIntelText = buyerIntelligence
+    ? `\nBUYER & SALES INTELLIGENCE:
+- Business Maturity: ${buyerIntelligence.businessMaturity}
+- Decision Maker Archetype: ${buyerIntelligence.likelyDecisionMakerRole} (${buyerIntelligence.decisionMakerConfidence}% confidence)
+- Verified Buying Triggers: ${buyerIntelligence.buyingTriggers.join(', ')}
+- Commercial Problems: ${buyerIntelligence.commercialProblems.join('; ')}
+- Estimated Commercial Potential: ${buyerIntelligence.estimatedCommercialPotential}
+- Urgency: ${buyerIntelligence.urgency}
+- Strongest Sales Angle: "${buyerIntelligence.strongestSalesAngle}"`
+    : '';
+
+  const industryContextPrompt = profile
+    ? `\n==================================================
+INDUSTRY CONTEXT & SCORING CALIBRATION
+==================================================
+This lead is in the "${profile.categoryKeywords[0]}" vertical.
+Average project value: ${profile.avgDealSize.toUpperCase()}. Typical sales cycle: ${profile.typicalSalesCycle.toUpperCase()}.
+${profile.timingSeasonality ? `Peak buying seasonality months: [${profile.timingSeasonality.join(', ')}].` : ''}
+
+SCORING CALIBRATION:
+Because this is a ${profile.avgDealSize}-ticket industry, Viability and Reachability matter more than raw technical Need. A business with a decent website but strong commercial capacity is a better acquisition target than a broke business with zero web presence.`
+    : `\n==================================================
+INDUSTRY CONTEXT
+==================================================
+Standard general local service vertical. Score using standard baseline opportunity weights.`;
+
+  let prompt = `
+You are the SCORING agent for Prospera.
+Your objective is to answer:
+"How attractive is this business as a realistic website / digital client acquisition opportunity?"
+
+Evaluate this prospect across the 7-dimension 100-point Sales Opportunity model below.
+You MUST score each dimension individually before computing the total.
+${industryContextPrompt}
+
+==================================================
+100-POINT SALES OPPORTUNITY MODEL
+==================================================
+A. Website Opportunity (0–25 points) — How severe is their digital gap?
+   - 20-25: No website at all, or broken/unreachable domain for an active business.
+   - 13-19: Outdated, insecure HTTP only, broken mobile viewport, no booking/ordering, or stale copyright (>3 yrs).
+   - 6-12: Functional/decent website with minor gaps (weak SEO, missing lead capture).
+   - 0-5: Modern, high-converting, responsive website with active booking/e-commerce.
+
+B. Commercial Value (0–20 points) — How valuable is a website project to this specific business?
+   - 16-20: High customer lifetime value, high-ticket services (dental, clinics, legal, HVAC, luxury goods).
+   - 9-15: Moderate ticket or repeat local business (restaurants, bakeries, boutique fitness, auto repair).
+   - 0-8: Micro-transaction, non-commercial, or low margin businesses.
+
+C. Ability to Pay (0–15 points) — Estimated business stability & budget capacity (Inference)
+   - 12-15: Established physical footprint, high review volume (50+ reviews), multiple staff/locations.
+   - 6-11: Moderate signals, active trading, established presence.
+   - 0-5: Unverified directory stub, placeholder, dormant, or zero proof of customer volume.
+   * CAP RULE: If only estimated directory popularity without review proof, CAP Ability to Pay at <= 10/15.
+
+D. Buying Intent / Timing (0–15 points) — Reasons to act right now
+   - 12-15: Active buying triggers (active social followings without booking funnel, severe browser warning on emergency services, high review volume with no site).
+   - 6-11: Basic ongoing operations without acute urgency.
+   - 0-5: Dormant or zero apparent catalyst.
+
+E. Direct Reachability (0–10 points) — Presence of verified communication channels
+   - 9-10: Valid direct phone AND verified email or active WhatsApp.
+   - 5-8: Single reliable contact pathway (phone or WhatsApp).
+   - 0-4: Disconnected number, unverified directory placeholder, or generic info@ only.
+
+F. Decision-Maker Access (0–10 points) — Can we reach the actual buyer?
+   - 8-10: Owner-operated, founder, doctor/clinic owner, managing partner (direct access).
+   - 4-7: Manager / office staff layer requiring standard pitch routing.
+   - 0-3: Corporate hierarchy, large franchise, or enterprise procurement wall.
+
+G. Service Fit (0–5 points) — Match with agency website services
+   - 5: Perfect fit for landing page, conversion site, or booking/WhatsApp funnel.
+   - 3-4: Standard website project with minor custom requirements.
+   - 0-2: Out of scope (enterprise ERP, government public tender).
+
+==================================================
+HARD DETERMINISTIC GUARDRAILS
+==================================================
+- Government / Municipal / Public Sector: Set Service Fit <= 1, Decision Maker <= 1, and CAP total score <= 20.
+- Modern Excellent Website: Set Website Opportunity <= 4 and CAP total score <= 35.
+- Unverified / Dormant / Invalid Phone: Set Ability to Pay <= 4, Reachability <= 3.
+
+LEAD DETAILS:
+- Business: ${lead.name}
+- Category: ${lead.category || 'Local Business'}
+- Entity Type: ${lead.entityType || 'unknown'}
+- Commercial Eligibility: ${lead.commercialEligibility || 'unknown'} (${lead.eligibilityConfidence ?? 0}% confidence)
+- Eligibility Reasons: ${(lead.eligibilityReasons || []).join('; ') || 'None recorded'}
+- Address: ${lead.address}
+- Phone: ${lead.phone || 'None listed'}
+- Website: ${lead.website || 'None'}
+- Sourcing Signals: ${popSignal}
+
+ENRICHMENT FINDINGS:
+- Has Website: ${enrichment.hasWebsite} (Status: ${enrichment.websiteExistenceStatus || 'exists'})
+- Website Quality: ${enrichment.websiteQuality}
+- SSL: ${enrichment.sslStatus || 'none'}
+- Mobile Optimized: ${enrichment.mobileOptimizedHint ? 'Yes' : 'No'}
+- Booking/Payment Present: ${enrichment.hasBookingOrPayment ? 'Yes' : 'No'}
+- Verified Contact Email: ${enrichment.detectedEmail || 'None'}
+- Commercial Gaps: ${enrichment.commercialGaps?.join('; ') || 'None'}
+- Key Signals:
+${enrichment.signals.map((s) => `  * ${s}`).join('\n')}
+- Summary: ${enrichment.summary}
+${buyerIntelText}
+
+TASK:
+1. Score all 7 dimensions individually.
+2. Provide concise reasoning and empirical evidence items for each dimension.
+3. Compute total score as exact sum of all 7 dimensions.
+`;
+
+  if (actualRetryFeedback) {
+    prompt += `\n\n[SYSTEM RETRY NOTICE]: Your previous response was invalid because:\n${actualRetryFeedback}\nCorrect this specific issue and return strictly valid JSON matching the schema.`;
+  }
+
+  const dimensionSchema = {
+    type: Type.OBJECT,
+    properties: {
+      score: { type: Type.INTEGER },
+      max: { type: Type.INTEGER },
+      reasoning: { type: Type.STRING },
+      evidence: { type: Type.ARRAY, items: { type: Type.STRING } },
+      confidence: { type: Type.STRING, enum: ['low', 'medium', 'high'] },
+    },
+    required: ['score', 'max', 'reasoning', 'evidence', 'confidence'],
+  };
+
+  const schema = {
+    type: Type.OBJECT,
+    properties: {
+      websiteOpportunity: dimensionSchema,
+      commercialValue: dimensionSchema,
+      abilityToPay: dimensionSchema,
+      buyingIntentTiming: dimensionSchema,
+      reachability: dimensionSchema,
+      decisionMakerAccess: dimensionSchema,
+      serviceFit: dimensionSchema,
+      totalScore: { type: Type.INTEGER, description: 'Sum of all 7 dimension scores (0-100)' },
+      overallReasoning: { type: Type.STRING, description: '2-3 sentences synthesizing the sales opportunity' },
+    },
+    required: [
+      'websiteOpportunity',
+      'commercialValue',
+      'abilityToPay',
+      'buyingIntentTiming',
+      'reachability',
+      'decisionMakerAccess',
+      'serviceFit',
+      'totalScore',
+      'overallReasoning',
+    ],
+  };
+
+  const rawResult = await LLMClient.generate<any>('scoring', prompt, schema, {
+    temperature: 0.2,
+    systemInstruction:
+      'You are the SCORING agent in Prospera. You evaluate lead quality using an additive 7-dimension 100-point sales opportunity model. Always return valid JSON.',
+  });
+
+  // Missing model output is not evidence. Default every dimension to zero so
+  // malformed/partial responses cannot manufacture a middling opportunity.
+  const webOpp = clamp(rawResult.websiteOpportunity?.score, 0, 25, 0);
+  const commVal = clamp(rawResult.commercialValue?.score, 0, 20, 0);
+  const payAbil = clamp(rawResult.abilityToPay?.score, 0, 15, 0);
+  const buyTiming = clamp(rawResult.buyingIntentTiming?.score, 0, 15, 0);
+  const directReach = clamp(rawResult.reachability?.score, 0, 10, 0);
+  const dmAccess = clamp(rawResult.decisionMakerAccess?.score, 0, 10, 0);
+  const srvFit = clamp(rawResult.serviceFit?.score, 0, 5, 0);
+
+  // Apply Dynamic Industry Rubric Weights
+  let totalScore = computeWeightedTotal(
+    {
+      websiteOpportunity: webOpp,
+      commercialValue: commVal,
+      abilityToPay: payAbil,
+      buyingIntentTiming: buyTiming,
+      reachability: directReach,
+      decisionMakerAccess: dmAccess,
+      serviceFit: srvFit,
+    },
+    profile
+  );
+
+  // Enforce Hard Deterministic Guardrails
+  const isGovOrEnterprise =
+    (lead.category && /government|court|municipal|public authority|agency/i.test(lead.category)) ||
+    /government|court|county|municipal|public school|state school|school board|board of education|ministry|department of education/i.test(lead.name) ||
+    lead.commercialEligibility === 'excluded' ||
+    lead.entityType === 'government_entity' ||
+    lead.entityType === 'public_institution' ||
+    lead.entityType === 'nonprofit';
+
+  if (isGovOrEnterprise || srvFit <= 1) {
+    totalScore = Math.min(totalScore, 20);
+  } else if (webOpp <= 4) {
+    totalScore = Math.min(totalScore, 35);
+  }
+
+  totalScore = Math.max(0, Math.min(100, totalScore));
+
+  const evidenceConfidence = calculateEvidenceConfidence(lead, enrichment, buyerIntelligence);
+  const priority = calculateSalesPriority(totalScore, evidenceConfidence, isGovOrEnterprise);
+
+  const breakdown: ScoringBreakdown = {
+    websiteOpportunity: {
+      score: webOpp,
+      max: 25,
+      reasoning: rawResult.websiteOpportunity?.reasoning || 'Evaluated digital gap.',
+      evidence: Array.isArray(rawResult.websiteOpportunity?.evidence) ? rawResult.websiteOpportunity.evidence : [],
+      confidence: rawResult.websiteOpportunity?.confidence || 'low',
+    },
+    commercialValue: {
+      score: commVal,
+      max: 20,
+      reasoning: rawResult.commercialValue?.reasoning || 'Evaluated commercial value.',
+      evidence: Array.isArray(rawResult.commercialValue?.evidence) ? rawResult.commercialValue.evidence : [],
+      confidence: rawResult.commercialValue?.confidence || 'low',
+    },
+    abilityToPay: {
+      score: payAbil,
+      max: 15,
+      reasoning: rawResult.abilityToPay?.reasoning || 'Evaluated ability to pay.',
+      evidence: Array.isArray(rawResult.abilityToPay?.evidence) ? rawResult.abilityToPay.evidence : [],
+      confidence: rawResult.abilityToPay?.confidence || 'low',
+    },
+    buyingIntentTiming: {
+      score: buyTiming,
+      max: 15,
+      reasoning: rawResult.buyingIntentTiming?.reasoning || 'Evaluated buying intent and timing.',
+      evidence: Array.isArray(rawResult.buyingIntentTiming?.evidence) ? rawResult.buyingIntentTiming.evidence : [],
+      confidence: rawResult.buyingIntentTiming?.confidence || 'low',
+    },
+    reachability: {
+      score: directReach,
+      max: 10,
+      reasoning: rawResult.reachability?.reasoning || 'Evaluated contact reachability.',
+      evidence: Array.isArray(rawResult.reachability?.evidence) ? rawResult.reachability.evidence : [],
+      confidence: rawResult.reachability?.confidence || 'low',
+    },
+    decisionMakerAccess: {
+      score: dmAccess,
+      max: 10,
+      reasoning: rawResult.decisionMakerAccess?.reasoning || 'Evaluated decision-maker access.',
+      evidence: Array.isArray(rawResult.decisionMakerAccess?.evidence) ? rawResult.decisionMakerAccess.evidence : [],
+      confidence: rawResult.decisionMakerAccess?.confidence || 'low',
+    },
+    serviceFit: {
+      score: srvFit,
+      max: 5,
+      reasoning: rawResult.serviceFit?.reasoning || 'Evaluated agency service fit.',
+      evidence: Array.isArray(rawResult.serviceFit?.evidence) ? rawResult.serviceFit.evidence : [],
+      confidence: rawResult.serviceFit?.confidence || 'low',
+    },
+  };
+
+  return {
+    // Legacy 5-dimension mappings for 100% backward compatibility
+    needScore: Math.round((webOpp / 25) * 35),
+    viabilityScore: Math.min(20, payAbil + Math.round((commVal / 20) * 5)),
+    reachabilityScore: Math.round((directReach / 10) * 15),
+    fitScore: Math.min(15, srvFit * 2 + Math.round((dmAccess / 10) * 5)),
+    timingScore: buyTiming,
+
+    // 7-Dimension 100-Point Sales Opportunity Model
+    websiteOpportunityScore: webOpp,
+    commercialValueScore: commVal,
+    abilityToPayScore: payAbil,
+    buyingIntentTimingScore: buyTiming,
+    directReachabilityScore: directReach,
+    decisionMakerAccessScore: dmAccess,
+    serviceFitScore: srvFit,
+
+    breakdown,
+    score: totalScore,
+    evidenceConfidence,
+    priority,
+    industryProfile: profile ? profile.categoryKeywords[0] : undefined,
+    reasoning: rawResult.overallReasoning || 'Evaluated 100-point sales opportunity model.',
+  };
+}

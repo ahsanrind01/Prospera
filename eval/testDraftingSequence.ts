@@ -1,0 +1,130 @@
+import dotenv from 'dotenv';
+import { runDraftingAgent } from '../agents/drafting';
+import { RawLeadData, EnrichmentOutput, BuyerIntelligenceOutput } from '../src/types';
+
+dotenv.config();
+
+async function runDraftingSequenceTests() {
+  console.log(`\n========================================================================`);
+  console.log(` DRAFTING AGENT — 3-TOUCH SEQUENCE GENERATION TEST SUITE`);
+  console.log(`========================================================================\n`);
+
+  let passed = 0;
+  let failed = 0;
+
+  function assert(condition: boolean, testName: string, detail?: string) {
+    if (condition) {
+      console.log(`[PASS] ✅ ${testName}`);
+      passed++;
+    } else {
+      console.error(`[FAIL] ❌ ${testName}: ${detail || 'Assertion failed'}`);
+      failed++;
+    }
+  }
+
+  // 1. Email Sequence Test
+  console.log('1. Generating 3-touch Email sequence for Dental Clinic lead...');
+  const leadEmail: RawLeadData = {
+    placeId: 'place_draft_01',
+    name: 'Austin Family Dentistry',
+    address: 'Austin, TX',
+    phone: '+1 512-555-0144',
+    website: 'http://austinfamilydentistry.com',
+    rating: 4.8,
+    userRatingsTotal: 120,
+    category: 'Dentist',
+    city: 'Austin',
+  };
+
+  const enrichmentEmail: EnrichmentOutput = {
+    hasWebsite: true,
+    websiteQuality: 'poor',
+    sslStatus: 'http_only',
+    mobileOptimizedHint: false,
+    signals: [
+      'Insecure HTTP connection without active SSL certificate',
+      'Broken mobile viewport causing text overlap on phones',
+      'No online appointment booking form',
+    ],
+    summary: 'Established dental clinic with insecure HTTP and broken mobile booking.',
+    detectedEmail: 'info@austinfamilydentistry.com',
+    commercialGaps: ['Patients on mobile devices abandon scheduling due to lack of direct online booking.'],
+  };
+
+  const buyerIntelEmail: BuyerIntelligenceOutput = {
+    likelyDecisionMakerRole: 'Lead Dentist / Practice Owner',
+    decisionMakerConfidence: 85,
+    decisionMakerEvidence: ['Single-location dental clinics are managed by owner-dentist'],
+    likelyContactChannels: ['email', 'phone'],
+    contactChannelConfidence: 85,
+    businessMaturity: 'established',
+    buyingTriggers: ['insecure_http_warning', 'lost_mobile_bookings'],
+    commercialProblems: ['New patient loss to modern clinics with online booking'],
+    likelyServiceType: 'redesign_and_booking_funnel',
+    websiteOpportunity: 'high',
+    estimatedProjectComplexity: 'standard',
+    estimatedCommercialPotential: 'high',
+    urgency: 'high',
+    strongestSalesAngle: 'Secure the site with HTTPS and install an instant mobile booking widget to recapture lost patient flow.',
+    recommendedNextAction: 'draft_custom_pitch',
+    likelyObjections: ['We get plenty of phone calls already.'],
+    objectionResponses: ['50%+ of dental appointments are booked after clinic hours when phones are unanswered.'],
+    reasoning: 'Prime candidate for conversion redesign.',
+    evidence: [],
+  };
+
+  const emailDraft = await runDraftingAgent(
+    leadEmail,
+    enrichmentEmail,
+    88,
+    'High opportunity with broken mobile booking and active ad spend.',
+    undefined,
+    'email',
+    buyerIntelEmail
+  );
+
+  assert(emailDraft.channel === 'email', 'Draft channel is email');
+  assert(emailDraft.sequence !== undefined, 'Draft includes sequence object');
+  assert(emailDraft.sequence.touch1 !== undefined, 'Sequence includes touch1');
+  assert(emailDraft.sequence.touch2 !== undefined, 'Sequence includes touch2');
+  assert(emailDraft.sequence.touch3 !== undefined, 'Sequence includes touch3');
+
+  // Verify delay days
+  assert(emailDraft.sequence.touch1.delayDays === 0, 'Touch 1 delayDays = 0');
+  assert(emailDraft.sequence.touch2.delayDays === 4, 'Touch 2 delayDays = 4');
+  assert(emailDraft.sequence.touch3.delayDays === 8, 'Touch 3 delayDays = 8');
+
+  // Verify word counts
+  const countWords = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
+  const w1 = countWords(emailDraft.sequence.touch1.message);
+  const w2 = countWords(emailDraft.sequence.touch2.message);
+  const w3 = countWords(emailDraft.sequence.touch3.message);
+
+  assert(w1 <= 120, `Touch 1 word count is concise (${w1} words)`);
+  assert(w2 <= 120, `Touch 2 word count is concise (${w2} words)`);
+  assert(w3 <= 120, `Touch 3 word count is concise (${w3} words)`);
+
+  // Verify non-generic follow-up
+  const lowerT2 = emailDraft.sequence.touch2.message.toLowerCase();
+  assert(!lowerT2.includes('just checking in') && !lowerT2.includes('just following up'), 'Touch 2 avoids generic "just checking in" opener');
+
+  // Verify permission/breakup close in Touch 3
+  const lowerT3 = emailDraft.sequence.touch3.message.toLowerCase();
+  assert(
+    lowerT3.includes('timing') || lowerT3.includes('check back') || lowerT3.includes('mind if') || lowerT3.includes('months') || lowerT3.includes('close'),
+    'Touch 3 includes permission-based breakup / soft close'
+  );
+
+  console.log(`\n========================================================================`);
+  console.log(` DRAFTING TEST RESULTS: ${passed} Passed, ${failed} Failed`);
+  console.log(`========================================================================\n`);
+
+  if (failed > 0) {
+    process.exit(1);
+  }
+}
+
+runDraftingSequenceTests().catch((err) => {
+  console.error('Fatal drafting sequence test error:', err);
+  process.exit(1);
+});

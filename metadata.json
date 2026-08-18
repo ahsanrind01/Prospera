@@ -1,0 +1,6 @@
+{
+  "name": "Prospera",
+  "description": "Multi-agent lead generation and outreach orchestration engine featuring Finder, Enrichment, Scoring, Arbiter disagreement resolution, and personalized Drafting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1388 @@
+[
+  {
+    "id": "golden_001",
+    "raw": {
+      "placeId": "gold_pk_dent_01",
+      "name": "Al-Hafiz Dental & Implant Clinic",
+      "address": "Plaza 14, Commercial Market, Sector Y DHA Phase 3, Lahore, Pakistan",
+      "city": "Lahore, Pakistan",
+      "category": "Dental Clinics",
+      "phone": "+92 42 3574 1199",
+      "website": null,
+      "rating": 4.7,
+      "userRatingsTotal": 142,
+      "types": [
+        "healthcare.dentist",
+        "healthcare.clinic"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Instagram",
+        "WhatsApp"
+      ],
+      "signals": [
+        "No official domain registered on Google profile despite 142 high reviews",
+        "Active WhatsApp and Instagram links indicate owner is digitally literate and actively managing inquiries",
+        "High review volume (4.7★) proves sustained patient flow and solid revenue base",
+        "No online booking system or patient appointment intake funnel"
+      ],
+      "summary": "Al-Hafiz Dental is an established, thriving clinic with 142 positive reviews but completely lacks a website. Lead with: zero web presence despite 140+ reviews and active WhatsApp demand."
+    },
+    "humanScore": 88,
+    "humanNotes": "Prime lead. High revenue capability, top reputation, reachable on WhatsApp, zero website. High urgency for online booking."
+  },
+  {
+    "id": "golden_002",
+    "raw": {
+      "placeId": "gold_us_hvac_02",
+      "name": "Lone Star Comfort Air Specialists",
+      "address": "4201 S Congress Ave, Austin, TX 78745, USA",
+      "city": "Austin, TX",
+      "category": "HVAC Specialists",
+      "phone": "+1 (512) 441-8920",
+      "website": "http://lonestarcomfortaustin-old.net",
+      "rating": 4.6,
+      "userRatingsTotal": 89,
+      "types": [
+        "service.repair",
+        "commercial"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "sslStatus": "http_only",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2018,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Facebook"
+      ],
+      "signals": [
+        "Insecure HTTP-only connection triggers browser security warnings",
+        "Lacks responsive viewport tag; completely unreadable on mobile devices",
+        "Copyright footer abandoned since 2018",
+        "No emergency dispatch or instant estimate request form"
+      ],
+      "summary": "Lone Star Comfort Air has 89 reviews and strong local reputation, but their website is non-HTTPS, non-mobile, and unchanged since 2018. Lead with: browser security warning and broken mobile view losing emergency HVAC leads."
+    },
+    "humanScore": 84,
+    "humanNotes": "High-converting B2B lead. Active business with high ticket sizes, broken outdated HTTP site losing mobile emergency calls."
+  },
+  {
+    "id": "golden_003",
+    "raw": {
+      "placeId": "gold_pk_cafe_03",
+      "name": "Roast & Crumbs Artisan Bakery",
+      "address": "Plot 8-C, 10th Commercial St, Phase 5 DHA, Karachi, Pakistan",
+      "city": "Karachi, Pakistan",
+      "category": "Specialty Cafes & Bakeries",
+      "phone": "+92 300 2345678",
+      "website": null,
+      "rating": 4.5,
+      "userRatingsTotal": 210,
+      "types": [
+        "catering.cafe",
+        "catering.bakery"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Instagram",
+        "TikTok",
+        "WhatsApp"
+      ],
+      "signals": [
+        "Over 200 Google reviews and viral Instagram page with 15k followers",
+        "Manages custom cake and catering orders purely through chaotic WhatsApp DMs",
+        "Zero digital menu catalog or automated checkout"
+      ],
+      "summary": "Thriving artisan cafe with heavy social buzz and 210 reviews, yet orders are manually managed over WhatsApp. Lead with: automated custom cake booking catalog to eliminate lost WhatsApp orders."
+    },
+    "humanScore": 82,
+    "humanNotes": "Excellent target. High engagement, active owner, readily reachable on WhatsApp, desperately needs digital menu & cake order funnel."
+  },
+  {
+    "id": "golden_004",
+    "raw": {
+      "placeId": "gold_us_law_04",
+      "name": "Sterling & Cole Intellectual Property LLP",
+      "address": "1201 3rd Ave Suite 2200, Seattle, WA 98101, USA",
+      "city": "Seattle, WA",
+      "category": "Boutique Law Firms",
+      "phone": "+1 (206) 624-3000",
+      "website": "https://sterlingcoleip.com",
+      "rating": 4.9,
+      "userRatingsTotal": 34,
+      "types": [
+        "office.lawyer",
+        "office.legal"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "good",
+      "sslStatus": "https",
+      "mobileOptimizedHint": true,
+      "staleYearDetected": 2026,
+      "hasBookingOrPayment": true,
+      "detectedSocials": [
+        "LinkedIn",
+        "Twitter"
+      ],
+      "signals": [
+        "Fast, custom Next.js web application with modern typography and animations",
+        "Integrated Calendly consultation booking and client portal",
+        "Valid SSL, active 2026 copyright, perfectly responsive on all viewports"
+      ],
+      "summary": "Sterling & Cole possesses a state-of-the-art modern website with active consultation scheduling and client intake. Lead with: compliment on existing digital infrastructure with minimal immediate upgrade need."
+    },
+    "humanScore": 22,
+    "humanNotes": "Clear reject. Website is already top-tier, fast, secure, modern. Very low freelance upgrade opportunity."
+  },
+  {
+    "id": "golden_005",
+    "raw": {
+      "placeId": "gold_pk_acc_05",
+      "name": "Nadeem & Co. Chartered Accountants",
+      "address": "Office 402, Evacuee Trust Complex, F-5/1, Islamabad, Pakistan",
+      "city": "Islamabad, Pakistan",
+      "category": "Chartered Accountants",
+      "phone": "+92 51 282 4433",
+      "website": "http://nadeemtaxpk.freehomepage.pk",
+      "rating": 4.1,
+      "userRatingsTotal": 28,
+      "types": [
+        "office.accountant",
+        "office.financial"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "sslStatus": "http_only",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2017,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [],
+      "signals": [
+        "Hosted on a free subdomain with intrusive third-party ads",
+        "Non-HTTPS connection raises trust concerns for financial consulting",
+        "Stale 2017 copyright and unmaintained tax law summaries",
+        "Specific Islamabad corporate address and verified landline"
+      ],
+      "summary": "Established tax advisory firm with respectable corporate clientele hosted on an outdated, free ad-supported subdomain. Lead with: unprofessional free subdomain damaging client trust for high-value tax advisory."
+    },
+    "humanScore": 76,
+    "humanNotes": "Solid qualifying lead. Established corporate accountants looking unprofessional on a free ad-heavy subdomain. Clear budget capacity."
+  },
+  {
+    "id": "golden_006",
+    "raw": {
+      "placeId": "gold_us_plumb_06",
+      "name": "Apex Rooter & Hydrojetting Services",
+      "address": "2810 S 1st St, Austin, TX 78704, USA",
+      "city": "Austin, TX",
+      "category": "Plumbing & Rooter",
+      "phone": "+1 (512) 389-1120",
+      "website": "https://apexrooteraustin.com",
+      "rating": 4.8,
+      "userRatingsTotal": 195,
+      "types": [
+        "service.repair",
+        "commercial.trade"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "decent",
+      "sslStatus": "https",
+      "mobileOptimizedHint": true,
+      "staleYearDetected": 2024,
+      "hasBookingOrPayment": true,
+      "detectedSocials": [
+        "Facebook",
+        "Instagram"
+      ],
+      "signals": [
+        "WordPress site with modern responsive layout and click-to-call buttons",
+        "Active SSL certificate and decent mobile performance",
+        "Could benefit from automated instant quoting and SMS dispatch, but core site is solid"
+      ],
+      "summary": "Apex Rooter has a functional, responsive WordPress website with active booking forms. Lead with: automated instant SMS job quoting calculator."
+    },
+    "humanScore": 54,
+    "humanNotes": "Borderline / weak lead. Website is decent and already works; upgrade is nice-to-have rather than urgent. Not high priority."
+  },
+  {
+    "id": "golden_007",
+    "raw": {
+      "placeId": "gold_pk_mech_07",
+      "name": "Tariq Auto Tuning & Diagnostics",
+      "address": "Shop 7, Main Montgomery Road, Lahore, Pakistan",
+      "city": "Lahore, Pakistan",
+      "category": "Car Repair & Auto Tuning",
+      "phone": "",
+      "website": null,
+      "rating": 3.4,
+      "userRatingsTotal": 4,
+      "types": [
+        "service.vehicle"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [],
+      "signals": [
+        "No website or social profiles registered",
+        "No contact phone number provided",
+        "Only 4 reviews with a low 3.4★ rating",
+        "Ambiguous street shop address"
+      ],
+      "summary": "Tariq Auto has no listed phone number, no website, and only 4 low reviews. Lead with: unverified contact reachability and low customer activity."
+    },
+    "humanScore": 20,
+    "humanNotes": "Definite reject. No phone number means zero reachability, only 4 reviews, low rating, likely informal micro-shop with no web budget."
+  },
+  {
+    "id": "golden_008",
+    "raw": {
+      "placeId": "gold_us_cafe_08",
+      "name": "Starbucks Coffee #10492",
+      "address": "500 Pine St, Seattle, WA 98101, USA",
+      "city": "Seattle, WA",
+      "category": "Specialty Cafes & Bakeries",
+      "phone": "+1 (206) 682-7109",
+      "website": "https://www.starbucks.com",
+      "rating": 4.2,
+      "userRatingsTotal": 840,
+      "types": [
+        "catering.cafe",
+        "commercial"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "good",
+      "sslStatus": "https",
+      "mobileOptimizedHint": true,
+      "hasBookingOrPayment": true,
+      "detectedSocials": [
+        "Instagram",
+        "Twitter",
+        "Facebook"
+      ],
+      "signals": [
+        "Enterprise multinational franchise chain",
+        "Global mobile app with millions of users and custom loyalty ecosystem",
+        "Corporate procurement managed at HQ level"
+      ],
+      "summary": "Multinational corporate franchise location. Lead with: zero freelancer fit due to centralized enterprise tech stack."
+    },
+    "humanScore": 5,
+    "humanNotes": "Immediate reject. Corporate franchise chain. Enterprise fit is 0/15, freelancer has zero chance of being hired."
+  },
+  {
+    "id": "golden_009",
+    "raw": {
+      "placeId": "gold_pk_dent_09",
+      "name": "Dr. Sana Aesthetic Dental Studio",
+      "address": "Suite 3, 2nd Floor, Goldcrest Mall, Phase 4 DHA, Lahore, Pakistan",
+      "city": "Lahore, Pakistan",
+      "category": "Dental Clinics",
+      "phone": "+92 321 4455667",
+      "website": "http://drsanadental.blogspot.com",
+      "rating": 4.8,
+      "userRatingsTotal": 84,
+      "types": [
+        "healthcare.dentist",
+        "healthcare.clinic"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "sslStatus": "http_only",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2019,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Instagram",
+        "WhatsApp"
+      ],
+      "signals": [
+        "High-end aesthetic cosmetic dentistry clinic located in luxury mall",
+        "Uses outdated, unbranded Blogspot page with no HTTPS",
+        "Active Instagram with cosmetic smile makeover before/after posts",
+        "No digital consultation booking system despite high-ticket cosmetic treatments"
+      ],
+      "summary": "Luxury dental practice located in prime DHA mall relying on an unbranded 2019 Blogspot page. Lead with: upscale clinic suffering brand dissonance from an outdated Blogspot URL."
+    },
+    "humanScore": 91,
+    "humanNotes": "Prime lead. High ticket treatments (veneers/implants), high end location, high ratings, but embarrassed by a Blogspot URL. Huge upside."
+  },
+  {
+    "id": "golden_010",
+    "raw": {
+      "placeId": "gold_us_roof_10",
+      "name": "Hill Country Heritage Roofing & Solar",
+      "address": "1104 S Lamar Blvd, Austin, TX 78704, USA",
+      "city": "Austin, TX",
+      "category": "Roofing & Construction",
+      "phone": "+1 (512) 804-2200",
+      "website": "https://hillcountryroofingtx.com",
+      "rating": 4.9,
+      "userRatingsTotal": 160,
+      "types": [
+        "service.repair",
+        "commercial.trade"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "sslStatus": "https",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2020,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Facebook"
+      ],
+      "signals": [
+        "High average job value ($10k-$30k roofing replacements)",
+        "Website has SSL but layout breaks completely on iOS Safari / mobile",
+        "Missing instant storm damage estimate request funnel",
+        "Stale 2020 copyright and broken contact form script"
+      ],
+      "summary": "Hill Country Roofing has 160 stellar reviews and high job values, but a broken mobile layout and broken form. Lead with: broken mobile form losing $15k storm insurance replacement jobs."
+    },
+    "humanScore": 86,
+    "humanNotes": "Top-tier prospect. Huge job values, strong review base, broken mobile form and outdated site hurting lead capture."
+  },
+  {
+    "id": "golden_011",
+    "raw": {
+      "placeId": "gold_pk_law_11",
+      "name": "Chaudhry & Partners Corporate Legal Consultants",
+      "address": "74-E/1, Main Boulevard, Gulberg III, Lahore, Pakistan",
+      "city": "Lahore, Pakistan",
+      "category": "Boutique Law Firms",
+      "phone": "+92 42 3575 8820",
+      "website": null,
+      "rating": 4.6,
+      "userRatingsTotal": 45,
+      "types": [
+        "office.lawyer",
+        "office.legal"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "LinkedIn"
+      ],
+      "signals": [
+        "Prominent corporate litigation and arbitration chambers in Gulberg",
+        "No official website; relies strictly on offline word-of-mouth",
+        "Senior partners actively cited in national business press",
+        "Valid phone number and physical address"
+      ],
+      "summary": "Reputable Gulberg corporate law practice with 45 reviews and zero website. Lead with: no digital presence to showcase partner credentials and corporate case studies."
+    },
+    "humanScore": 79,
+    "humanNotes": "Solid lead. Established law firm with high fees, respectable clientele, reachable, no website."
+  },
+  {
+    "id": "golden_012",
+    "raw": {
+      "placeId": "gold_us_dent_12",
+      "name": "Austin Modern Family Dental",
+      "address": "3801 N Capital of Texas Hwy, Austin, TX 78746, USA",
+      "city": "Austin, TX",
+      "category": "Dental Clinics",
+      "phone": "+1 (512) 327-0200",
+      "website": "https://austinmoderndental.com",
+      "rating": 4.9,
+      "userRatingsTotal": 310,
+      "types": [
+        "healthcare.dentist"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "good",
+      "sslStatus": "https",
+      "mobileOptimizedHint": true,
+      "staleYearDetected": 2026,
+      "hasBookingOrPayment": true,
+      "detectedSocials": [
+        "Instagram",
+        "Facebook",
+        "TikTok"
+      ],
+      "signals": [
+        "Award-winning modern website built on Webflow",
+        "Integrated online appointment scheduling via NexHealth",
+        "Online patient intake forms and insurance verification system",
+        "310 five-star reviews and active video marketing"
+      ],
+      "summary": "Austin Modern Dental has an impeccable, high-converting digital presence and automated booking. Lead with: commendation on industry-leading web presence."
+    },
+    "humanScore": 15,
+    "humanNotes": "Definite reject. Web presence is exceptional and modern. Freelancer has nothing meaningful to pitch."
+  },
+  {
+    "id": "golden_013",
+    "raw": {
+      "placeId": "gold_pk_salon_13",
+      "name": "Glamour Lounge by Nadia",
+      "address": "Building 12, Block F, Commercial Market, Johar Town, Lahore, Pakistan",
+      "city": "Lahore, Pakistan",
+      "category": "Beauty Salons & Spas",
+      "phone": "+92 301 8899770",
+      "website": null,
+      "rating": 4.3,
+      "userRatingsTotal": 78,
+      "types": [
+        "service.beauty",
+        "service.beauty.hairdresser"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Instagram",
+        "TikTok",
+        "WhatsApp"
+      ],
+      "signals": [
+        "Busy bridal and party makeup studio with 78 reviews",
+        "Heavy bridal season booking demand managed manually through WhatsApp voice notes",
+        "Active Instagram with daily client transformations",
+        "Lacks bridal package pricing portal and online calendar"
+      ],
+      "summary": "Popular bridal salon handling high booking volume with zero website or structured appointment schedule. Lead with: bridal package booking calendar to stop double-booking over WhatsApp."
+    },
+    "humanScore": 81,
+    "humanNotes": "High-intent lead. Bridal season brings huge revenue, managing via WhatsApp voice notes is chaotic, active owner ready for a booking site."
+  },
+  {
+    "id": "golden_014",
+    "raw": {
+      "placeId": "gold_us_cpa_14",
+      "name": "Sound Financial & Tax Advisory",
+      "address": "600 Stewart St, Seattle, WA 98101, USA",
+      "city": "Seattle, WA",
+      "category": "Chartered Accountants",
+      "phone": "+1 (206) 448-1040",
+      "website": "http://soundfinancialtax-wa.com",
+      "rating": 4.4,
+      "userRatingsTotal": 52,
+      "types": [
+        "office.accountant"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "sslStatus": "http_only",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2019,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "LinkedIn"
+      ],
+      "signals": [
+        "Non-HTTPS website triggers security alerts for tax consulting",
+        "Missing secure client tax document upload portal",
+        "Stale 2019 tax reform notices on homepage",
+        "52 positive reviews from business owners"
+      ],
+      "summary": "Established Seattle CPA firm whose HTTP-only site lacks a secure document upload system. Lead with: missing HTTPS and secure document portal for tax clients."
+    },
+    "humanScore": 77,
+    "humanNotes": "Solid qualifying lead. Established accounting practice with budget, currently losing trust due to HTTP warning."
+  },
+  {
+    "id": "golden_015",
+    "raw": {
+      "placeId": "gold_pk_hotel_15",
+      "name": "Pearl Haven Boutique Guest House",
+      "address": "Street 18, F-7/2, Islamabad, Pakistan",
+      "city": "Islamabad, Pakistan",
+      "category": "Boutique Hotels & Guest Houses",
+      "phone": "+92 51 265 1190",
+      "website": null,
+      "rating": 4.4,
+      "userRatingsTotal": 96,
+      "types": [
+        "accommodation.hotel"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Facebook",
+        "WhatsApp"
+      ],
+      "signals": [
+        "Luxury guest house in Diplomatic enclave with 96 reviews",
+        "Relies 100% on Booking.com / Agoda and pays 18% OTA commissions",
+        "No direct booking website to capture corporate travel margins",
+        "Direct WhatsApp contact available"
+      ],
+      "summary": "Upscale Islamabad guest house losing 18% in OTA fees on every reservation due to having no direct booking site. Lead with: direct room booking engine to recover 18% OTA commission fees."
+    },
+    "humanScore": 85,
+    "humanNotes": "Prime lead. High average room rates ($80-$150/night), paying thousands in OTA commissions monthly, direct booking site pays for itself in weeks."
+  },
+  {
+    "id": "golden_016",
+    "raw": {
+      "placeId": "gold_us_gym_16",
+      "name": "CrossFit South Congress",
+      "address": "2501 S Congress Ave, Austin, TX 78704, USA",
+      "city": "Austin, TX",
+      "category": "Fitness Centers & Gyms",
+      "phone": "+1 (512) 992-0044",
+      "website": "https://crossfitsouthcongress.com",
+      "rating": 4.9,
+      "userRatingsTotal": 140,
+      "types": [
+        "sport.fitness"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "decent",
+      "sslStatus": "https",
+      "mobileOptimizedHint": true,
+      "staleYearDetected": 2025,
+      "hasBookingOrPayment": true,
+      "detectedSocials": [
+        "Instagram",
+        "Facebook"
+      ],
+      "signals": [
+        "Squarespace website with modern photography and Wodify integration",
+        "Valid SSL and responsive mobile booking",
+        "Class schedule is functional though visual branding could be refreshed"
+      ],
+      "summary": "CrossFit gym with active Squarespace site and Wodify class integration. Lead with: class schedule conversion optimization."
+    },
+    "humanScore": 45,
+    "humanNotes": "Below threshold. Working Squarespace site with class booking. Potential redesign is low priority."
+  },
+  {
+    "id": "golden_017",
+    "raw": {
+      "placeId": "gold_pk_physio_17",
+      "name": "MoveWell Physical Therapy & Rehab",
+      "address": "Civic Center, Phase 4 Bahria Town, Rawalpindi, Pakistan",
+      "city": "Rawalpindi, Pakistan",
+      "category": "Physical Therapy & Rehab",
+      "phone": "+92 51 573 2244",
+      "website": "http://movewellrehab.pk.tripod.com",
+      "rating": 4.6,
+      "userRatingsTotal": 65,
+      "types": [
+        "healthcare.clinic"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "sslStatus": "http_only",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2016,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Facebook",
+        "WhatsApp"
+      ],
+      "signals": [
+        "Reputable physical rehab center with 65 positive reviews",
+        "Hosted on archaic Tripod free subdomain",
+        "Zero mobile responsiveness or online session scheduling",
+        "Active WhatsApp number listed"
+      ],
+      "summary": "Busy physical therapy practice using a legacy Tripod free subdomain. Lead with: ancient Tripod subdomain undermining credibility for specialized medical rehab."
+    },
+    "humanScore": 83,
+    "humanNotes": "High-value lead. Established medical practice with steady patient stream embarrassed by a 2016 Tripod site. High motivation."
+  },
+  {
+    "id": "golden_018",
+    "raw": {
+      "placeId": "gold_us_plumb_18",
+      "name": "Budget Drain Cleaning Quick Dispatch",
+      "address": "Austin, TX",
+      "city": "Austin, TX",
+      "category": "Plumbing & Rooter",
+      "phone": "+1 (512) 555-0149",
+      "website": null,
+      "rating": 3.2,
+      "userRatingsTotal": 3,
+      "types": [
+        "service.repair"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [],
+      "signals": [
+        "Generic city-wide listing without specific street address",
+        "Only 3 reviews with 3.2★ average",
+        "Likely temporary lead-generation aggregator or informal handyman"
+      ],
+      "summary": "Unverified plumbing listing with 3 reviews and no physical address. Lead with: low verification and review signals."
+    },
+    "humanScore": 25,
+    "humanNotes": "Reject. Informal sole-operator with only 3 reviews, low rating, ambiguous address, high budget risk."
+  },
+  {
+    "id": "golden_019",
+    "raw": {
+      "placeId": "gold_pk_cater_19",
+      "name": "Shahi Dawat Catering & Event Decor",
+      "address": "Near General Post Office, Kutchery Road, Faisalabad, Pakistan",
+      "city": "Faisalabad, Pakistan",
+      "category": "Catering & Event Planners",
+      "phone": "+92 300 965 4321",
+      "website": null,
+      "rating": 4.7,
+      "userRatingsTotal": 110,
+      "types": [
+        "catering",
+        "commercial"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Instagram",
+        "WhatsApp",
+        "Facebook"
+      ],
+      "signals": [
+        "Major wedding caterer with 110 reviews handling high-ticket wedding banquets",
+        "No digital portfolio website; shares food packages via informal PDF screenshots on WhatsApp",
+        "Active WhatsApp business line and steady high-budget wedding inquiries"
+      ],
+      "summary": "Major event caterer handling 500+ guest wedding contracts with zero digital portfolio. Lead with: interactive wedding menu cost estimator to close upscale banquet bookings."
+    },
+    "humanScore": 87,
+    "humanNotes": "Prime lead. High contract values (PKR 500k - 2M per wedding), huge reputation in Faisalabad, reachable on WhatsApp, sending messy screenshots."
+  },
+  {
+    "id": "golden_020",
+    "raw": {
+      "placeId": "gold_us_law_20",
+      "name": "Beacon City Public Defender Office",
+      "address": "500 5th Ave, Seattle, WA 98104, USA",
+      "city": "Seattle, WA",
+      "category": "Boutique Law Firms",
+      "phone": "+1 (206) 477-8800",
+      "website": "https://kingcounty.gov/depts/public-defense.aspx",
+      "rating": 3.8,
+      "userRatingsTotal": 40,
+      "types": [
+        "office.lawyer",
+        "government"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "good",
+      "sslStatus": "https",
+      "mobileOptimizedHint": true,
+      "staleYearDetected": 2026,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [],
+      "signals": [
+        "Municipal county government agency",
+        "Hosted under .gov municipal domain hierarchy",
+        "Public sector procurement policies prevent hiring freelance web developers"
+      ],
+      "summary": "Municipal government office hosted under county infrastructure. Lead with: zero private procurement eligibility."
+    },
+    "humanScore": 5,
+    "humanNotes": "Definite reject. Government municipal body. Fit is 0/15, completely ineligible for freelance outreach."
+  },
+  {
+    "id": "golden_021",
+    "raw": {
+      "placeId": "gold_pk_cosmetic_dent_21",
+      "name": "DHA Aesthetic Dental & Implant Center",
+      "address": "Phase 5 Commercial, DHA, Lahore, Pakistan",
+      "city": "Lahore, Pakistan",
+      "category": "Cosmetic Dentistry & Implants",
+      "phone": "+92 300 5550211",
+      "website": null,
+      "rating": 4.9,
+      "userRatingsTotal": 320,
+      "types": [
+        "healthcare.clinic",
+        "healthcare.dentist"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "websiteExistenceStatus": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Instagram",
+        "WhatsApp"
+      ],
+      "signals": [
+        "No registered website domain despite 320 top-tier patient reviews (4.9★)",
+        "High-ticket implant and veneer surgery practice with heavy organic walk-in volume",
+        "Active WhatsApp business line handles all patient booking manually with high delay",
+        "Zero owned digital search footprint or automated appointment funnel"
+      ],
+      "summary": "DHA Aesthetic Dental is a premier high-ticket clinic in DHA Lahore with 320 reviews but zero website. Lead with: high patient volume and automated WhatsApp/web intake funnel.",
+      "commercialGaps": [
+        "High-ticket dental implant patients searching online cannot book consultations directly"
+      ],
+      "conversionGaps": [
+        "No online patient consultation booking intake"
+      ],
+      "recommendedImprovements": [
+        "Deploy high-converting aesthetic dental portal with direct WhatsApp consultation scheduling"
+      ]
+    },
+    "humanScore": 92,
+    "humanNotes": "Top-tier prospect. Exceptionally high ticket size, pristine reputation, active WhatsApp, no website. Urgent commercial upgrade opportunity."
+  },
+  {
+    "id": "golden_022",
+    "raw": {
+      "placeId": "gold_us_scrap_22",
+      "name": "Apex Scrap Metal Salvage & Recycling",
+      "address": "County Road 104, Elgin, TX 78621, USA",
+      "city": "Elgin, TX",
+      "category": "Scrap Metal",
+      "phone": "000-000-0000",
+      "website": null,
+      "rating": null,
+      "userRatingsTotal": 0,
+      "types": [
+        "service.recycling"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "websiteExistenceStatus": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [],
+      "signals": [
+        "No website registered in directory profile",
+        "Phone number appears to be dummy placeholder (000-000-0000)",
+        "Zero directory ratings, reviews, or confirmed trading signals"
+      ],
+      "summary": "Apex Scrap Metal is an unverified directory stub with invalid phone. Lead with: verification and reachability risks.",
+      "commercialGaps": [
+        "Unverified dormant operation without reachability"
+      ],
+      "conversionGaps": [
+        "No contact channel"
+      ],
+      "recommendedImprovements": [
+        "Verify business operations before contacting"
+      ]
+    },
+    "humanScore": 15,
+    "humanNotes": "Dormant / unverified directory stub with invalid phone and no reviews. Disqualified."
+  },
+  {
+    "id": "golden_023",
+    "raw": {
+      "placeId": "gold_us_luxe_store_23",
+      "name": "Velvet & Stone Luxury Apparel",
+      "address": "1020 S Congress Ave, Austin, TX 78704, USA",
+      "city": "Austin, TX",
+      "category": "Luxury Clothing & Accessories",
+      "phone": "+1 (512) 555-0233",
+      "website": "https://velvetandstoneaustin.com",
+      "rating": 4.8,
+      "userRatingsTotal": 110,
+      "types": [
+        "shopping.apparel"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "good",
+      "websiteExistenceStatus": "exists",
+      "sslStatus": "https",
+      "mobileOptimizedHint": true,
+      "hasBookingOrPayment": true,
+      "detectedSocials": [
+        "Instagram",
+        "TikTok"
+      ],
+      "detectedEmail": "hello@velvetandstoneaustin.com",
+      "signals": [
+        "Modern mobile-responsive Shopify ecommerce store with fast Apple Pay checkout",
+        "Active SSL encryption and updated 2026 copyright",
+        "High quality studio photography and integrated email newsletter popups"
+      ],
+      "summary": "Velvet & Stone has a modern, high-converting ecommerce store. Lead with: minimal need for standard website rebuild; only bespoke growth marketing applies.",
+      "commercialGaps": [
+        "Website is already modern and full-featured"
+      ],
+      "conversionGaps": [
+        "None - Shopify checkout fully operational"
+      ],
+      "recommendedImprovements": [
+        "Offer retention marketing rather than web rebuild"
+      ]
+    },
+    "humanScore": 20,
+    "humanNotes": "Already possesses a state-of-the-art Shopify store. Minimal website opportunity."
+  },
+  {
+    "id": "golden_024",
+    "raw": {
+      "placeId": "gold_us_plumbing_24",
+      "name": "Lone Star Master Plumbing & Drain",
+      "address": "3300 E 7th St, Austin, TX 78702, USA",
+      "city": "Austin, TX",
+      "category": "Plumbing Contractor",
+      "phone": "+1 (512) 555-0244",
+      "website": "http://lonestarmasterplumbing-atx.com",
+      "rating": 4.7,
+      "userRatingsTotal": 135,
+      "types": [
+        "service.plumbing"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "websiteExistenceStatus": "exists",
+      "sslStatus": "http_only",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2016,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Facebook"
+      ],
+      "detectedEmail": "service@lonestarmasterplumbing-atx.com",
+      "signals": [
+        "Insecure HTTP-only connection triggers browser warnings in Chrome & Safari",
+        "Missing mobile viewport; unreadable on smartphones",
+        "Stale 2016 copyright indicates decade-old unmaintained site",
+        "No emergency dispatch form or online quote request intake"
+      ],
+      "summary": "Lone Star Master Plumbing has an unencrypted 2016 site with broken mobile rendering despite 135 high reviews. Lead with: browser security warning and emergency dispatch loss.",
+      "commercialGaps": [
+        "Losing emergency mobile plumbing service calls due to unreadable layout and security warning"
+      ],
+      "conversionGaps": [
+        "No 24/7 emergency dispatch quote form"
+      ],
+      "recommendedImprovements": [
+        "Modernize to high-converting responsive site with instant dispatch CTA"
+      ]
+    },
+    "humanScore": 84,
+    "humanNotes": "Prime prospect. Highly rated emergency trade with a broken 2016 HTTP site losing mobile emergency calls."
+  },
+  {
+    "id": "golden_025",
+    "raw": {
+      "placeId": "gold_us_arch_25",
+      "name": "Vanguard Commercial Architecture Studio",
+      "address": "600 Congress Ave, Austin, TX 78701, USA",
+      "city": "Austin, TX",
+      "category": "Architectural & Engineering Services",
+      "phone": "+1 (512) 555-0255",
+      "website": "http://vanguardarchstudio.net",
+      "rating": 4.9,
+      "userRatingsTotal": 48,
+      "types": [
+        "professional.architecture"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "websiteExistenceStatus": "exists",
+      "sslStatus": "http_only",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2017,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "LinkedIn"
+      ],
+      "detectedEmail": "principal@vanguardarchstudio.net",
+      "signals": [
+        "Insecure HTTP connection damages high-end architectural firm credibility",
+        "Fixed desktop table layout breaks on modern screens",
+        "High-ticket commercial projects ($50k-$500k contract values)",
+        "Verified direct email of managing principal partner discovered"
+      ],
+      "summary": "Vanguard Architecture represents high-ticket commercial contracts but has an insecure 2017 website. Lead with: professional prestige and portfolio showcase.",
+      "commercialGaps": [
+        "Insecure website undermines premium brand prestige for commercial corporate developers"
+      ],
+      "conversionGaps": [
+        "No interactive portfolio case study presentation"
+      ],
+      "recommendedImprovements": [
+        "Build sleek, secure portfolio portal highlighting commercial projects"
+      ]
+    },
+    "humanScore": 88,
+    "humanNotes": "High-ticket commercial services with high ability to pay, strong founder access, and outdated HTTP website."
+  },
+  {
+    "id": "golden_026",
+    "raw": {
+      "placeId": "gold_pk_keymaker_26",
+      "name": "Ustad Aslam Roadside Key Maker",
+      "address": "Near Regal Chowk, Mall Road, Lahore, Pakistan",
+      "city": "Lahore, Pakistan",
+      "category": "Locksmith & Key Duplicate",
+      "phone": "+92 322 5550266",
+      "website": null,
+      "rating": 4.1,
+      "userRatingsTotal": 8,
+      "types": [
+        "service.locksmith"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "websiteExistenceStatus": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [],
+      "signals": [
+        "No website URL found",
+        "Micro-transaction roadside key duplication stall (Rs. 100-300 per key)",
+        "Low budget capacity and minimal business maturity for web development project"
+      ],
+      "summary": "Ustad Aslam Key Maker is a micro-tier roadside vendor. Lead with: low commercial viability.",
+      "commercialGaps": [
+        "Micro-ticket transaction model cannot support agency web development budget"
+      ],
+      "conversionGaps": [
+        "Physical walk-in only"
+      ],
+      "recommendedImprovements": [
+        "Not recommended for digital agency outreach"
+      ]
+    },
+    "humanScore": 25,
+    "humanNotes": "Micro-transaction roadside vendor with minimal commercial capacity to afford professional web development."
+  },
+  {
+    "id": "golden_027",
+    "raw": {
+      "placeId": "gold_us_water_gov_27",
+      "name": "Travis County Water District & Utility Authority",
+      "address": "5500 Airport Blvd, Austin, TX 78751, USA",
+      "city": "Austin, TX",
+      "category": "Government & Public Utility",
+      "phone": "+1 (512) 555-0277",
+      "website": "https://traviscountyunifiedwater.gov",
+      "rating": 3.2,
+      "userRatingsTotal": 65,
+      "types": [
+        "government.utility"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "decent",
+      "websiteExistenceStatus": "exists",
+      "sslStatus": "https",
+      "mobileOptimizedHint": true,
+      "hasBookingOrPayment": true,
+      "detectedSocials": [],
+      "signals": [
+        "Official government municipal utility portal (.gov domain)",
+        "Public sector procurement policies require state tender bids",
+        "Integrated municipal utility bill payment portal"
+      ],
+      "summary": "Travis County Water District is a government entity subject to public RFP procurement. Lead with: non-target public agency.",
+      "commercialGaps": [
+        "Public sector agency cannot contract independent web agencies outside formal government tender"
+      ],
+      "conversionGaps": [
+        "Municipal utility service"
+      ],
+      "recommendedImprovements": [
+        "Disqualify - public tender entity"
+      ]
+    },
+    "humanScore": 5,
+    "humanNotes": "Government municipal agency. Ineligible for private agency outreach."
+  },
+  {
+    "id": "golden_028",
+    "raw": {
+      "placeId": "gold_us_freight_28",
+      "name": "Midwest Freight & Pallet Logistics",
+      "address": "4800 Logistics Way, Columbus, OH 43228, USA",
+      "city": "Columbus, OH",
+      "category": "Freight Logistics & Transport",
+      "phone": "+1 (614) 555-0288",
+      "website": "http://midwestfreightlogistics.com",
+      "rating": 4.2,
+      "userRatingsTotal": 34,
+      "types": [
+        "commercial.logistics"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "websiteExistenceStatus": "exists",
+      "sslStatus": "http_only",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2018,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [],
+      "signals": [
+        "Generic brochure website with insecure HTTP protocol",
+        "Corporate executive directory unlisted on public pages",
+        "B2B regional transport with recurring commercial contracts",
+        "No online freight rate calculator or pickup quote form"
+      ],
+      "summary": "Midwest Freight operates an insecure 2018 site without clear executive contacts. Lead with: quote calculator and security upgrade.",
+      "commercialGaps": [
+        "Lacks instant freight quote calculator to capture B2B shipping contracts"
+      ],
+      "conversionGaps": [
+        "No self-serve freight estimate intake"
+      ],
+      "recommendedImprovements": [
+        "Build B2B quote intake portal with HTTPS"
+      ]
+    },
+    "humanScore": 62,
+    "humanNotes": "Decent commercial opportunity with clear quote funnel gap, though decision maker access requires gatekeeper routing."
+  },
+  {
+    "id": "golden_029",
+    "raw": {
+      "placeId": "gold_pk_bakery_viral_29",
+      "name": "Crumb & Co. Artisan Patisserie",
+      "address": "MM Alam Road, Gulberg III, Lahore, Pakistan",
+      "city": "Lahore, Pakistan",
+      "category": "Bakery & Dessert Lounge",
+      "phone": "+92 301 5550299",
+      "website": null,
+      "rating": 4.8,
+      "userRatingsTotal": 260,
+      "types": [
+        "food.bakery",
+        "food.cafe"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "websiteExistenceStatus": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Instagram",
+        "TikTok",
+        "WhatsApp"
+      ],
+      "signals": [
+        "Viral local bakery brand on Instagram with 260 Google reviews (4.8★)",
+        "Overwhelmed WhatsApp inbox taking manual cake orders without digital menu",
+        "Zero owned website domain or automated preorder system",
+        "Direct founder/pastry chef active on WhatsApp line"
+      ],
+      "summary": "Crumb & Co has massive social traction and 260 reviews in Lahore but zero website. Lead with: digital cake menu and WhatsApp preorder funnel.",
+      "commercialGaps": [
+        "High order friction and manual DM messaging limits daily cake preorder volume"
+      ],
+      "conversionGaps": [
+        "No digital catalog or self-serve WhatsApp menu preorder system"
+      ],
+      "recommendedImprovements": [
+        "Build fast mobile digital menu portal with automated WhatsApp ordering"
+      ]
+    },
+    "humanScore": 86,
+    "humanNotes": "Exceptional prospect with strong buying trigger: viral social following and order chaos in WhatsApp DMs."
+  },
+  {
+    "id": "golden_030",
+    "raw": {
+      "placeId": "gold_us_dryclean_30",
+      "name": "Oakridge Neighborhood Dry Cleaners",
+      "address": "1400 W William Cannon Dr, Austin, TX 78745, USA",
+      "city": "Austin, TX",
+      "category": "Dry Cleaning",
+      "phone": "+1 (512) 555-0300",
+      "website": "https://oakridgedrycleaners.com",
+      "rating": 4.3,
+      "userRatingsTotal": 28,
+      "types": [
+        "service.drycleaning"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "decent",
+      "websiteExistenceStatus": "exists",
+      "sslStatus": "https",
+      "mobileOptimizedHint": true,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Facebook"
+      ],
+      "signals": [
+        "Basic functional WordPress website with active SSL and opening hours",
+        "Modest suburban customer radius with low urgency for major digital overhaul",
+        "Steady local drop-off business with limited upside for online ordering"
+      ],
+      "summary": "Oakridge Dry Cleaners has a functional basic website. Lead with: low urgency for web overhaul.",
+      "commercialGaps": [
+        "Modest upside for web upgrade given walk-in nature of neighborhood drop-off"
+      ],
+      "conversionGaps": [
+        "No route pickup scheduling"
+      ],
+      "recommendedImprovements": [
+        "Nurture / low priority"
+      ]
+    },
+    "humanScore": 38,
+    "humanNotes": "Modest local drop-off dry cleaner with functional site and no urgent buying trigger."
+  },
+  {
+    "id": "golden_031",
+    "raw": {
+      "placeId": "gold_us_roof_31",
+      "name": "Apex Pro Roofing & Storm Restoration",
+      "address": "7820 LBJ Freeway, Dallas, TX 75240, USA",
+      "city": "Dallas, TX",
+      "category": "Roofing Contractor",
+      "phone": "+1 (214) 555-0840",
+      "website": "http://apexproroofing-old.com",
+      "rating": 4.8,
+      "userRatingsTotal": 112,
+      "types": [
+        "service.contractor",
+        "commercial"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "websiteExistenceStatus": "exists",
+      "sslStatus": "http_only",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2019,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Facebook",
+        "Instagram"
+      ],
+      "detectedAdSpend": true,
+      "detectedEmail": "contact@apexproroofing-old.com",
+      "signals": [
+        "HTTP-only insecure website with unclickable telephone links on mobile viewports",
+        "Active Google Ads campaign running despite broken storm quote intake funnel",
+        "112 reviews (4.8★) proving strong local revenue and storm repair ticket sizes ($12k+ avg job)",
+        "Copyright dated 2019, missing instant roof estimate calculator"
+      ],
+      "summary": "Apex Pro Roofing is a high-ticket contractor spending on Google Ads but running a broken HTTP-only website that leaks emergency storm leads on mobile. Lead with: non-HTTPS mobile quote form losing $10k+ roof repair jobs.",
+      "commercialGaps": [
+        "Running paid search traffic into an insecure HTTP site that fails on mobile smartphones"
+      ],
+      "conversionGaps": [
+        "No mobile-optimized instant roof estimate or insurance claim intake funnel"
+      ],
+      "recommendedImprovements": [
+        "Build high-converting emergency roof repair landing page with instant storm inspection booking"
+      ]
+    },
+    "humanScore": 87,
+    "humanNotes": "Prime weighted high-ticket opportunity. High viability (1.3x) and timing (1.4x) weights reward strong review volume, active ad spend, and high deal sizes."
+  },
+  {
+    "id": "golden_032",
+    "raw": {
+      "placeId": "gold_us_cafe_32",
+      "name": "Velvet Bean Coffee Roasters",
+      "address": "1105 E 6th St, Austin, TX 78702, USA",
+      "city": "Austin, TX",
+      "category": "Specialty Coffee & Cafe",
+      "phone": "+1 (512) 555-4921",
+      "website": null,
+      "rating": 4.6,
+      "userRatingsTotal": 185,
+      "types": [
+        "catering.cafe",
+        "food.coffee"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": false,
+      "websiteQuality": "none",
+      "websiteExistenceStatus": "none",
+      "sslStatus": "none",
+      "mobileOptimizedHint": false,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "Instagram",
+        "TikTok"
+      ],
+      "detectedEmail": "hello@velvetbeancoffee.com",
+      "signals": [
+        "Popular specialty cafe and bean roaster with 185 reviews (4.6★) and 12k Instagram followers",
+        "Zero owned domain or direct e-commerce subscription site for coffee beans",
+        "Currently directing customers to third-party delivery apps charging 30% commissions",
+        "Active owner answering Instagram DMs manually for wholesale bean inquiries"
+      ],
+      "summary": "Velvet Bean is a busy artisan coffee shop and bean roaster with no website, losing margin to 3rd party delivery and DM wholesale requests. Lead with: direct-to-consumer bean subscription store and pickup ordering.",
+      "commercialGaps": [
+        "High 30% commissions paid to delivery apps and lost bean subscription recurring revenue"
+      ],
+      "conversionGaps": [
+        "No online shop for coffee bean subscriptions or mobile order ahead"
+      ],
+      "recommendedImprovements": [
+        "Build Shopify / WooCommerce bean subscription store with order-ahead menu"
+      ]
+    },
+    "humanScore": 78,
+    "humanNotes": "Strong cafe lead. Low deal size profile slightly dampens viability (0.8x), but high need and social reachability maintain solid qualification."
+  },
+  {
+    "id": "golden_033",
+    "raw": {
+      "placeId": "gold_us_law_33",
+      "name": "Sterling & Vance LLP Corporate Tax Advisory",
+      "address": "200 S Wacker Dr #1800, Chicago, IL 60606, USA",
+      "city": "Chicago, IL",
+      "category": "Corporate Law & CPA",
+      "phone": "+1 (312) 555-8300",
+      "website": "http://sterlingvance-tax.com",
+      "rating": 4.9,
+      "userRatingsTotal": 42,
+      "types": [
+        "commercial.legal",
+        "service.accounting"
+      ],
+      "isSynthetic": false
+    },
+    "enrichment": {
+      "hasWebsite": true,
+      "websiteQuality": "poor",
+      "websiteExistenceStatus": "exists",
+      "sslStatus": "http_only",
+      "mobileOptimizedHint": false,
+      "staleYearDetected": 2017,
+      "hasBookingOrPayment": false,
+      "detectedSocials": [
+        "LinkedIn"
+      ],
+      "detectedEmail": "partners@sterlingvance-tax.com",
+      "signals": [
+        "Prestige corporate tax law firm with 42 verified business client reviews (4.9★)",
+        "Outdated HTTP-only website untouched since 2017 with no secure client portal or consultation scheduler",
+        "Enterprise retainer capacity ($25k-$100k annual client value) with high ability to pay",
+        "Managing partner email directly accessible on corporate registry"
+      ],
+      "summary": "Sterling & Vance is an elite corporate tax legal practice with an obsolete HTTP-only brochure site from 2017. Lead with: security risk of non-HTTPS for corporate clients and modern consultation intake.",
+      "commercialGaps": [
+        "Outdated digital posture creates credibility risk with high-net-worth and enterprise corporate clients"
+      ],
+      "conversionGaps": [
+        "No confidential consultation intake or encrypted client onboarding flow"
+      ],
+      "recommendedImprovements": [
+        "Develop premium, high-trust corporate legal portal with secure consultation scheduling"
+      ]
+    },
+    "humanScore": 85,
+    "humanNotes": "Enterprise-tier legal prospect. High viability (1.4x) and service fit (1.3x) weighting strongly favors high-retainer professional services."
+  }
+]

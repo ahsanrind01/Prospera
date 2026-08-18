@@ -1,0 +1,71 @@
+export interface IndustryProfile {
+  categoryKeywords: string[];
+  avgDealSize: 'low' | 'medium' | 'high' | 'enterprise'; // <2k, 2-10k, 10-50k, 50k+
+  typicalSalesCycle: 'short' | 'medium' | 'long';
+  // Rubric weight multipliers (default 1.0)
+  weights: {
+    need: number;
+    viability: number;
+    reachability: number;
+    fit: number;
+    timing: number;
+  };
+  // Threshold adjustments
+  minViableScore: number; // override REJECT_BELOW_SCORE for this vertical
+  timingSeasonality?: number[]; // months when this industry buys (e.g., roofing: [3,4,5,6,9,10])
+}
+
+export const INDUSTRY_PROFILES: IndustryProfile[] = [
+  {
+    categoryKeywords: ['roof', 'hvac', 'plumb', 'solar', 'water damage', 'remediation', 'electrician', 'contractor'],
+    avgDealSize: 'high',
+    typicalSalesCycle: 'short',
+    weights: { need: 1.0, viability: 1.3, reachability: 1.0, fit: 1.0, timing: 1.4 },
+    minViableScore: 50, // lower floor because these are urgent-need high-ticket businesses
+    timingSeasonality: [3, 4, 5, 6, 9, 10], // spring/fall
+  },
+  {
+    categoryKeywords: ['dental', 'implant', 'cosmetic', 'medical spa', 'aesthetic', 'chiropractic', 'clinic', 'plastic surgery'],
+    avgDealSize: 'high',
+    typicalSalesCycle: 'medium',
+    weights: { need: 1.2, viability: 1.2, reachability: 1.0, fit: 1.0, timing: 1.0 },
+    minViableScore: 55,
+  },
+  {
+    categoryKeywords: ['cafe', 'bakery', 'coffee', 'pizza', 'burger', 'catering', 'restaurant', 'food'],
+    avgDealSize: 'low',
+    typicalSalesCycle: 'short',
+    weights: { need: 1.1, viability: 0.8, reachability: 1.1, fit: 1.0, timing: 1.2 },
+    minViableScore: 60, // higher floor — low ticket, price sensitive
+  },
+  {
+    categoryKeywords: ['law', 'attorney', 'legal', 'accountant', 'cpa', 'wealth', 'advisory', 'consulting'],
+    avgDealSize: 'enterprise',
+    typicalSalesCycle: 'long',
+    weights: { need: 0.9, viability: 1.4, reachability: 1.0, fit: 1.3, timing: 0.8 },
+    minViableScore: 50, // high budget capacity but slower buying cycle
+  },
+  {
+    categoryKeywords: ['hotel', 'motel', 'guest house', 'bnb', 'resort', 'lodging'],
+    avgDealSize: 'high',
+    typicalSalesCycle: 'medium',
+    weights: { need: 1.3, viability: 1.1, reachability: 1.0, fit: 1.0, timing: 1.2 },
+    minViableScore: 55,
+  },
+];
+
+/**
+ * Resolves the matching IndustryProfile for a business category string.
+ */
+export function getIndustryProfile(category: string = ''): IndustryProfile | undefined {
+  const normCat = category.toLowerCase().trim();
+  if (!normCat) return undefined;
+
+  for (const profile of INDUSTRY_PROFILES) {
+    if (profile.categoryKeywords.some((kw) => normCat.includes(kw))) {
+      return profile;
+    }
+  }
+
+  return undefined;
+}

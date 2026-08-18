@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+.venv/
+venv/
+ENV/
+
+# Build & Output
+dist/
+build/
+coverage/
+*.log
+repomix-output.xml
+
+# System & IDE
+.DS_Store
+
+# Environment files
+.env*
+!.env.example

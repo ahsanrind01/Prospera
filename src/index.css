@@ -1,0 +1,138 @@
+@import "tailwindcss";
+
+/*
+  Design system — "Calm Ledger"
+  ------------------------------------------------------------
+  Rationale: this product asks a person to make repeated small
+  trust decisions (approve / reject / send). High-contrast dark
+  UIs with neon multi-color badges and dense mono typography
+  raise visual arousal and make each decision feel higher-stakes
+  than it is, which increases hesitation and fatigue over a
+  session. A warm, low-contrast, single-accent palette with
+  generous whitespace lowers the perceived stakes of each screen,
+  so attention goes to the business data, not the interface.
+*/
+
+@theme {
+  /* Warm neutral surface scale — paper, not black or stark white */
+  --color-paper: #faf8f4;
+  --color-surface: #ffffff;
+  --color-surface-2: #f4f1ea;
+  --color-surface-3: #ece7dd;
+  --color-border: #e6e0d4;
+  --color-border-strong: #d8d0bf;
+
+  /* Text — soft ink, never pure black */
+  --color-ink: #2c2924;
+  --color-ink-2: #58524a;
+  --color-ink-3: #8c8478;
+  --color-ink-4: #b3aa9c;
+
+  /* Single calm accent: sage. Used for primary actions & focus. */
+  --color-sage: #5b7f63;
+  --color-sage-hover: #4b6b53;
+  --color-sage-soft: #e9f0e9;
+  --color-sage-border: #cddcc9;
+
+  /* Supporting muted hues — desaturated, used sparingly */
+  --color-amber: #a8763f;
+  --color-amber-soft: #f6ecdc;
+  --color-amber-border: #e6d3b2;
+
+  --color-clay: #a85f4f;
+  --color-clay-soft: #f5e9e5;
+  --color-clay-border: #e3c6bc;
+
+  --color-slate: #5c7690;
+  --color-slate-soft: #e9eef2;
+  --color-slate-border: #cad8e2;
+
+  --color-plum: #7a6683;
+  --color-plum-soft: #efe9f0;
+  --color-plum-border: #d9cadd;
+
+  --font-serif: 'Fraunces', ui-serif, Georgia, serif;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    background-color: var(--color-paper);
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  ::selection {
+    background-color: var(--color-sage-soft);
+    color: var(--color-ink);
+  }
+
+  code,
+  pre,
+  kbd,
+  samp {
+    font-family: var(--font-mono);
+  }
+}
+
+@layer utilities {
+  .font-serif {
+    font-family: var(--font-serif);
+  }
+
+  .font-sans {
+    font-family: var(--font-sans);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  /* Quiet scrollbar — visible on hover only, no bright accent */
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    background: var(--color-border-strong);
+    border-radius: 9999px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: var(--color-ink-4);
+  }
+
+  /* Soft breathing dot for "live" status — gentle, not a strobe */
+  .pulse-dot {
+    animation: pulse-soft 2.4s ease-in-out infinite;
+  }
+
+  @keyframes pulse-soft {
+
+    0%,
+    100% {
+      opacity: 1;
+    }
+
+    50% {
+      opacity: 0.45;
+    }
+  }
+
+  .card-surface {
+    background-color: var(--color-surface);
+    border: 1px solid var(--color-border);
+  }
+}
