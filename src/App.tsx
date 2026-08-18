@@ -8,7 +8,7 @@ import { LeadDetailModal } from './components/LeadDetailModal';
 import { SalesDashboardModal } from './components/SalesDashboardModal';
 import { SettingsModal } from './components/SettingsModal';
 import { LeadRecord, LeadStatus, RunRecord, TraceEvent } from './types';
-import { ShieldAlert, Search, Scale, Activity, ChevronDown, ChevronUp } from 'lucide-react';
+import { ShieldAlert, Search, Scale, Activity, X } from 'lucide-react';
 
 export default function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -19,9 +19,11 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
 
-  // Left sidebar tab selection: 'find' | 'second_opinion' | 'activity'
-  const [sidebarTab, setSidebarTab] = useState<'find' | 'second_opinion' | 'activity'>('find');
-  const [isActivityOpenInCockpit, setIsActivityOpenInCockpit] = useState(false);
+  // Left sidebar tab selection: 'find' | 'second_opinion'
+  const [sidebarTab, setSidebarTab] = useState<'find' | 'second_opinion'>('find');
+
+  // Agent Activity right slide-over drawer state
+  const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
 
   // Selected lead for detail modal
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
@@ -479,7 +481,7 @@ export default function App() {
   const disagreedLeadsCount = leads.filter((l) => l.arbiter && !l.arbiter.agrees).length;
 
   return (
-    <div className="min-h-screen bg-[#FAF8F4] text-[#2C2924] flex flex-col font-sans" id="prospera-app-root">
+    <div className="min-h-screen bg-[#FAF8F4] text-[#2C2924] flex flex-col font-sans relative" id="prospera-app-root">
       {/* Top Header */}
       <Header
         runs={runs}
@@ -488,6 +490,7 @@ export default function App() {
         sseConnected={sseConnected}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenDashboard={() => setIsDashboardOpen(true)}
+        onOpenActivityDrawer={() => setIsActivityDrawerOpen(true)}
         onNewSearch={() => {
           setSidebarTab('find');
           window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -508,8 +511,20 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Responsive Split Layout: 20% Sidebar Column + 80% Main Sales Intelligence Cockpit */}
-      <main className="flex-1 flex flex-col lg:flex-row w-full max-w-[1760px] mx-auto">
+      {/* Floating Right Trigger Button for Agent Activity Drawer */}
+      <button
+        onClick={() => setIsActivityDrawerOpen(true)}
+        className="fixed right-0 top-1/2 -translate-y-1/2 z-40 bg-[#5C7690] hover:bg-[#48637F] text-white px-3 py-3 rounded-l-2xl shadow-xl flex items-center gap-2 transition-all cursor-pointer group"
+        title="Open Live Agent Activity Drawer"
+      >
+        <Activity className="h-4.5 w-4.5" />
+        <span className="text-[12px] font-medium hidden group-hover:inline-block pr-1 transition-all">
+          Agent Activity
+        </span>
+      </button>
+
+      {/* Main Responsive Split Layout: 20% Sidebar Column + 80% Main Content Area */}
+      <main className="flex-1 flex flex-col lg:flex-row w-full max-w-[1760px] mx-auto min-h-[calc(100vh-68px)]">
         {/* Left Column Sidebar (~20-22% width on desktop) */}
         <aside className="w-full lg:w-[26%] xl:w-[22%] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E6E0D4] bg-[#FAF8F4] p-4 sm:p-5 flex flex-col gap-4">
           {/* Navigation Tabs Header */}
@@ -517,133 +532,134 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSidebarTab('find')}
-              className={`flex-1 py-2 px-2 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all ${
+              className={`flex-1 py-2 px-3 rounded-xl text-[12.5px] font-medium flex items-center justify-center gap-2 transition-all ${
                 sidebarTab === 'find'
                   ? 'bg-white text-[#2C2924] shadow-sm font-semibold'
                   : 'text-[#8C8478] hover:text-[#58524A]'
               }`}
             >
               <Search className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Find</span>
+              <span>Find Businesses</span>
             </button>
 
             <button
               type="button"
               onClick={() => setSidebarTab('second_opinion')}
-              className={`flex-1 py-2 px-1.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1 transition-all ${
+              className={`flex-1 py-2 px-3 rounded-xl text-[12.5px] font-medium flex items-center justify-center gap-1.5 transition-all ${
                 sidebarTab === 'second_opinion'
                   ? 'bg-white text-[#2C2924] shadow-sm font-semibold'
                   : 'text-[#8C8478] hover:text-[#58524A]'
               }`}
             >
               <Scale className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span className="truncate">2nd Opinion</span>
+              <span className="truncate">Second Opinions</span>
               {disagreedLeadsCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[#EFE9F0] text-[#7A6683] font-semibold shrink-0">
                   {disagreedLeadsCount}
                 </span>
               )}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setSidebarTab('activity')}
-              className={`flex-1 py-2 px-2 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all ${
-                sidebarTab === 'activity'
-                  ? 'bg-white text-[#2C2924] shadow-sm font-semibold'
-                  : 'text-[#8C8478] hover:text-[#58524A]'
-              }`}
-            >
-              <Activity className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Activity</span>
-            </button>
           </div>
 
           {/* Left Column Content according to selected tab */}
           <div className="flex-1 space-y-4">
-            {sidebarTab === 'find' && (
+            {sidebarTab === 'find' ? (
               <SearchForm onStartRun={handleStartRun} isLoading={isLoading} compact={true} />
-            )}
-
-            {sidebarTab === 'second_opinion' && (
-              <DisagreementShowcase leads={leads} onSelectLead={handleSelectLead} compact={true} />
-            )}
-
-            {sidebarTab === 'activity' && (
-              <LiveTraceFeed
-                events={events}
-                activeRunId={activeRunId || undefined}
-                onSelectLead={handleSelectLead}
-                compact={true}
-              />
+            ) : (
+              <div className="bg-white border border-[#D9CADD] rounded-2xl p-4.5 space-y-3 shadow-xs">
+                <div className="flex items-center gap-2.5 text-[#7A6683]">
+                  <Scale className="h-4.5 w-4.5" strokeWidth={1.75} />
+                  <h4 className="text-[14px] font-serif font-medium text-[#2C2924]">
+                    Second Opinions &amp; Audits
+                  </h4>
+                </div>
+                <p className="text-[12.5px] text-[#8C8478] leading-relaxed">
+                  Viewing leads where our Arbiter agent conducted a second, skeptical audit and revised commercial opportunity scores based on risk signals.
+                </p>
+                <div className="pt-2 border-t border-[#F0EBE0] flex items-center justify-between text-[12px]">
+                  <span className="text-[#8C8478]">Flagged reviews:</span>
+                  <span className="font-semibold text-[#7A6683] px-2 py-0.5 rounded-full bg-[#EFE9F0]">
+                    {disagreedLeadsCount} leads
+                  </span>
+                </div>
+              </div>
             )}
           </div>
         </aside>
 
-        {/* Right Main Screen: Sales Intelligence Cockpit (~78-80% width) */}
+        {/* Right Main Screen (Occupies full remaining screen space) */}
         <section className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-6">
-          {/* Sales Intelligence Cockpit Board */}
-          <LeadBoard
-            leads={leads}
-            runs={runs}
-            onSelectLead={handleSelectLead}
-            onApproveLead={handleApproveLead}
-            onRejectLead={handleRejectLead}
-            onSendLead={handleSendLead}
-            onBulkApprove={handleBulkApprove}
-            onBulkReject={handleBulkReject}
-            onBulkSend={handleBulkSend}
-            onUpdateOutcome={handleUpdateOutcome}
-            onFilteredLeadsChange={setActiveFilteredLeads}
+          {sidebarTab === 'find' ? (
+            /* 1. Sales Intelligence Cockpit Board */
+            <LeadBoard
+              leads={leads}
+              runs={runs}
+              onSelectLead={handleSelectLead}
+              onApproveLead={handleApproveLead}
+              onRejectLead={handleRejectLead}
+              onSendLead={handleSendLead}
+              onBulkApprove={handleBulkApprove}
+              onBulkReject={handleBulkReject}
+              onBulkSend={handleBulkSend}
+              onUpdateOutcome={handleUpdateOutcome}
+              onFilteredLeadsChange={setActiveFilteredLeads}
+            />
+          ) : (
+            /* 2. Full Screen Second Opinions Showcase */
+            <DisagreementShowcase leads={leads} onSelectLead={handleSelectLead} />
+          )}
+        </section>
+      </main>
+
+      {/* Agent Activity Right Slide-Over Drawer with Blurred Backdrop */}
+      {isActivityDrawerOpen && (
+        <div className="fixed inset-0 z-50 overflow-hidden">
+          {/* Backdrop Overlay with Blur — clicking anywhere closes drawer */}
+          <div
+            className="fixed inset-0 bg-black/40 backdrop-blur-md transition-opacity animate-fade-in cursor-pointer"
+            onClick={() => setIsActivityDrawerOpen(false)}
           />
 
-          {/* Integrated Collapsible Agent Activity Panel in Cockpit */}
-          <div className="bg-white border border-[#E6E0D4] rounded-3xl p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="h-8 w-8 rounded-full bg-[#E9EEF2] border border-[#CAD8E2] flex items-center justify-center text-[#5C7690]">
-                  <Activity className="h-4 w-4" strokeWidth={1.75} />
+          {/* Slide-over Drawer Container */}
+          <div className="fixed inset-y-0 right-0 max-w-full flex pl-10">
+            <div className="w-screen max-w-xl bg-white shadow-2xl flex flex-col border-l border-[#E6E0D4] animate-slide-left relative">
+              {/* Drawer Header */}
+              <div className="px-6 py-5 border-b border-[#F0EBE0] flex items-center justify-between bg-[#FAF8F4]">
+                <div className="flex items-center gap-3">
+                  <div className="h-9 w-9 rounded-full bg-[#E9EEF2] border border-[#CAD8E2] flex items-center justify-center text-[#5C7690]">
+                    <Activity className="h-4.5 w-4.5" strokeWidth={1.75} />
+                  </div>
+                  <div>
+                    <h3 className="text-[16.5px] font-serif font-medium text-[#2C2924]">
+                      Live Agent Activity Stream
+                    </h3>
+                    <p className="text-[12.5px] text-[#8C8478]">
+                      Real-time audit log of active search, enrichment, scoring &amp; drafting agents.
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-[15px] font-serif font-medium text-[#2C2924] flex items-center gap-2">
-                    <span>Live Agent Activity Stream</span>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#E9F0E9] text-[#4B6B53] text-[10.5px] font-medium">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#5B7F63] animate-ping" />
-                      Live ({events.length})
-                    </span>
-                  </h3>
-                  <p className="text-[12px] text-[#8C8478]">
-                    Real-time execution log of search, enrichment, scoring, and drafting agents.
-                  </p>
-                </div>
+
+                <button
+                  onClick={() => setIsActivityDrawerOpen(false)}
+                  className="p-2 rounded-full text-[#8C8478] hover:text-[#2C2924] hover:bg-[#EFECE6] transition-colors cursor-pointer"
+                  title="Close Activity Drawer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setIsActivityOpenInCockpit(!isActivityOpenInCockpit)}
-                className="px-3.5 py-1.5 rounded-full border border-[#E6E0D4] bg-[#FAF8F4] hover:bg-[#F4F1EA] text-[12px] font-medium text-[#58524A] flex items-center gap-1.5 transition-colors"
-              >
-                <span>{isActivityOpenInCockpit ? 'Collapse activity' : 'Expand live feed'}</span>
-                {isActivityOpenInCockpit ? (
-                  <ChevronUp className="h-3.5 w-3.5 text-[#8C8478]" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5 text-[#8C8478]" />
-                )}
-              </button>
-            </div>
-
-            {isActivityOpenInCockpit && (
-              <div className="pt-3 border-t border-[#F0EBE0]">
+              {/* Drawer Scrollable Content */}
+              <div className="flex-1 overflow-y-auto p-6 bg-[#FAF8F4] custom-scrollbar">
                 <LiveTraceFeed
                   events={events}
                   activeRunId={activeRunId || undefined}
                   onSelectLead={handleSelectLead}
                 />
               </div>
-            )}
+            </div>
           </div>
-        </section>
-      </main>
+        </div>
+      )}
 
       {/* Interactive Undo Toast Banner (Gap 5 Fix) */}
       {pendingToast && (
@@ -667,7 +683,7 @@ export default function App() {
         isOpen={isDetailOpen}
         onClose={() => setIsDetailOpen(false)}
         onApprove={handleApproveLead}
-        onReject={handleRejectLead}
+        onRejectLead={handleRejectLead}
         onSaveDraft={handleSaveDraft}
         onSend={handleSendLead}
         onUpdateOutcome={handleUpdateOutcome}

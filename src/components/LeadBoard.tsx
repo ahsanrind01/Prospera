@@ -556,7 +556,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
 
       {/* Board (Kanban) View */}
       {viewMode === 'board' ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-3.5 items-start">
+        <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4 items-start">
           {STAGE_COLUMNS.map((col) => {
             const allColumnLeads = filteredAndSortedLeads.filter((l) => getStageGroup(l.status) === col.status);
             const limit = colLimits[col.status] || 25;
@@ -566,21 +566,21 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             return (
               <div
                 key={col.status}
-                className="bg-[#FAF8F4] rounded-2xl p-3 border border-[#EFEBE4] flex flex-col min-h-[360px]"
+                className="bg-[#FAF8F4] rounded-2xl p-4 border border-[#EFEBE4] flex flex-col min-h-[500px]"
               >
                 {/* Column Header */}
-                <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-[#EAE4D9]">
+                <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EAE4D9]">
                   <div>
-                    <span className={`text-[12.5px] font-semibold block ${col.text}`}>{col.label}</span>
-                    <span className="text-[10px] text-[#B3AA9C] block">{col.desc}</span>
+                    <span className={`text-[13.5px] font-bold block ${col.text}`}>{col.label}</span>
+                    <span className="text-[11px] text-[#8C8478] block mt-0.5">{col.desc}</span>
                   </div>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white border border-[#E6E0D4] text-[#58524A]">
+                  <span className="text-[11.5px] font-bold px-2.5 py-0.5 rounded-full bg-white border border-[#E6E0D4] text-[#58524A] shadow-xs">
                     {allColumnLeads.length}
                   </span>
                 </div>
 
                 {/* Lead Cards List */}
-                <div className="space-y-2.5 flex-1 overflow-y-auto max-h-[640px] pr-0.5">
+                <div className="space-y-3 flex-1 overflow-y-auto max-h-[calc(100vh-260px)] pr-1 custom-scrollbar">
                   {allColumnLeads.length === 0 ? (
                     <div className="text-center py-8 text-[#B3AA9C] text-[11.5px] italic">No leads in stage</div>
                   ) : (

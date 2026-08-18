@@ -7,6 +7,7 @@ import {
   Plus,
   Leaf,
   TrendingUp,
+  Activity,
 } from 'lucide-react';
 import { LeadRecord, RunRecord } from '../types';
 
@@ -18,6 +19,7 @@ interface HeaderProps {
   onOpenSettings: () => void;
   onOpenDashboard?: () => void;
   onNewSearch: () => void;
+  onOpenActivityDrawer?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -28,6 +30,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSettings,
   onOpenDashboard,
   onNewSearch,
+  onOpenActivityDrawer,
 }) => {
   const awaitingCount = leads.filter((l) => l.status === 'awaiting_approval').length;
   const approvedCount = leads.filter((l) => l.status === 'approved' || l.status === 'sent').length;
@@ -35,7 +38,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-[#FAF8F4]/90 backdrop-blur-md border-b border-[#E6E0D4]" id="header-root">
-      <div className="max-w-6xl mx-auto px-5 sm:px-8">
+      <div className="max-w-[1760px] mx-auto px-5 sm:px-8">
         <div className="flex items-center justify-between h-[68px]">
           {/* Brand Identity */}
           <div className="flex items-center gap-3 cursor-pointer group" onClick={onNewSearch}>
@@ -83,6 +86,18 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Action buttons */}
           <div className="flex items-center gap-2">
+            {onOpenActivityDrawer && (
+              <button
+                id="header-activity-drawer-btn"
+                onClick={onOpenActivityDrawer}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium bg-[#E9EEF2] border border-[#CAD8E2] text-[#5C7690] hover:bg-[#DDE6ED] transition-colors"
+                title="Live Agent Activity Drawer"
+              >
+                <Activity className="h-3.5 w-3.5 text-[#5C7690]" />
+                <span className="hidden sm:inline">Agent Activity</span>
+              </button>
+            )}
+
             {onOpenDashboard && (
               <button
                 id="header-dashboard-btn"
