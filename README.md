@@ -34,6 +34,7 @@ Prospera uses **Apify's Google Maps Scraper** (`compass/crawler-google-places`) 
    APIFY_MAX_RESULTS_PER_SEARCH="15"
    APIFY_MAX_QUERIES_PER_CATEGORY="1"
    APIFY_ALLOW_BACKFILL="false"
+   FINDER_MIN_PREQUALIFICATION_SCORE="35"
    ```
 
 ### Budget Guard & Fallback Behavior
@@ -54,6 +55,8 @@ Prospera supports optional local Instagram profile scraping via [Instaloader](ht
    ```env
    INSTALOADER_ENABLED="true"
    ```
+
+   Prospera caches successful Instagram profile lookups for 7 days by default and limits local profile enrichment to the top five social candidates per discovery run. Configure `INSTALOADER_CACHE_DAYS`, `INSTALOADER_FAILURE_COOLDOWN_MINUTES`, `INSTALOADER_MIN_DELAY_MS`, and `INSTALOADER_MAX_PROFILES_PER_RUN` if needed.
 
 ### Anonymous Use vs. Session Login
 

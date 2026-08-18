@@ -3,6 +3,7 @@ import { logger } from '../lib/logger';
 import { LLMClient } from '../lib/llmClient';
 import { normalizeName } from '../lib/dedupe';
 import { Type } from '@google/genai';
+import { safePromptData } from '../lib/untrustedContent';
 
 interface SearchResultItem {
   title: string;
@@ -233,9 +234,9 @@ Your task is to analyze organic web search results for "${category}" in "${city}
 ORGANIC SEARCH RESULTS SNIPPETS:
 ==================================================
 ${uniqueResults.slice(0, 15).map((r, i) => `[Result ${i + 1}]
-Title: ${r.title}
-URL: ${r.url}
-Snippet: ${r.snippet}`).join('\n\n')}
+Title: ${safePromptData('search_title', r.title)}
+URL: ${safePromptData('search_url', r.url)}
+Snippet: ${safePromptData('search_snippet', r.snippet)}`).join('\n\n')}
 
 ==================================================
 DISCIPLINE & EXTRACTION RULES
@@ -327,6 +328,11 @@ Return valid JSON matching schema.`;
           socialDiscovery: {
             discoverySource: 'web_search',
           },
+          geographyStatus: 'unverified',
+          categoryMatchStatus: 'unverified',
+          discoverySources: ['web_search'],
+          discoveryEvidence: [b.evidence, b.statedAddress, b.directWebsite].filter(Boolean),
+          discoveryQuery: `"${category}" "${city}" organic web search`,
         });
 
         if (leads.length >= limit) break;

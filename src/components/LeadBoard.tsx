@@ -28,6 +28,7 @@ import {
   Clock,
   History,
   AlertTriangle,
+  X,
 } from 'lucide-react';
 import { LeadRecord, LeadStatus, SalesPriority, LostReason, RunRecord } from '../types';
 
@@ -170,11 +171,16 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   const [priorityFilter, setPriorityFilter] = useState<string>(initial.priorityFilter);
   const [qualityFilter, setQualityFilter] = useState<string>(initial.qualityFilter);
   const [stageFilter, setStageFilter] = useState<string>(initial.stageFilter);
+  const [confidenceFilter, setConfidenceFilter] = useState<'all' | 'high' | 'low'>('all');
+  const [contactFilter, setContactFilter] = useState<'all' | 'ready' | 'missing'>('all');
+  const [disagreementOnly, setDisagreementOnly] = useState(false);
   const [sortBy, setSortBy] = useState<'score' | 'confidence' | 'priority' | 'newest'>(initial.sortBy);
   const [selectedRunId, setSelectedRunId] = useState<string>(initial.selectedRunId);
 
   // Multi-select bulk state
   const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set());
+  const [showEmailPreview, setShowEmailPreview] = useState(false);
+  const [emailDispatchEnabled, setEmailDispatchEnabled] = useState(false);
 
   // Table pagination state
   const [pageSize, setPageSize] = useState<number>(25);
@@ -237,7 +243,13 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         lead.raw.name.toLowerCase().includes(query) ||
         lead.raw.address.toLowerCase().includes(query) ||
         (lead.raw.category && lead.raw.category.toLowerCase().includes(query)) ||
-        (lead.raw.city && lead.raw.city.toLowerCase().includes(query));
+        (lead.raw.city && lead.raw.city.toLowerCase().includes(query)) ||
+        (lead.raw.phone && lead.raw.phone.toLowerCase().includes(query)) ||
+        (lead.raw.website && lead.raw.website.toLowerCase().includes(query)) ||
+        (lead.raw.socialProfile?.handle && lead.raw.socialProfile.handle.toLowerCase().includes(query)) ||
+        (lead.raw.socialDiscovery?.instagramHandle && lead.raw.socialDiscovery.instagramHandle.toLowerCase().includes(query)) ||
+        (lead.buyerIntelligence?.likelyDecisionMakerRole && lead.buyerIntelligence.likelyDecisionMakerRole.toLowerCase().includes(query)) ||
+        (lead.buyerIntelligence?.strongestSalesAngle && lead.buyerIntelligence.strongestSalesAngle.toLowerCase().includes(query));
 
       // 3. Priority filter
       const priority = lead.priority || lead.scoring?.priority || 'P3';
@@ -254,7 +266,13 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         (stageFilter === 'pipeline' && ['replied', 'interested', 'meeting_booked', 'proposal_sent'].includes(lead.status)) ||
         lead.status === stageFilter;
 
-      return matchesSearch && matchesPriority && matchesQuality && matchesStage;
+      const confidence = lead.scoring?.evidenceConfidence ?? 0;
+      const matchesConfidence = confidenceFilter === 'all' || (confidenceFilter === 'high' ? confidence >= 70 : confidence < 70);
+      const hasContact = Boolean(lead.raw.phone || lead.raw.website || lead.raw.socialProfile?.handle || lead.raw.socialDiscovery?.instagramHandle);
+      const matchesContact = contactFilter === 'all' || (contactFilter === 'ready' ? hasContact : !hasContact);
+      const matchesDisagreement = !disagreementOnly || Boolean(lead.arbiter && !lead.arbiter.agrees);
+
+      return matchesSearch && matchesPriority && matchesQuality && matchesStage && matchesConfidence && matchesContact && matchesDisagreement;
     });
 
     result.sort((a, b) => {
@@ -279,7 +297,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     });
 
     return result;
-  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, sortBy]);
+  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, confidenceFilter, contactFilter, disagreementOnly, sortBy]);
 
   // Inform parent of current filtered queue for modal next/prev navigation
   useEffect(() => {
@@ -332,6 +350,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     const start = (currentPage - 1) * pageSize;
     return filteredAndSortedLeads.slice(start, start + pageSize);
   }, [filteredAndSortedLeads, currentPage, pageSize]);
+  const selectedEmailLeads = useMemo(() => leads.filter((lead) => selectedLeadIds.has(lead.id) && lead.status === 'approved' && lead.draft?.channel === 'email'), [leads, selectedLeadIds]);
 
   return (
     <div className="bg-white border border-[#E6E0D4] rounded-3xl p-6 sm:p-7 shadow-sm relative" id="leads-board-panel">
@@ -385,7 +404,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search business, city, tag…"
+              placeholder="Search business, city, phone, social…"
+              aria-label="Search leads by business, location, contact, social profile, or sales angle"
               className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-full pl-9 pr-3.5 py-1.5 text-[12.5px] text-[#2C2924] placeholder-[#B3AA9C] focus:outline-none focus:border-[#5B7F63] w-44 sm:w-52 transition-colors"
             />
           </div>
@@ -429,6 +449,23 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             <option value="P4">Priority P4 (Low)</option>
             <option value="REJECT">Disqualified / Reject</option>
           </select>
+
+          <select aria-label="Filter by evidence confidence" value={confidenceFilter} onChange={(e) => setConfidenceFilter(e.target.value as 'all' | 'high' | 'low')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
+            <option value="all">All Confidence</option>
+            <option value="high">High Evidence (70+)</option>
+            <option value="low">Needs Evidence (&lt;70)</option>
+          </select>
+
+          <select aria-label="Filter by contact readiness" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as 'all' | 'ready' | 'missing')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
+            <option value="all">All Contactability</option>
+            <option value="ready">Has Contact Path</option>
+            <option value="missing">Missing Contact Path</option>
+          </select>
+
+          <label className="flex items-center gap-1.5 text-[#58524A] px-1 cursor-pointer">
+            <input type="checkbox" checked={disagreementOnly} onChange={(e) => setDisagreementOnly(e.target.checked)} className="accent-[#7A6683]" />
+            Arbiter disagreements
+          </label>
 
           {/* Website Quality */}
           <select
@@ -534,12 +571,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             {onBulkSend && (
               <button
                 onClick={() => {
-                  onBulkSend(Array.from(selectedLeadIds));
-                  clearSelection();
+                  setShowEmailPreview(true);
                 }}
                 className="px-3 py-1.5 rounded-full text-[12px] font-medium bg-[#5C7690] hover:bg-[#48637F] text-white flex items-center gap-1.5 transition-colors shadow-xs"
               >
-                <Send className="h-3.5 w-3.5" /> Send Outreach ({selectedLeadIds.size})
+                <Mail className="h-3.5 w-3.5" /> Preview Emails ({selectedEmailLeads.length})
               </button>
             )}
 
@@ -554,8 +590,14 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         </div>
       )}
 
-      {/* Board (Kanban) View */}
-      {viewMode === 'board' ? (
+      {filteredAndSortedLeads.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[#D9D1C3] bg-[#FAF8F4] px-6 py-14 text-center">
+          <Filter className="mx-auto h-7 w-7 text-[#B3AA9C]" />
+          <h4 className="mt-3 text-[15px] font-serif text-[#2C2924]">{leads.length === 0 ? 'No leads discovered yet' : 'No leads match these filters'}</h4>
+          <p className="mt-1 text-[12.5px] text-[#8C8478]">{leads.length === 0 ? 'Start a search to build your review queue.' : 'Try clearing a filter or broadening your search.'}</p>
+          {leads.length > 0 && <button type="button" onClick={() => { setSearchQuery(''); setPriorityFilter('all'); setQualityFilter('all'); setStageFilter('all'); setConfidenceFilter('all'); setContactFilter('all'); setDisagreementOnly(false); }} className="mt-4 rounded-full bg-[#5B7F63] px-4 py-2 text-[12px] font-semibold text-white hover:bg-[#4B6B53]">Clear filters</button>}
+        </div>
+      ) : viewMode === 'board' ? (
         <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4 items-start">
           {STAGE_COLUMNS.map((col) => {
             const allColumnLeads = filteredAndSortedLeads.filter((l) => getStageGroup(l.status) === col.status);
@@ -1006,6 +1048,44 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               >
                 Next <ChevronRight className="h-3.5 w-3.5" />
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showEmailPreview && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Preview selected emails">
+          <div className="w-full max-w-3xl max-h-[85vh] overflow-hidden rounded-2xl bg-white border border-[#E6E0D4] shadow-2xl flex flex-col">
+            <div className="p-5 border-b border-[#F0EBE0] flex items-center justify-between">
+              <div>
+                <h3 className="text-[17px] font-serif text-[#2C2924]">Preview selected emails</h3>
+                <p className="text-[12px] text-[#8C8478] mt-1">Review the subject and opening content before dispatch.</p>
+              </div>
+              <button type="button" onClick={() => setShowEmailPreview(false)} className="text-[#8C8478] hover:text-[#2C2924]" aria-label="Close preview"><X className="h-5 w-5" /></button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-3">
+              {selectedEmailLeads.length === 0 ? (
+                <p className="text-[13px] text-[#A85F4F]">No selected leads are approved with email drafts ready to send.</p>
+              ) : selectedEmailLeads.map((lead) => (
+                <div key={lead.id} className="rounded-xl border border-[#E6E0D4] bg-[#FAF8F4] p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-semibold text-[13px] text-[#2C2924]">{lead.raw.name}</span>
+                    <span className="text-[11px] text-[#8C8478]">{lead.raw.phone || 'Email destination validated server-side'}</span>
+                  </div>
+                  <div className="text-[12px] text-[#58524A] mt-2"><span className="font-semibold">Subject:</span> {lead.draft?.sequence?.touch1?.subject || lead.draft?.subject || '(no subject)'}</div>
+                  <div className="text-[12px] text-[#58524A] mt-1 line-clamp-3 whitespace-pre-wrap">{lead.draft?.sequence?.touch1?.message || lead.draft?.message || '(no message)'}</div>
+                </div>
+              ))}
+            </div>
+            <div className="p-5 border-t border-[#F0EBE0] bg-[#FAF8F4] space-y-3">
+              <label className="flex items-start gap-2 text-[12px] text-[#58524A]">
+                <input type="checkbox" checked={emailDispatchEnabled} onChange={(event) => setEmailDispatchEnabled(event.target.checked)} className="mt-0.5 accent-[#5B7F63]" />
+                <span>I reviewed these email previews and enable dispatch for the selected approved leads. Consent, suppression, approval, and duplicate-send checks still apply.</span>
+              </label>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setShowEmailPreview(false)} className="px-4 py-2 rounded-full text-[12px] text-[#58524A] border border-[#E6E0D4]">Cancel</button>
+                <button type="button" disabled={!emailDispatchEnabled || selectedEmailLeads.length === 0} onClick={() => { onBulkSend?.(selectedEmailLeads.map((lead) => lead.id)); setShowEmailPreview(false); setEmailDispatchEnabled(false); clearSelection(); }} className="px-4 py-2 rounded-full text-[12px] font-semibold bg-[#5C7690] text-white disabled:opacity-40 disabled:cursor-not-allowed"><Send className="inline h-3.5 w-3.5 mr-1" /> Send {selectedEmailLeads.length} approved emails</button>
+              </div>
             </div>
           </div>
         </div>

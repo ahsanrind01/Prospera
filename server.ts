@@ -1,9 +1,11 @@
 import express, { Request, Response, NextFunction } from 'express';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import path from 'path';
 import { rateLimit } from 'express-rate-limit';
 import { createServer as createViteServer } from 'vite';
 import { db } from './server/db/database';
-import { runOrchestration, orchestratorEvents, emitTrace } from './orchestrator/runOrchestrator';
+import { runOrchestration, orchestratorEvents, emitTrace, resumeInterruptedRuns } from './orchestrator/runOrchestrator';
 import { runFinderAgent } from './agents/finder';
 import { runEnrichmentAgent } from './agents/enrichment';
 import { runBuyerIntelligenceAgent } from './agents/buyerIntelligence';
@@ -12,13 +14,65 @@ import { runArbiterAgent } from './agents/arbiter';
 import { runDraftingAgent } from './agents/drafting';
 import { LLMClient } from './lib/llmClient';
 import { logger } from './lib/logger';
-import { DraftingOutput, LeadStatus } from './src/types';
+import { DraftingOutput, LeadStatus, OutreachChannel, SalesOutcome } from './src/types';
+import { normalizeName, normalizePhone } from './lib/dedupe';
+import { summarizeAgentTelemetry } from './lib/agentTelemetry';
+import { canTransitionLead } from './lib/leadStateMachine';
+import { timingSafeEqual } from 'node:crypto';
+import { calculateFunnelMetrics, calculateRevenueMetrics } from './lib/funnelMetrics';
+import { runTemporalMonitoring } from './lib/temporalMonitoring';
+
+function sortLeadsForSalesValue<T extends { raw: any; finalScore?: number; status: LeadStatus }>(leads: T[]): T[] {
+  return [...leads].sort((a, b) => {
+    const aScore = a.raw?.salesValueScore ?? a.finalScore ?? a.raw?.prequalificationScore ?? 0;
+    const bScore = b.raw?.salesValueScore ?? b.finalScore ?? b.raw?.prequalificationScore ?? 0;
+    return bScore - aScore;
+  });
+}
 
 async function startServer() {
+  if (process.env.NODE_ENV === 'production') {
+    const missing = ['ADMIN_TOKEN', 'APP_ACCESS_TOKEN', 'DATABASE_URL'].filter((key) => !process.env[key] || process.env[key]?.startsWith('YOUR_'));
+    if (missing.length) throw new Error(`Production configuration missing: ${missing.join(', ')}`);
+  }
   const app = express();
+  app.disable('x-powered-by');
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-  app.use(express.json());
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '512kb', strict: true }));
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const requestId = String(req.header('x-request-id') || randomUUID());
+    (req as any).requestId = requestId;
+    res.setHeader('x-request-id', requestId);
+    next();
+  });
+
+  const runRequestSchema = z.object({
+    category: z.string().trim().min(2).max(120),
+    city: z.string().trim().min(2).max(120),
+    limit: z.coerce.number().int().min(1).max(10).optional(),
+    minQualifyingScore: z.coerce.number().min(0).max(100).optional(),
+  }).strict();
+  const outcomeSchema = z.object({
+    status: z.enum(['contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost', 'nurture']),
+    lostReason: z.string().trim().max(200).optional(),
+    notes: z.string().trim().max(5000).optional(),
+    revenueAmount: z.coerce.number().finite().min(0).max(1_000_000_000).optional(),
+    revenueCurrency: z.string().trim().regex(/^[A-Za-z]{3}$/).transform((value) => value.toUpperCase()).optional(),
+    revenueType: z.enum(['one_time', 'recurring', 'unknown']).optional(),
+  }).strict();
 
   // ----------------------------------------------------
   // Admin & Expensive Operation Authorization Middleware (A4 & A7)
@@ -41,15 +95,30 @@ async function startServer() {
     const authHeader = req.headers.authorization;
     const providedToken =
       req.headers['x-admin-token'] ||
-      (authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null) ||
-      req.query.adminToken;
+      (authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null);
 
-    if (providedToken !== expectedToken) {
+    const provided = typeof providedToken === 'string' ? Buffer.from(providedToken) : null;
+    const expected = Buffer.from(expectedToken);
+    if (!provided || provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
       logger.warn({ ip: req.ip, path: req.path }, 'Unauthorized admin/expensive request rejected');
       return res.status(401).json({ error: 'Unauthorized: valid admin token required.' });
     }
 
     next;
+    return next();
+  };
+
+  const requireAppAccess = (req: Request, res: Response, next: NextFunction) => {
+    if (process.env.NODE_ENV !== 'production' && !process.env.APP_ACCESS_TOKEN) return next();
+    const expectedToken = process.env.APP_ACCESS_TOKEN;
+    if (!expectedToken) return res.status(503).json({ error: 'Application access authentication is not configured.' });
+    const authHeader = req.headers.authorization;
+    const supplied = req.headers['x-app-access-token'] || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null);
+    const provided = typeof supplied === 'string' ? Buffer.from(supplied) : null;
+    const expected = Buffer.from(expectedToken);
+    if (!provided || provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+      return res.status(401).json({ error: 'Application access token required.' });
+    }
     return next();
   };
 
@@ -63,6 +132,41 @@ async function startServer() {
     standardHeaders: true,
     legacyHeaders: false,
   });
+
+  const outreachLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000,
+    max: 30,
+    message: { error: 'Outreach action limit reached. Try again later.' },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  const apiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many API requests. Please try again shortly.' },
+  });
+
+  app.use('/api', apiLimiter, requireAppAccess);
+
+  const normalizeOutreachContact = (value: unknown, channel: OutreachChannel): string | null => {
+    if (typeof value !== 'string') return null;
+    if (channel === 'email') {
+      const email = value.trim().toLowerCase();
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+    }
+    const phone = normalizePhone(value);
+    return phone.length >= 7 ? phone : null;
+  };
+
+  const getLeadOutreachContact = (lead: any): { channel: OutreachChannel; contact: string } | null => {
+    const channel = lead.draft?.channel as OutreachChannel;
+    if (channel !== 'email' && channel !== 'whatsapp') return null;
+    const rawContact = channel === 'email' ? lead.enrichment?.detectedEmail : lead.raw?.phone;
+    const contact = normalizeOutreachContact(rawContact, channel);
+    return contact ? { channel, contact } : null;
+  };
 
   // ----------------------------------------------------
   // Health & Config Endpoints
@@ -97,6 +201,22 @@ async function startServer() {
       totalLeads: leads.length,
       awaitingApprovalCount: leads.filter((l) => l.status === 'awaiting_approval').length,
       approvedCount: leads.filter((l) => l.status === 'approved' || l.status === 'sent').length,
+    });
+  });
+
+  // Read-only operational health for every agent. Cost is null until the
+  // provider returns token/usage metadata; this endpoint never fabricates it.
+  app.get('/api/agent-metrics', requireAdminAuth, async (req: Request, res: Response) => {
+    const agent = typeof req.query.agent === 'string' ? req.query.agent : undefined;
+    const records = await db.listAgentTelemetry(agent);
+    res.json({
+      generatedAt: new Date().toISOString(),
+      coverage: {
+        records: records.length,
+        costRecords: records.filter((record) => typeof record.costUsd === 'number').length,
+        tokenRecords: records.filter((record) => typeof record.inputTokens === 'number' || typeof record.outputTokens === 'number').length,
+      },
+      agents: summarizeAgentTelemetry(records),
     });
   });
 
@@ -135,17 +255,17 @@ async function startServer() {
   // ----------------------------------------------------
   app.post('/api/runs', runLimiter, requireAdminAuth, async (req: Request, res: Response) => {
     try {
-      const { category, city, limit, minQualifyingScore } = req.body;
-      if (!category || !city) {
-        return res.status(400).json({ error: 'Category and City are required.' });
-      }
+      const parsed = runRequestSchema.safeParse(req.body);
+      if (!parsed.success) return res.status(400).json({ error: 'Invalid run request', code: 'VALIDATION_ERROR', fields: parsed.error.flatten().fieldErrors });
+      const { category, city, limit, minQualifyingScore } = parsed.data;
 
       // API keys are strictly read from server process.env, never from client payload
       const run = await runOrchestration({
         category: String(category).trim(),
         city: String(city).trim(),
-        limit: Number(limit) || 4,
-        minQualifyingScore: minQualifyingScore !== undefined && !isNaN(Number(minQualifyingScore)) ? Number(minQualifyingScore) : undefined,
+        limit: limit || 4,
+        minQualifyingScore,
+        idempotencyKey: String(req.header('Idempotency-Key') || '').trim() || undefined,
       });
 
       res.status(201).json(run);
@@ -157,15 +277,68 @@ async function startServer() {
 
   app.get('/api/runs', async (req: Request, res: Response) => {
     const runs = await db.listRuns();
-    res.json(runs);
+    const paginated = req.query.page !== undefined || req.query.pageSize !== undefined;
+    if (!paginated) return res.json(runs);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 50));
+    const items = runs.slice((page - 1) * pageSize, page * pageSize);
+    res.json({ items, page, pageSize, total: runs.length, hasMore: page * pageSize < runs.length });
   });
 
   app.get('/api/runs/:id', async (req: Request, res: Response) => {
     const run = await db.getRun(req.params.id);
     if (!run) return res.status(404).json({ error: 'Run not found' });
-    const leads = await db.listLeads(run.id);
+    const leads = sortLeadsForSalesValue(await db.listLeads(run.id));
     const events = await db.listEvents(run.id, 500);
     res.json({ run, leads, events });
+  });
+
+  app.post('/api/runs/:id/cancel', requireAdminAuth, async (req: Request, res: Response) => {
+    const run = await db.cancelRun(req.params.id);
+    if (!run) return res.status(404).json({ error: 'Run not found' });
+    emitTrace({ runId: run.id, agent: 'human_gate', status: 'info', message: 'Run cancellation requested by operator.' });
+    res.json(run);
+  });
+
+  // Read-only discovery benchmark. Supply an independent reference list
+  // (registry export, manually checked Maps sample, or market list) to measure
+  // recall and precision for a run without mutating pipeline data.
+  app.post('/api/discovery/benchmark', requireAdminAuth, async (req: Request, res: Response) => {
+    const { runId, referenceBusinesses } = req.body || {};
+    if (typeof runId !== 'string' || runId.length > 200 || !Array.isArray(referenceBusinesses) || referenceBusinesses.length > 500) {
+      return res.status(400).json({ error: 'runId and referenceBusinesses[] are required' });
+    }
+    const leads = await db.listLeads(String(runId));
+    const reference = referenceBusinesses
+      .map((item: any) => ({ name: String(item?.name || item || '').trim(), city: String(item?.city || '').trim().toLowerCase() }))
+      .filter((item: { name: string; city: string }) => item.name.length > 1 && item.name.length <= 200 && item.city.length <= 120);
+    const found = reference.filter((item: { name: string; city: string }) =>
+      leads.some((lead) => normalizeName(lead.raw.name) === normalizeName(item.name) && (!item.city || (lead.raw.city || '').toLowerCase().includes(item.city)))
+    );
+    const referenceNames = new Set(reference.map((item: { name: string }) => normalizeName(item.name)));
+    const relevantFound = leads.filter((lead) => referenceNames.has(normalizeName(lead.raw.name)));
+    const precisionDenominator = leads.filter((lead) => !['rejected', 'failed'].includes(lead.status));
+    res.json({
+      runId,
+      referenceCount: reference.length,
+      foundCount: found.length,
+      missedBusinesses: reference.filter((item: { name: string; city: string }) => !found.some((match: { name: string }) => normalizeName(match.name) === normalizeName(item.name))).map((item: { name: string }) => item.name),
+      recall: reference.length > 0 ? Math.round((found.length / reference.length) * 100) : null,
+      relevantFoundCount: relevantFound.length,
+      discoveredCount: precisionDenominator.length,
+      precisionAgainstReference: precisionDenominator.length > 0 ? Math.round((relevantFound.length / precisionDenominator.length) * 100) : null,
+      note: 'Recall is only meaningful when referenceBusinesses is an independent, sufficiently complete market list.',
+    });
+  });
+
+  app.post('/api/lead-identities/:id/resolve', requireAdminAuth, async (req: Request, res: Response) => {
+    const { resolution, reason } = req.body || {};
+    if (!['confirmed_duplicate', 'confirmed_distinct'].includes(resolution)) {
+      return res.status(400).json({ error: 'resolution must be confirmed_duplicate or confirmed_distinct' });
+    }
+    const identity = await db.resolveLeadIdentity(req.params.id, resolution, typeof reason === 'string' ? reason.slice(0, 500) : undefined);
+    if (!identity) return res.status(404).json({ error: 'Lead identity not found' });
+    res.json(identity);
   });
 
   // ----------------------------------------------------
@@ -173,8 +346,28 @@ async function startServer() {
   // ----------------------------------------------------
   app.get('/api/leads', async (req: Request, res: Response) => {
     const runId = req.query.runId as string | undefined;
-    const leads = await db.listLeads(runId);
-    res.json(leads);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || req.query.limit) || 50));
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const priority = typeof req.query.priority === 'string' ? req.query.priority : undefined;
+    const category = typeof req.query.category === 'string' ? req.query.category.toLowerCase() : undefined;
+    const minScore = req.query.minScore !== undefined ? Number(req.query.minScore) : undefined;
+    const sort = req.query.sort === 'createdAt' ? 'createdAt' : 'salesValue';
+    const direction = req.query.direction === 'asc' ? 1 : -1;
+    let leads = (await db.listLeads(runId)).filter((lead) =>
+      (!status || lead.status === status) &&
+      (!priority || lead.priority === priority || lead.scoring?.priority === priority) &&
+      (!category || (lead.raw.category || '').toLowerCase().includes(category)) &&
+      (minScore === undefined || (lead.finalScore ?? 0) >= minScore)
+    );
+    leads = sort === 'createdAt'
+      ? [...leads].sort((a, b) => direction * (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()))
+      : sortLeadsForSalesValue(leads).map((lead, index, all) => direction === -1 ? lead : all[all.length - index - 1]);
+    const total = leads.length;
+    const paginated = req.query.page !== undefined || req.query.pageSize !== undefined || req.query.limit !== undefined;
+    const items = leads.slice((page - 1) * pageSize, page * pageSize);
+    res.setHeader('x-total-count', String(total));
+    res.json(paginated ? { items, page, pageSize, total, hasMore: page * pageSize < total } : items);
   });
 
   app.get('/api/leads/:id', async (req: Request, res: Response) => {
@@ -183,8 +376,52 @@ async function startServer() {
     res.json(lead);
   });
 
+  app.get('/api/leads/:id/truth', async (req: Request, res: Response) => {
+    const lead = await db.getLead(req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    const claims = await db.listTruthClaims(req.params.id);
+    const activeOnly = req.query.activeOnly !== 'false';
+    const now = Date.now();
+    const filtered = activeOnly
+      ? claims.filter((claim) => claim.status === 'active' && (!claim.expiresAt || Date.parse(claim.expiresAt) >= now))
+      : claims;
+    res.json({ leadId: req.params.id, claims: filtered, total: filtered.length, activeOnly });
+  });
+
+  // Monitoring is deliberately separate from discovery: it checks stored
+  // leads that are due without rerunning the Apify Maps finder.
+  app.post('/api/monitor/temporal', requireAdminAuth, async (req: Request, res: Response) => {
+    const limit = Math.min(Math.max(Number(req.body?.limit || 25), 1), 100);
+    try {
+      const result = await runTemporalMonitoring(limit);
+      res.json(result);
+    } catch (error: any) {
+      logger.error({ err: error.message }, '[TemporalMonitoring] Monitoring run failed');
+      res.status(500).json({ error: 'Temporal monitoring failed' });
+    }
+  });
+
+  app.post('/api/leads/:id/review/start', requireAdminAuth, async (req: Request, res: Response) => {
+    const lead = await db.getLead(req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    const review = await db.startHumanReview(lead.id, lead.runId, String(req.header('x-reviewer-id') || 'operator'));
+    res.json(review);
+  });
+
+  app.post('/api/leads/:id/review/finish', requireAdminAuth, async (req: Request, res: Response) => {
+    const action = req.body?.action;
+    if (!['approved', 'rejected', 'score_overridden', 'draft_edited', 'closed'].includes(action)) {
+      return res.status(400).json({ error: 'Invalid review action', code: 'VALIDATION_ERROR' });
+    }
+    const reviewId = String(req.body?.reviewId || '').slice(0, 200);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 500) : undefined;
+    const review = await db.finishHumanReview(reviewId, action, reason, req.body?.beforeState, req.body?.afterState);
+    if (!review) return res.status(404).json({ error: 'Review session not found' });
+    res.json(review);
+  });
+
   // Human approval: APPROVE
-  app.post('/api/leads/:id/approve', async (req: Request, res: Response) => {
+  app.post('/api/leads/:id/approve', requireAdminAuth, async (req: Request, res: Response) => {
     const lead = await db.getLead(req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
@@ -198,9 +435,12 @@ async function startServer() {
       return res.status(400).json({ error: 'Only leads awaiting approval can be approved.' });
     }
 
-    const updated = await db.updateLeadStatus(lead.id, 'approved', {
+    const transition = await db.transitionLeadStatus(lead.id, 'awaiting_approval', 'approved', {
       approvedAt: new Date().toISOString(),
-    });
+    }, 'human_gate');
+    if (!transition.transitioned) return res.status(409).json({ error: 'Lead approval state changed concurrently', code: 'STATE_CONFLICT' });
+    const updated = transition.updated;
+    await db.finishHumanReview(String(req.body?.reviewId || ''), 'approved', undefined, { status: lead.status }, { status: 'approved' });
 
     emitTrace({
       runId: lead.runId,
@@ -218,13 +458,26 @@ async function startServer() {
   });
 
   // Human approval: REJECT
-  app.post('/api/leads/:id/reject', async (req: Request, res: Response) => {
+  app.post('/api/leads/:id/reject', requireAdminAuth, async (req: Request, res: Response) => {
     const lead = await db.getLead(req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
-    const updated = await db.updateLeadStatus(lead.id, 'rejected', {
+    if (!canTransitionLead(lead.status, 'rejected')) {
+      return res.status(409).json({
+        error: `Lead cannot be rejected from status ${lead.status}`,
+        code: 'INVALID_LEAD_TRANSITION',
+        currentStatus: lead.status,
+        requestedStatus: 'rejected',
+      });
+    }
+
+    const rejectionReason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : '';
+    const transition = await db.transitionLeadStatus(lead.id, lead.status, 'rejected', {
       rejectedAt: new Date().toISOString(),
-    });
+      errorMessage: rejectionReason || 'Rejected by human reviewer',
+    }, 'human_gate');
+    if (!transition.transitioned) return res.status(409).json({ error: 'Lead rejection state changed concurrently', code: 'STATE_CONFLICT' });
+    const updated = transition.updated;
 
     emitTrace({
       runId: lead.runId,
@@ -233,18 +486,49 @@ async function startServer() {
       agent: 'human_gate',
       status: 'info',
       message: `🚫 MANUAL REJECTION: User rejected lead "${lead.raw.name}". Outreach discarded.`,
-      data: { leadId: lead.id, status: 'rejected' },
+      data: { leadId: lead.id, status: 'rejected', reason: rejectionReason || null },
     });
+    await db.finishHumanReview(String(req.body?.reviewId || ''), 'rejected', rejectionReason, { status: lead.status }, { status: 'rejected', reason: rejectionReason || null });
 
     res.json(updated);
   });
 
+  app.post('/api/leads/:id/override-score', requireAdminAuth, async (req: Request, res: Response) => {
+    const lead = await db.getLead(req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    if (!['awaiting_approval', 'approved'].includes(lead.status)) {
+      return res.status(409).json({ error: 'Scores can only be overridden before outreach is sent', code: 'REVIEW_STATE_REQUIRED' });
+    }
+    const score = Number(req.body?.score);
+    if (!Number.isFinite(score) || score < 0 || score > 100) return res.status(400).json({ error: 'score must be between 0 and 100', code: 'VALIDATION_ERROR' });
+    const before = { finalScore: lead.finalScore ?? null, priority: lead.priority || lead.scoring?.priority || null };
+    const updatedScoring = lead.scoring ? { ...lead.scoring, score: Math.round(score), reasoning: `${lead.scoring.reasoning} [Human score override]` } : undefined;
+    const updated = await db.updateLead(lead.id, { finalScore: Math.round(score), scoring: updatedScoring, priority: req.body?.priority || lead.priority });
+    if (!updated) return res.status(404).json({ error: 'Lead not found' });
+    const after = { finalScore: updated.finalScore ?? null, priority: updated.priority || updated.scoring?.priority || null };
+    emitTrace({ runId: lead.runId, leadId: lead.id, leadName: lead.raw.name, agent: 'human_gate', status: 'info', message: `✏️ HUMAN SCORE OVERRIDE: ${before.finalScore ?? '—'} → ${after.finalScore}`, data: { before, after, reason: req.body?.reason || null } });
+    await db.finishHumanReview(String(req.body?.reviewId || ''), 'score_overridden', req.body?.reason, before, after);
+    res.json(updated);
+  });
+
   // Human edit draft (supports 3-touch sequence and single touch edits)
-  app.post('/api/leads/:id/edit-draft', async (req: Request, res: Response) => {
+  app.post('/api/leads/:id/edit-draft', requireAdminAuth, async (req: Request, res: Response) => {
     const lead = await db.getLead(req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
     const { message, subject, channel, sequence, touchIndex } = req.body;
+    if (sequence !== undefined && (typeof sequence !== 'object' || sequence === null || Array.isArray(sequence) || JSON.stringify(sequence).length > 50000)) {
+      return res.status(400).json({ error: 'sequence must be a plain object under 50KB', code: 'VALIDATION_ERROR' });
+    }
+    if (channel !== undefined && !['email', 'whatsapp'].includes(channel)) {
+      return res.status(400).json({ error: 'channel must be email or whatsapp', code: 'VALIDATION_ERROR' });
+    }
+    if (touchIndex !== undefined && (!Number.isInteger(Number(touchIndex)) || Number(touchIndex) < 1 || Number(touchIndex) > 3)) {
+      return res.status(400).json({ error: 'touchIndex must be 1, 2, or 3', code: 'VALIDATION_ERROR' });
+    }
+    if (message !== undefined && (typeof message !== 'string' || message.length > 10000)) {
+      return res.status(400).json({ error: 'message must be a string under 10000 characters', code: 'VALIDATION_ERROR' });
+    }
 
     let updatedSequence = sequence ? { ...sequence } : lead.draft?.sequence ? { ...lead.draft.sequence } : undefined;
     if (!updatedSequence) {
@@ -291,6 +575,33 @@ async function startServer() {
     res.json(updated);
   });
 
+  // Record explicit recipient consent. This is intentionally operator/admin
+  // controlled until a provider webhook or compliant consent form is added.
+  app.post('/api/outreach/consent', requireAdminAuth, outreachLimiter, async (req: Request, res: Response) => {
+    const channel = req.body?.channel as OutreachChannel;
+    const source = typeof req.body?.source === 'string' ? req.body.source.trim().slice(0, 200) : '';
+    const contact = normalizeOutreachContact(req.body?.contact, channel);
+    if (!contact || (channel !== 'email' && channel !== 'whatsapp') || !source) {
+      return res.status(400).json({ error: 'Valid contact, channel, and consent source are required.' });
+    }
+    const control = await db.recordOutreachConsent(`${channel}:${contact}`, channel, source);
+    res.json({ ok: true, control });
+  });
+
+  // Public-safe suppression endpoint for recipient/provider integrations.
+  // Suppression is irreversible through this endpoint and therefore fails
+  // closed even if a sender later tries to re-approve the lead.
+  app.post('/api/outreach/opt-out', outreachLimiter, async (req: Request, res: Response) => {
+    const channel = req.body?.channel as OutreachChannel;
+    const contact = normalizeOutreachContact(req.body?.contact, channel);
+    if (!contact || (channel !== 'email' && channel !== 'whatsapp')) {
+      return res.status(400).json({ error: 'Valid contact and channel are required.' });
+    }
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 200) : 'recipient_opt_out';
+    const control = await db.suppressOutreachContact(`${channel}:${contact}`, channel, reason);
+    res.json({ ok: true, suppressed: true, control });
+  });
+
   /**
    * Send simulation after approval.
    *
@@ -305,7 +616,7 @@ async function startServer() {
    * - SMTP or an email delivery provider like Resend / SendGrid / Postmark (for channel: 'email')
    * See PRODUCTION_NOTES.md for architecture and legal compliance notes.
    */
-  app.post('/api/leads/:id/send', async (req: Request, res: Response) => {
+  app.post('/api/leads/:id/send', requireAdminAuth, outreachLimiter, async (req: Request, res: Response) => {
     const lead = await db.getLead(req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
@@ -322,9 +633,38 @@ async function startServer() {
       });
     }
 
-    const updated = await db.updateLeadStatus(lead.id, 'sent', {
+    const destination = getLeadOutreachContact(lead);
+    if (!destination) {
+      return res.status(409).json({ error: 'No valid destination exists for the drafted channel.' });
+    }
+
+    const contactKey = `${destination.channel}:${destination.contact}`;
+    const control = await db.getOutreachControl(contactKey);
+    if (!control || control.consentStatus !== 'opted_in' || control.suppressed) {
+      return res.status(403).json({
+        error: 'Recipient consent is required and the contact must not be suppressed before sending.',
+        code: control?.suppressed ? 'contact_suppressed' : 'consent_required',
+      });
+    }
+
+    const recentSince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    if (await db.hasRecentOutreach(contactKey, recentSince)) {
+      return res.status(409).json({ error: 'This contact already has a recent outreach attempt.' });
+    }
+
+    const idempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || `lead:${lead.id}:sequence`);
+    const claim = await db.claimOutreachAttempt(idempotencyKey, contactKey, lead.id, destination.channel);
+    if (!claim.claimed) {
+      return res.status(409).json({ error: 'This outreach attempt was already recorded.', attempt: claim.existing });
+    }
+
+    const transition = await db.transitionLeadStatus(lead.id, 'approved', 'sent', {
       sentAt: new Date().toISOString(),
+      deliveryStatus: 'simulated',
+      deliveryAttemptKey: idempotencyKey,
     });
+    if (!transition.transitioned) return res.status(409).json({ error: 'Lead send state changed concurrently', code: 'STATE_CONFLICT' });
+    const updated = transition.updated;
 
     emitTrace({
       runId: lead.runId,
@@ -334,20 +674,27 @@ async function startServer() {
       status: 'completed',
       message: `📨 DISPATCHED (SIMULATED): Message marked as sent for "${
         lead.raw.name
-      }" via ${lead.draft?.channel.toUpperCase()}. (Simulated - no external message transmitted)`,
-      data: { leadId: lead.id, sentAt: updated?.sentAt, simulated: true },
+      }" via ${lead.draft?.channel.toUpperCase()}. (No external message transmitted)`,
+      data: { leadId: lead.id, sentAt: updated?.sentAt, simulated: true, deliveryStatus: 'simulated', contactKey },
     });
 
     res.json(updated);
   });
 
   // Sales Outcome & Pipeline Stage Transition
-  app.post('/api/leads/:id/outcome', async (req: Request, res: Response) => {
+  app.post('/api/leads/:id/outcome', requireAdminAuth, async (req: Request, res: Response) => {
     const lead = await db.getLead(req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
-    const { status, lostReason, notes } = req.body;
-    if (!status) return res.status(400).json({ error: 'Status is required' });
+    const parsedOutcome = outcomeSchema.safeParse(req.body);
+    if (!parsedOutcome.success) return res.status(400).json({ error: 'Invalid outcome request', code: 'VALIDATION_ERROR', fields: parsedOutcome.error.flatten().fieldErrors });
+    const { status, lostReason, notes, revenueAmount, revenueCurrency, revenueType } = parsedOutcome.data;
+    if ((revenueAmount !== undefined || revenueCurrency !== undefined || revenueType !== undefined) && status !== 'won') {
+      return res.status(400).json({ error: 'Revenue fields may only be recorded when the outcome status is won.', code: 'REVENUE_STATUS_REQUIRED' });
+    }
+    if (status === 'won' && revenueAmount !== undefined && revenueAmount > 0 && !revenueCurrency) {
+      return res.status(400).json({ error: 'revenueCurrency is required when recording positive won revenue.', code: 'REVENUE_CURRENCY_REQUIRED' });
+    }
     const allowedOutcomeStatuses: LeadStatus[] = [
       'contacted',
       'replied',
@@ -362,14 +709,22 @@ async function startServer() {
     if (!allowedOutcomeStatuses.includes(status)) {
       return res.status(400).json({ error: 'Invalid sales outcome status' });
     }
+    if (!canTransitionLead(lead.status, status)) {
+      return res.status(409).json({
+        error: `Invalid lead status transition: ${lead.status} → ${status}`,
+        code: 'INVALID_LEAD_TRANSITION',
+        currentStatus: lead.status,
+        requestedStatus: status,
+      });
+    }
 
     const now = new Date().toISOString();
-    const currentOutcome = lead.salesOutcome || {
-      status: lead.status,
+    const currentOutcome: SalesOutcome = lead.salesOutcome || {
+      status: status as SalesOutcome['status'],
       updatedAt: now,
     };
 
-    const updatedOutcome = {
+    const updatedOutcome: SalesOutcome = {
       ...currentOutcome,
       status,
       lostReason: lostReason || currentOutcome.lostReason || null,
@@ -379,13 +734,23 @@ async function startServer() {
       meetingAt: status === 'meeting_booked' ? now : currentOutcome.meetingAt || null,
       proposalAt: status === 'proposal_sent' ? now : currentOutcome.proposalAt || null,
       closedAt: status === 'won' || status === 'lost' ? now : currentOutcome.closedAt || null,
+      revenueAmount: revenueAmount !== undefined ? revenueAmount : currentOutcome.revenueAmount ?? null,
+      revenueCurrency: revenueCurrency !== undefined ? revenueCurrency : currentOutcome.revenueCurrency ?? null,
+      revenueType: revenueType !== undefined ? revenueType : currentOutcome.revenueType ?? null,
       updatedAt: now,
     };
 
-    const updated = await db.updateLead(lead.id, {
+    const transition = await db.transitionLeadStatus(
+      lead.id,
+      lead.status,
       status,
-      salesOutcome: updatedOutcome,
-    });
+      { salesOutcome: updatedOutcome },
+      'sales_outcome'
+    );
+    if (!transition.transitioned) {
+      return res.status(409).json({ error: 'Lead state changed concurrently; retry with the latest status', code: 'STATE_CONFLICT' });
+    }
+    const updated = transition.updated;
 
     emitTrace({
       runId: lead.runId,
@@ -405,40 +770,90 @@ async function startServer() {
   // Sales Intelligence Analytics & Metrics
   app.get('/api/sales/metrics', async (req: Request, res: Response) => {
     const allLeads = await db.listLeads();
+    const allRuns = await db.listRuns();
+    const allIdentities = await db.listLeadIdentities();
+    const costEntries = await db.listCosts();
+    const telemetryRecords = await db.listAgentTelemetry();
+    const statusTransitions = await db.listStatusTransitions();
+    const humanReviews = await db.listHumanReviews();
+    const funnel = calculateFunnelMetrics(allLeads, allRuns, statusTransitions);
+
+    const requestedWindowHours = Number(req.query.windowHours || 24);
+    const windowHours = Number.isFinite(requestedWindowHours) ? Math.min(720, Math.max(1, requestedWindowHours)) : 24;
+    const windowStart = Date.now() - windowHours * 60 * 60 * 1000;
+    const recentRuns = allRuns.filter((run) => new Date(run.startedAt).getTime() >= windowStart);
+    const runMetrics = allRuns.map((run) => {
+      const runLeads = allLeads.filter((lead) => lead.runId === run.id);
+      const qualified = runLeads.filter((lead) => (lead.finalScore ?? 0) >= 60 && !['rejected', 'failed', 'verification_required'].includes(lead.status)).length;
+      return { runId: run.id, startedAt: run.startedAt, status: run.status, leads: runLeads.length, qualifiedLeads: qualified };
+    });
+    const humanRejections = statusTransitions.filter((transition) => transition.source === 'human_gate' && transition.toStatus === 'rejected').length;
+    const humanApprovalTransitions = statusTransitions.filter((transition) => transition.source === 'human_gate' && transition.toStatus === 'approved').length;
+    const tokens = {
+      input: telemetryRecords.reduce((sum, record) => sum + (record.inputTokens || 0), 0),
+      output: telemetryRecords.reduce((sum, record) => sum + (record.outputTokens || 0), 0),
+    };
+    const llmCostUsd = telemetryRecords.reduce((sum, record) => sum + (typeof record.costUsd === 'number' ? record.costUsd : 0), 0);
+    const apiCostByProvider = Object.fromEntries(
+      Object.entries(costEntries.reduce((groups, entry) => {
+        groups[entry.provider] = (groups[entry.provider] || 0) + entry.amountUsd;
+        return groups;
+      }, {} as Record<string, number>)).map(([provider, amount]) => [provider, Number(amount.toFixed(6))])
+    );
+    const reviewDurations = humanReviews.map((review) => review.durationMs).filter((duration): duration is number => typeof duration === 'number' && duration >= 0).sort((a, b) => a - b);
+    const reviewPercentile = (p: number): number | null => reviewDurations.length ? reviewDurations[Math.min(reviewDurations.length - 1, Math.ceil(reviewDurations.length * p) - 1)] : null;
 
     const totalLeads = allLeads.length;
-    const qualifiedLeads = allLeads.filter(
-      (l) =>
-        (l.finalScore ?? 0) >= 60 &&
-        !['rejected', 'failed', 'verification_required'].includes(l.status)
-    ).length;
-    const p1Leads = allLeads.filter((l) => l.priority === 'P1' || l.scoring?.priority === 'P1').length;
+    const qualifiedLeads = funnel.stages.qualified;
+    const p1Leads = funnel.stages.highPriority;
     
-    const contacted = allLeads.filter((l) =>
-      ['sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'].includes(
-        l.status
-      )
-    ).length;
+    const contacted = funnel.stages.contacted;
 
-    const replies = allLeads.filter((l) =>
-      ['replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won'].includes(l.status)
-    ).length;
+    const replies = funnel.stages.replied;
 
     const interested = allLeads.filter((l) =>
       ['interested', 'meeting_booked', 'proposal_sent', 'won'].includes(l.status)
     ).length;
 
-    const meetings = allLeads.filter((l) =>
-      ['meeting_booked', 'proposal_sent', 'won'].includes(l.status)
-    ).length;
+    const meetings = funnel.stages.meetings;
 
-    const proposals = allLeads.filter((l) =>
-      ['proposal_sent', 'won'].includes(l.status)
-    ).length;
+    const proposals = funnel.stages.proposals;
 
-    const won = allLeads.filter((l) => l.status === 'won').length;
+    const won = funnel.stages.won;
     const lost = allLeads.filter((l) => l.status === 'lost').length;
     const nurture = allLeads.filter((l) => l.status === 'nurture').length;
+    const revenue = calculateRevenueMetrics(allLeads, funnel.stages.discovered);
+    const discoveredCandidates = allRuns.reduce((sum, run) => sum + (run.rawCandidatesDiscovered || 0), 0);
+    const duplicatesSkipped = allRuns.reduce((sum, run) => sum + (run.duplicatesSkipped || 0), 0);
+    const uncertainDuplicates = allRuns.reduce((sum, run) => sum + (run.uncertainDuplicates || 0), 0);
+    const resolvedDuplicateCases = allIdentities.filter((identity) => identity.duplicateResolution === 'confirmed_duplicate').length;
+    const resolvedDistinctCases = allIdentities.filter((identity) => identity.duplicateResolution === 'confirmed_distinct').length;
+
+    const knownCostUsd = costEntries.reduce((sum, entry) => sum + entry.amountUsd, 0);
+    const pricedTelemetry = telemetryRecords.filter((record) => typeof record.costUsd === 'number');
+    const costCompleteness = telemetryRecords.length === 0
+      ? (costEntries.length > 0 ? 'partial' : 'unknown')
+      : (pricedTelemetry.length === telemetryRecords.length ? 'complete_for_recorded_work' : 'partial');
+    const enriched = funnel.stages.enriched;
+    const highPriority = funnel.stages.highPriority;
+    const outreachReady = allLeads.filter((lead) => ['awaiting_approval', 'approved', 'sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'].includes(lead.status)).length;
+    const discovered = allRuns.reduce((sum, run) => sum + (run.rawCandidatesDiscovered || 0), 0);
+    const costPer = (denominator: number): number | null => denominator > 0 && costEntries.length > 0 ? Number((knownCostUsd / denominator).toFixed(4)) : null;
+    const unitEconomics = {
+      knownCostUsd: Number(knownCostUsd.toFixed(6)),
+      costCompleteness,
+      costPerDiscoveredLead: costPer(discovered),
+      costPerQualifiedLead: costPer(qualifiedLeads),
+      costPerEnrichedLead: costPer(enriched),
+      costPerHighPriorityLead: costPer(highPriority),
+      costPerOutreachReadyLead: costPer(outreachReady),
+      costPerMeeting: costPer(meetings),
+      costPerCustomer: costPer(won),
+      costPerQualifiedSalesOpportunity: costPer(qualifiedLeads),
+      note: costCompleteness === 'complete_for_recorded_work'
+        ? 'Calculated from recorded ledger and priced agent work.'
+        : 'Partial/unknown: unpriced provider work is excluded; do not treat these values as complete acquisition cost.',
+    };
 
     const scores = allLeads.map((l) => l.finalScore).filter((s): s is number => typeof s === 'number');
     const avgScore = scores.length > 0 ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : 0;
@@ -449,10 +864,17 @@ async function startServer() {
     const avgConfidence =
       confidences.length > 0 ? Math.round(confidences.reduce((a, b) => a + b, 0) / confidences.length) : 0;
 
+    const arbiterEvaluated = allLeads.filter((lead) => Boolean(lead.arbiter)).length;
+    const arbiterDisagreements = allLeads.filter((lead) => lead.arbiter?.agrees === false).length;
+    const arithmeticCorrections = allLeads.filter((lead) => lead.arbiter?.arithmeticMismatch === true).length;
+    const scoreCorrections = allLeads.filter((lead) => lead.arbiter?.agrees === false && typeof lead.arbiter?.adjustedScore === 'number').length;
+
     // Category breakdown
     const categoryMap: Record<string, { total: number; qualified: number; p1: number }> = {};
     const cityMap: Record<string, number> = {};
     const lostReasonsMap: Record<string, number> = {};
+    const sourceBreakdown: Record<string, { total: number; verifiedGeography: number; categoryMatched: number; multiSource: number }> = {};
+    const discoveryQueries: Record<string, number> = {};
 
     allLeads.forEach((l) => {
       const cat = l.raw.category || 'Other';
@@ -468,6 +890,16 @@ async function startServer() {
         const r = l.salesOutcome.lostReason;
         lostReasonsMap[r] = (lostReasonsMap[r] || 0) + 1;
       }
+
+      const sources = l.raw.discoverySources || (l.raw.discoverySource ? [l.raw.discoverySource] : ['unknown']);
+      for (const source of sources) {
+        if (!sourceBreakdown[source]) sourceBreakdown[source] = { total: 0, verifiedGeography: 0, categoryMatched: 0, multiSource: 0 };
+        sourceBreakdown[source].total++;
+        if (l.raw.geographyStatus === 'verified') sourceBreakdown[source].verifiedGeography++;
+        if (l.raw.categoryMatchStatus === 'matched') sourceBreakdown[source].categoryMatched++;
+        if ((l.raw.sourceOverlapCount || sources.length) > 1) sourceBreakdown[source].multiSource++;
+      }
+      if (l.raw.discoveryQuery) discoveryQueries[l.raw.discoveryQuery] = (discoveryQueries[l.raw.discoveryQuery] || 0) + 1;
     });
 
     const topIndustries = Object.entries(categoryMap)
@@ -479,6 +911,43 @@ async function startServer() {
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 5);
+
+    // Score calibration cohorts: these make it possible to verify whether
+    // P1/P2/P3 and score bands actually predict sales outcomes over time.
+    const cohortStats = (cohortLeads: typeof allLeads) => {
+      const cohortContacted = cohortLeads.filter((l) => l.salesOutcome?.contactedAt || ['sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'].includes(l.status)).length;
+      const cohortReplies = cohortLeads.filter((l) => ['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(l.status)).length;
+      const cohortMeetings = cohortLeads.filter((l) => ['meeting_booked', 'proposal_sent', 'won'].includes(l.status)).length;
+      const cohortProposals = cohortLeads.filter((l) => ['proposal_sent', 'won'].includes(l.status)).length;
+      const cohortWon = cohortLeads.filter((l) => l.status === 'won').length;
+      return {
+        total: cohortLeads.length,
+        contacted: cohortContacted,
+        replies: cohortReplies,
+        meetings: cohortMeetings,
+        proposals: cohortProposals,
+        won: cohortWon,
+        replyRate: cohortContacted > 0 ? Math.round((cohortReplies / cohortContacted) * 100) : null,
+        meetingRate: cohortContacted > 0 ? Math.round((cohortMeetings / cohortContacted) * 100) : null,
+        proposalRate: cohortMeetings > 0 ? Math.round((cohortProposals / cohortMeetings) * 100) : null,
+        winRate: cohortProposals > 0 ? Math.round((cohortWon / cohortProposals) * 100) : null,
+      };
+    };
+
+    const priorityCohorts = Object.fromEntries(
+      ['P1', 'P2', 'P3', 'P4', 'REJECT'].map((priority) => [
+        priority,
+        cohortStats(allLeads.filter((l) => (l.priority || l.scoring?.priority || 'UNKNOWN') === priority)),
+      ])
+    );
+    const scoreBands = Object.fromEntries(
+      [
+        ['80-100', (l: any) => (l.finalScore ?? 0) >= 80],
+        ['60-79', (l: any) => (l.finalScore ?? 0) >= 60 && (l.finalScore ?? 0) < 80],
+        ['45-59', (l: any) => (l.finalScore ?? 0) >= 45 && (l.finalScore ?? 0) < 60],
+        ['0-44', (l: any) => (l.finalScore ?? 0) < 45],
+      ].map(([band, predicate]) => [band, cohortStats(allLeads.filter(predicate as any))])
+    );
 
     res.json({
       totalLeads,
@@ -492,21 +961,75 @@ async function startServer() {
       won,
       lost,
       nurture,
+      funnel,
+      revenue,
       replyRate: contacted > 0 ? Math.round((replies / contacted) * 100) : null,
       meetingRate: replies > 0 ? Math.round((meetings / replies) * 100) : null,
       winRate: won + lost > 0 ? Math.round((won / (won + lost)) * 100) : null,
+      unitEconomics,
+      operationalMetrics: {
+        windowHours,
+        runsPerHour: recentRuns.length / windowHours,
+        runsInWindow: recentRuns.length,
+        leadsPerRun: allRuns.length ? totalLeads / allRuns.length : null,
+        qualifiedLeadsPerRun: allRuns.length ? qualifiedLeads / allRuns.length : null,
+        agentSuccessRate: telemetryRecords.length ? telemetryRecords.filter((record) => record.outcome === 'success').length / telemetryRecords.length : null,
+        llmTokens: tokens,
+        llmCostUsd: Number(llmCostUsd.toFixed(6)),
+        apiCostByProvider,
+        humanRejections,
+        humanApprovals: humanApprovalTransitions,
+        humanRejectionRate: humanRejections + humanApprovalTransitions > 0
+          ? humanRejections / (humanRejections + humanApprovalTransitions)
+          : null,
+        humanReviewTimeMs: {
+          completedReviews: reviewDurations.length,
+          average: reviewDurations.length ? reviewDurations.reduce((sum, duration) => sum + duration, 0) / reviewDurations.length : null,
+          median: reviewPercentile(0.5),
+          p95: reviewPercentile(0.95),
+          perQualifiedLead: qualifiedLeads > 0 && reviewDurations.length ? reviewDurations.reduce((sum, duration) => sum + duration, 0) / qualifiedLeads : null,
+        },
+        arbiterDisagreementRate: arbiterEvaluated > 0 ? arbiterDisagreements / arbiterEvaluated : null,
+        runMetrics,
+        note: 'Token and cost values are recorded usage only; null or absent provider usage is not estimated.',
+      },
       avgScore,
       avgConfidence,
+      arbiterMetrics: {
+        evaluated: arbiterEvaluated,
+        disagreements: arbiterDisagreements,
+        disagreementRate: arbiterEvaluated > 0 ? Math.round((arbiterDisagreements / arbiterEvaluated) * 100) : null,
+        arithmeticCorrections,
+        scoreCorrections,
+        note: 'Correction accuracy and bias reduction require human-labeled scores or downstream sales outcomes; use the offline ablation harness for those metrics.',
+      },
       topIndustries,
       topCities,
       lostReasons: lostReasonsMap,
+      duplicateMetrics: {
+        discoveredCandidates,
+        duplicatesSkipped,
+        uncertainDuplicates,
+        duplicateRate: discoveredCandidates > 0 ? Math.round((duplicatesSkipped / discoveredCandidates) * 100) : null,
+        resolvedDuplicateCases,
+        resolvedDistinctCases,
+        falseMergeRate: null,
+        adjudicatedDistinctRate: resolvedDuplicateCases + resolvedDistinctCases > 0
+          ? Math.round((resolvedDistinctCases / (resolvedDuplicateCases + resolvedDistinctCases)) * 100)
+          : null,
+        note: 'False-merge rate requires linking an adjudicated confirmed_distinct case to a prior automatic merge. New uncertain cases are no longer auto-merged.',
+      },
+      priorityCohorts,
+      scoreBands,
+      sourceBreakdown,
+      discoveryQueries,
     });
   });
 
   // Trace events endpoint
   app.get('/api/trace-events', async (req: Request, res: Response) => {
     const runId = req.query.runId as string | undefined;
-    const limit = Number(req.query.limit) || 200;
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
     const events = await db.listEvents(runId, limit);
     res.json(events);
   });
@@ -517,6 +1040,9 @@ async function startServer() {
   app.post('/api/agents/finder/test', requireAdminAuth, async (req: Request, res: Response) => {
     try {
       const { category = 'Dentist', city = 'Austin', limit = 3 } = req.body;
+      if (typeof category !== 'string' || category.length < 2 || category.length > 120 || typeof city !== 'string' || city.length < 2 || city.length > 120 || !Number.isInteger(Number(limit)) || Number(limit) < 1 || Number(limit) > 10) {
+        return res.status(400).json({ error: 'Invalid finder test input', code: 'VALIDATION_ERROR' });
+      }
       const leads = await runFinderAgent({ category, city, limit });
       res.json({ agent: 'finder', count: leads.length, leads });
     } catch (err: any) {
@@ -602,6 +1128,16 @@ async function startServer() {
     }
   });
 
+  // Central API error boundary. Route-local handlers may still return domain
+  // errors, but unexpected failures get one safe, traceable response shape.
+  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+    const requestId = (req as any).requestId || randomUUID();
+    logger.error({ requestId, path: req.path, method: req.method, err: err?.message, stack: err?.stack }, 'Unhandled API error');
+    if (res.headersSent) return;
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+    res.status(status).json({ error: status === 500 ? 'Internal server error' : (err?.message || 'Request failed'), code: err?.code || (status === 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR'), requestId });
+  });
+
   // ----------------------------------------------------
   // Vite Integration (Development vs Production)
   // ----------------------------------------------------
@@ -621,6 +1157,12 @@ async function startServer() {
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     logger.info(`[Prospera Engine] Server running in ${process.env.NODE_ENV || 'development'} mode on http://0.0.0.0:${PORT}`);
+    void resumeInterruptedRuns().catch((err: any) => {
+      logger.error({ err: err.message }, '[Orchestrator] Startup recovery check failed');
+    });
+    void db.pruneOperationalData().catch((err: any) => {
+      logger.error({ err: err.message }, '[Database] Operational retention failed');
+    });
   });
 
   // Graceful shutdown handling

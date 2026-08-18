@@ -196,11 +196,12 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
   };
 
   return (
-    <div className={`bg-white border border-[#E6E0D4] ${compact ? 'rounded-2xl p-4 sm:p-5' : 'rounded-3xl p-7 sm:p-8'}`} id="search-form-card">
-      <div className={`pb-4 mb-4 border-b border-[#F0EBE0] flex flex-col gap-2 ${compact ? '' : 'sm:flex-row sm:items-center sm:justify-between'}`}>
-        <div>
-          <h2 className={`${compact ? 'text-[16px]' : 'text-[19px]'} font-serif font-medium text-[#2C2924]`}>
-            Find businesses worth reaching out
+    <div className={`bg-white border border-[#E6E0D4] ${compact ? 'rounded-2xl p-4 shadow-xs' : 'rounded-3xl p-7 sm:p-8'}`} id="search-form-card">
+      {/* Header */}
+      <div className={`pb-3.5 mb-3.5 border-b border-[#F0EBE0] flex items-center justify-between gap-2`}>
+        <div className="min-w-0">
+          <h2 className={`${compact ? 'text-[15px]' : 'text-[19px]'} font-serif font-semibold text-[#2C2924] truncate`}>
+            {compact ? 'Find Businesses' : 'Find businesses worth reaching out to'}
           </h2>
           {!compact && (
             <p className="text-[13px] text-[#8C8478] mt-1.5 leading-relaxed max-w-2xl">
@@ -213,29 +214,29 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
           type="button"
           onClick={pickRandomNiche}
           disabled={isLoading}
-          className="self-start px-3 py-1 rounded-full border border-[#E6E0D4] bg-[#FAF8F4] hover:bg-[#F4F1EA] text-[11.5px] font-medium text-[#58524A] flex items-center gap-1.5 transition-colors shrink-0"
+          className="px-2.5 py-1 rounded-full border border-[#E6E0D4] bg-[#FAF8F4] hover:bg-[#F4F1EA] text-[11px] font-medium text-[#58524A] flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
           title="Pick another top converting niche"
         >
-          <Sparkles className="h-3.5 w-3.5 text-[#5B7F63]" />
-          <span>Discover niche</span>
+          <Sparkles className="h-3 w-3 text-[#5B7F63]" />
+          <span>Discover</span>
         </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div className={compact ? 'flex flex-col gap-3.5' : 'grid grid-cols-1 md:grid-cols-12 gap-4'}>
+      <form onSubmit={handleSubmit} className={compact ? 'space-y-3.5' : 'space-y-6'}>
+        <div className={compact ? 'flex flex-col gap-3' : 'grid grid-cols-1 md:grid-cols-12 gap-4'}>
           {/* 1. Industry / Category Dropdown */}
-          <div className="md:col-span-5 space-y-1.5">
+          <div className={`${compact ? 'w-full' : 'md:col-span-5'} space-y-1`}>
             <div className="flex items-center justify-between">
-              <label className="flex items-center gap-1.5 text-[13px] font-medium text-[#58524A]">
-                <Building2 className="h-3.5 w-3.5 text-[#8C8478]" strokeWidth={1.75} />
-                <span>High-Converting Industry</span>
+              <label className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A] truncate">
+                <Building2 className="h-3.5 w-3.5 text-[#8C8478] shrink-0" strokeWidth={1.75} />
+                <span>Industry</span>
               </label>
               <button
                 type="button"
                 onClick={() => setIsCustomIndustry(!isCustomIndustry)}
-                className="text-[11px] text-[#5B7F63] hover:underline"
+                className="text-[10.5px] text-[#5B7F63] hover:underline shrink-0"
               >
-                {isCustomIndustry ? 'Choose from list' : 'Custom industry'}
+                {isCustomIndustry ? 'List' : 'Custom'}
               </button>
             </div>
 
@@ -245,8 +246,8 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
                 type="text"
                 value={customIndustry}
                 onChange={(e) => setCustomIndustry(e.target.value)}
-                placeholder="Enter custom niche (e.g. Tree Care, Yacht Charters)…"
-                className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-2xl px-4 py-3 text-[13.5px] text-[#2C2924] placeholder-[#B3AA9C] transition-all outline-none"
+                placeholder="Custom niche (e.g. Tree Care)…"
+                className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] placeholder-[#B3AA9C] transition-all outline-none"
                 disabled={isLoading}
                 required
               />
@@ -255,14 +256,14 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
                 id="search-industry-select"
                 value={selectedIndustry}
                 onChange={(e) => setSelectedIndustry(e.target.value)}
-                className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-2xl px-3.5 py-3 text-[13.5px] text-[#2C2924] transition-all outline-none cursor-pointer"
+                className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] transition-all outline-none cursor-pointer truncate"
                 disabled={isLoading}
               >
                 {HIGH_CONVERTING_INDUSTRIES.map((group, gIdx) => (
                   <optgroup key={gIdx} label={group.group}>
                     {group.items.map((item, idx) => (
                       <option key={idx} value={item.name}>
-                        {item.name} ({item.tag})
+                        {item.name}
                       </option>
                     ))}
                   </optgroup>
@@ -272,16 +273,16 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
           </div>
 
           {/* 2. Country Dropdown */}
-          <div className="md:col-span-3 space-y-1.5">
-            <label className="flex items-center gap-1.5 text-[13px] font-medium text-[#58524A]">
-              <Globe2 className="h-3.5 w-3.5 text-[#8C8478]" strokeWidth={1.75} />
+          <div className={`${compact ? 'w-full' : 'md:col-span-3'} space-y-1`}>
+            <label className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A]">
+              <Globe2 className="h-3.5 w-3.5 text-[#8C8478] shrink-0" strokeWidth={1.75} />
               <span>Country</span>
             </label>
             <select
               id="search-country-select"
               value={selectedCountry}
               onChange={(e) => handleCountryChange(e.target.value)}
-              className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-2xl px-3.5 py-3 text-[13.5px] text-[#2C2924] transition-all outline-none cursor-pointer"
+              className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] transition-all outline-none cursor-pointer truncate"
               disabled={isLoading}
             >
               {Object.entries(COUNTRIES_AND_CITIES).map(([countryName, data]) => (
@@ -293,18 +294,18 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
           </div>
 
           {/* 3. City Dropdown */}
-          <div className="md:col-span-2 space-y-1.5">
+          <div className={`${compact ? 'w-full' : 'md:col-span-2'} space-y-1`}>
             <div className="flex items-center justify-between">
-              <label className="flex items-center gap-1.5 text-[13px] font-medium text-[#58524A]">
-                <MapPin className="h-3.5 w-3.5 text-[#8C8478]" strokeWidth={1.75} />
+              <label className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A]">
+                <MapPin className="h-3.5 w-3.5 text-[#8C8478] shrink-0" strokeWidth={1.75} />
                 <span>City</span>
               </label>
               <button
                 type="button"
                 onClick={() => setIsCustomCity(!isCustomCity)}
-                className="text-[11px] text-[#5B7F63] hover:underline"
+                className="text-[10.5px] text-[#5B7F63] hover:underline"
               >
-                {isCustomCity ? 'List' : 'Other'}
+                {isCustomCity ? 'List' : 'Custom'}
               </button>
             </div>
 
@@ -315,7 +316,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
                 value={customCity}
                 onChange={(e) => setCustomCity(e.target.value)}
                 placeholder="Enter city…"
-                className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-2xl px-3.5 py-3 text-[13.5px] text-[#2C2924] placeholder-[#B3AA9C] transition-all outline-none"
+                className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] placeholder-[#B3AA9C] transition-all outline-none"
                 disabled={isLoading}
                 required
               />
@@ -324,7 +325,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
                 id="search-city-select"
                 value={selectedCity}
                 onChange={(e) => setSelectedCity(e.target.value)}
-                className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-2xl px-3.5 py-3 text-[13.5px] text-[#2C2924] transition-all outline-none cursor-pointer"
+                className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] transition-all outline-none cursor-pointer truncate"
                 disabled={isLoading}
               >
                 {COUNTRIES_AND_CITIES[selectedCountry]?.cities?.map((city, idx) => (
@@ -337,19 +338,19 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
           </div>
 
           {/* 4. Batch Limit Dropdown */}
-          <div className="md:col-span-2 space-y-1.5">
-            <label className="flex items-center justify-between text-[13px] font-medium text-[#58524A]">
+          <div className={`${compact ? 'w-full' : 'md:col-span-2'} space-y-1`}>
+            <label className="flex items-center justify-between text-[12px] font-medium text-[#58524A]">
               <span className="flex items-center gap-1.5">
-                <Sliders className="h-3.5 w-3.5 text-[#8C8478]" strokeWidth={1.75} />
+                <Sliders className="h-3.5 w-3.5 text-[#8C8478] shrink-0" strokeWidth={1.75} />
                 <span>Count</span>
               </span>
-              <span className="text-[#5B7F63] font-semibold">{limit}</span>
+              <span className="text-[#5B7F63] font-bold">{limit}</span>
             </label>
             <select
               id="search-limit-select"
               value={limit}
               onChange={(e) => setLimit(Number(e.target.value))}
-              className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-2xl px-3 py-3 text-[13.5px] text-[#2C2924] transition-all outline-none cursor-pointer"
+              className="w-full bg-[#FAF8F4] border border-[#E6E0D4] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] transition-all outline-none cursor-pointer"
               disabled={isLoading}
             >
               <option value={2}>2 leads</option>
@@ -360,32 +361,21 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
           </div>
         </div>
 
-        {/* Informative High-Converting Conversion Banner */}
-        <div className="bg-[#FAF8F4] border border-[#F0EBE0] rounded-2xl p-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-[12px] text-[#58524A]">
-          <div className="flex items-center gap-2">
-            <TrendingUp className="h-4 w-4 text-[#5B7F63] shrink-0" />
-            <span>
-              Targeting <strong>{isCustomIndustry ? customIndustry || 'Custom' : selectedIndustry}</strong> in <strong>{isCustomCity ? customCity || 'Custom' : selectedCity}, {selectedCountry}</strong>
-            </span>
-          </div>
-          <div className="text-[11.5px] text-[#8C8478] shrink-0 flex items-center gap-1.5">
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#5B7F63]"></span>
-            <span>Optimized for high B2B email response</span>
-          </div>
+        {/* Informative High-Converting Target Banner */}
+        <div className="bg-[#FAF8F4] border border-[#F0EBE0] rounded-xl p-2.5 flex items-start gap-2 text-[11.5px] text-[#58524A] leading-normal">
+          <TrendingUp className="h-3.5 w-3.5 text-[#5B7F63] shrink-0 mt-0.5" />
+          <span className="break-words">
+            Targeting <strong>{isCustomIndustry ? customIndustry || 'Custom' : selectedIndustry}</strong> in <strong>{isCustomCity ? customCity || 'Custom' : selectedCity}</strong>
+          </span>
         </div>
 
-        {/* Action Row */}
-        <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="text-[12.5px] text-[#8C8478] flex items-center gap-1.5">
-            <ShieldCheck className="h-3.5 w-3.5 text-[#5B7F63]" strokeWidth={1.75} />
-            <span>Nothing is ever sent without your human approval</span>
-          </div>
-
+        {/* Action Button & Approval Note */}
+        <div className="space-y-2 pt-1">
           <button
             type="submit"
             id="start-pipeline-btn"
             disabled={isLoading || (isCustomIndustry && !customIndustry.trim()) || (isCustomCity && !customCity.trim())}
-            className="w-full sm:w-auto px-7 py-3 bg-[#5B7F63] hover:bg-[#4B6B53] disabled:opacity-50 disabled:cursor-not-allowed text-white text-[14px] font-medium rounded-full flex items-center justify-center gap-2 transition-colors"
+            className="w-full py-2.5 bg-[#5B7F63] hover:bg-[#4B6B53] disabled:opacity-50 disabled:cursor-not-allowed text-white text-[13px] font-medium rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-xs"
           >
             {isLoading ? (
               <>
@@ -395,10 +385,15 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, isLoading, c
             ) : (
               <>
                 <Play className="h-3.5 w-3.5 fill-white" />
-                <span>Start search</span>
+                <span>Start search run</span>
               </>
             )}
           </button>
+
+          <div className="text-[10.5px] text-[#8C8478] flex items-center justify-center gap-1.5 text-center">
+            <ShieldCheck className="h-3 w-3 text-[#5B7F63] shrink-0" strokeWidth={1.75} />
+            <span>Human approval required before sending</span>
+          </div>
         </div>
       </form>
     </div>

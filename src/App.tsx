@@ -19,6 +19,27 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
 
+  // Theme state: 'light' | 'dark'
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const saved = localStorage.getItem('prospera-theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+    return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    localStorage.setItem('prospera-theme', theme);
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
   // Left sidebar tab selection: 'find' | 'second_opinion'
   const [sidebarTab, setSidebarTab] = useState<'find' | 'second_opinion'>('find');
 
@@ -46,6 +67,7 @@ export default function App() {
   // Settings modal
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [configStatus, setConfigStatus] = useState<any>(null);
+  const [uiError, setUiError] = useState<string | null>(null);
 
   // ----------------------------------------------------
   // Initial Data Fetching
@@ -86,6 +108,7 @@ export default function App() {
       }
     } catch (err) {
       console.error('[App] Error fetching initial data:', err);
+      setUiError('Could not load the latest workspace data. Please retry.');
     }
   }, []);
 
@@ -147,6 +170,7 @@ export default function App() {
 
       eventSource.onerror = () => {
         setSseConnected(false);
+        setUiError('Live activity disconnected. Reconnecting…');
         eventSource?.close();
         // Reconnect after 3 seconds
         reconnectTimeout = setTimeout(connectSSE, 3000);
@@ -188,6 +212,7 @@ export default function App() {
     } catch (err: any) {
       console.error('[App] Start run failed:', err);
       setIsLoading(false);
+      setUiError(err?.message || 'Could not start the search.');
     }
   };
 
@@ -196,7 +221,7 @@ export default function App() {
     setIsDetailOpen(true);
   };
 
-  const handleApproveLead = async (leadId: string) => {
+  const handleApproveLead = async (leadId: string, reviewId?: string) => {
     const targetLead = leads.find((l) => l.id === leadId);
     const leadName = targetLead?.raw.name || 'Lead';
 
@@ -209,7 +234,7 @@ export default function App() {
 
     const timeoutId = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/leads/${leadId}/approve`, { method: 'POST' });
+        const res = await fetch(`/api/leads/${leadId}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviewId }) });
         if (res.ok) {
           const updated = await res.json();
           setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
@@ -218,6 +243,7 @@ export default function App() {
         }
       } catch (err) {
         console.error('Approve failed:', err);
+        setUiError('Could not approve this lead.');
         setLeads(previousLeads);
       }
       setPendingToast(null);
@@ -237,7 +263,7 @@ export default function App() {
     });
   };
 
-  const handleRejectLead = async (leadId: string) => {
+  const handleRejectLead = async (leadId: string, reviewId?: string, reason?: string) => {
     const targetLead = leads.find((l) => l.id === leadId);
     const leadName = targetLead?.raw.name || 'Lead';
 
@@ -248,7 +274,7 @@ export default function App() {
 
     const timeoutId = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/leads/${leadId}/reject`, { method: 'POST' });
+        const res = await fetch(`/api/leads/${leadId}/reject`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviewId, reason }) });
         if (res.ok) {
           const updated = await res.json();
           setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
@@ -257,6 +283,7 @@ export default function App() {
         }
       } catch (err) {
         console.error('Reject failed:', err);
+        setUiError('Could not reject this lead.');
         setLeads(previousLeads);
       }
       setPendingToast(null);
@@ -274,6 +301,22 @@ export default function App() {
         setPendingToast(null);
       },
     });
+  };
+
+  const handleOverrideScore = async (leadId: string, score: number, reviewId?: string, reason?: string) => {
+    try {
+      const res = await fetch(`/api/leads/${leadId}/override-score`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ score, reviewId, reason }),
+      });
+      if (!res.ok) throw new Error('Score override failed');
+      const updated = await res.json();
+      setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
+    } catch (err) {
+      console.error('Score override failed:', err);
+      setUiError('Could not save the score override.');
+    }
   };
 
   const handleSendLead = async (leadId: string) => {
@@ -296,6 +339,7 @@ export default function App() {
         }
       } catch (err) {
         console.error('Send failed:', err);
+        setUiError('Could not queue this lead for outreach.');
         setLeads(previousLeads);
       }
       setPendingToast(null);
@@ -334,6 +378,7 @@ export default function App() {
         else setLeads(previousLeads);
       } catch (err) {
         console.error('Bulk approve failed:', err);
+        setUiError('Could not approve the selected leads.');
         setLeads(previousLeads);
       }
       setPendingToast(null);
@@ -371,6 +416,7 @@ export default function App() {
         else setLeads(previousLeads);
       } catch (err) {
         console.error('Bulk reject failed:', err);
+        setUiError('Could not reject the selected leads.');
         setLeads(previousLeads);
       }
       setPendingToast(null);
@@ -401,13 +447,24 @@ export default function App() {
 
     const timeoutId = setTimeout(async () => {
       try {
-        const responses = await Promise.all(
-          leadIds.map((id) => fetch(`/api/leads/${id}/send`, { method: 'POST' }))
-        );
-        if (responses.every((response) => response.ok)) fetchAllData();
-        else setLeads(previousLeads);
+        const results = await Promise.all(leadIds.map(async (id) => {
+          try {
+            const response = await fetch(`/api/leads/${id}/send`, { method: 'POST' });
+            return { id, ok: response.ok, updated: response.ok ? await response.json() : null };
+          } catch (error) {
+            return { id, ok: false, updated: null };
+          }
+        }));
+        const succeeded = new Map(results.filter((result) => result.ok && result.updated).map((result) => [result.id, result.updated]));
+        setLeads((current) => current.map((lead) => succeeded.get(lead.id) || lead));
+        const failed = results.filter((result) => !result.ok);
+        if (failed.length > 0) {
+          setUiError(`${failed.length} of ${leadIds.length} selected emails were not dispatched. Successful results were retained.`);
+          fetchAllData();
+        }
       } catch (err) {
         console.error('Bulk send failed:', err);
+        setUiError('Could not queue the selected leads.');
         setLeads(previousLeads);
       }
       setPendingToast(null);
@@ -446,6 +503,7 @@ export default function App() {
       }
     } catch (err) {
       console.error('Save draft failed:', err);
+      setUiError('Could not save the draft.');
     }
   };
 
@@ -467,6 +525,7 @@ export default function App() {
       }
     } catch (err) {
       console.error('Update outcome failed:', err);
+      setUiError('Could not update the sales outcome.');
     }
   };
 
@@ -488,6 +547,8 @@ export default function App() {
         leads={leads}
         activeRun={activeRun}
         sseConnected={sseConnected}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenDashboard={() => setIsDashboardOpen(true)}
         onOpenActivityDrawer={() => setIsActivityDrawerOpen(true)}
@@ -511,6 +572,13 @@ export default function App() {
         </div>
       )}
 
+      {uiError && (
+        <div role="alert" className="mx-4 mt-3 rounded-xl border border-[#E7B8B0] bg-[#FFF4F1] px-4 py-3 text-[13px] text-[#9A493D] flex items-center justify-between gap-3">
+          <span>{uiError}</span>
+          <button type="button" onClick={() => setUiError(null)} className="shrink-0 rounded-lg px-2 py-1 font-semibold hover:bg-[#F9DDD8]" aria-label="Dismiss error">Dismiss</button>
+        </div>
+      )}
+
       {/* Floating Right Trigger Button for Agent Activity Drawer */}
       <button
         onClick={() => setIsActivityDrawerOpen(true)}
@@ -526,33 +594,35 @@ export default function App() {
       {/* Main Responsive Split Layout: 20% Sidebar Column + 80% Main Content Area */}
       <main className="flex-1 flex flex-col lg:flex-row w-full max-w-[1760px] mx-auto min-h-[calc(100vh-68px)]">
         {/* Left Column Sidebar (~20-22% width on desktop) */}
-        <aside className="w-full lg:w-[26%] xl:w-[22%] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E6E0D4] bg-[#FAF8F4] p-4 sm:p-5 flex flex-col gap-4">
+        <aside className="w-full lg:w-[26%] xl:w-[22%] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E6E0D4] bg-[#FAF8F4] p-4 sm:p-5 flex flex-col gap-4 overflow-x-hidden min-w-0">
           {/* Navigation Tabs Header */}
           <div className="bg-[#F4EFDF] p-1 rounded-2xl flex items-center border border-[#E6E0D4] gap-1">
             <button
               type="button"
               onClick={() => setSidebarTab('find')}
-              className={`flex-1 py-2 px-3 rounded-xl text-[12.5px] font-medium flex items-center justify-center gap-2 transition-all ${
+              className={`flex-1 py-2 px-2.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                 sidebarTab === 'find'
-                  ? 'bg-white text-[#2C2924] shadow-sm font-semibold'
+                  ? 'bg-white text-[#2C2924] shadow-xs font-semibold'
                   : 'text-[#8C8478] hover:text-[#58524A]'
               }`}
+              title="Find Businesses & Search Form"
             >
-              <Search className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Find Businesses</span>
+              <Search className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span className="truncate">Find</span>
             </button>
 
             <button
               type="button"
               onClick={() => setSidebarTab('second_opinion')}
-              className={`flex-1 py-2 px-3 rounded-xl text-[12.5px] font-medium flex items-center justify-center gap-1.5 transition-all ${
+              className={`flex-1 py-2 px-2.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                 sidebarTab === 'second_opinion'
-                  ? 'bg-white text-[#2C2924] shadow-sm font-semibold'
+                  ? 'bg-white text-[#2C2924] shadow-xs font-semibold'
                   : 'text-[#8C8478] hover:text-[#58524A]'
               }`}
+              title="Second Opinions & Skeptical Audits"
             >
               <Scale className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span className="truncate">Second Opinions</span>
+              <span className="truncate">2nd Opinions</span>
               {disagreedLeadsCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[#EFE9F0] text-[#7A6683] font-semibold shrink-0">
                   {disagreedLeadsCount}
@@ -622,7 +692,7 @@ export default function App() {
 
           {/* Slide-over Drawer Container */}
           <div className="fixed inset-y-0 right-0 max-w-full flex pl-10">
-            <div className="w-screen max-w-xl bg-white shadow-2xl flex flex-col border-l border-[#E6E0D4] animate-slide-left relative">
+            <div role="dialog" aria-modal="true" aria-labelledby="activity-drawer-title" className="w-screen max-w-xl bg-white shadow-2xl flex flex-col border-l border-[#E6E0D4] animate-slide-left relative">
               {/* Drawer Header */}
               <div className="px-6 py-5 border-b border-[#F0EBE0] flex items-center justify-between bg-[#FAF8F4]">
                 <div className="flex items-center gap-3">
@@ -630,7 +700,7 @@ export default function App() {
                     <Activity className="h-4.5 w-4.5" strokeWidth={1.75} />
                   </div>
                   <div>
-                    <h3 className="text-[16.5px] font-serif font-medium text-[#2C2924]">
+                    <h3 id="activity-drawer-title" className="text-[16.5px] font-serif font-medium text-[#2C2924]">
                       Live Agent Activity Stream
                     </h3>
                     <p className="text-[12.5px] text-[#8C8478]">
@@ -654,6 +724,7 @@ export default function App() {
                   events={events}
                   activeRunId={activeRunId || undefined}
                   onSelectLead={handleSelectLead}
+                  drawerMode={true}
                 />
               </div>
             </div>
@@ -684,6 +755,7 @@ export default function App() {
         onClose={() => setIsDetailOpen(false)}
         onApprove={handleApproveLead}
         onRejectLead={handleRejectLead}
+        onOverrideScore={handleOverrideScore}
         onSaveDraft={handleSaveDraft}
         onSend={handleSendLead}
         onUpdateOutcome={handleUpdateOutcome}

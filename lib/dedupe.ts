@@ -1,4 +1,5 @@
 import { RawLeadData } from '../src/types';
+import { reconcileLeadIdentity } from './identityReconciliation';
 
 /**
  * Normalizes business names for consistent deduplication across all discovery modules.
@@ -7,10 +8,50 @@ import { RawLeadData } from '../src/types';
 export function normalizeName(name: string = ''): string {
   return name
     .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/&/g, ' and ')
     .replace(/[,.]/g, ' ')
     .replace(/\b(llc|inc|corp|corporation|ltd|limited|co|company|pllc|pc)\b/gi, ' ')
+    .replace(/^the\s+/i, '')
     .replace(/[^a-z0-9]/g, '')
     .trim();
+}
+
+export function normalizePhone(value: string = ''): string {
+  const digits = value.replace(/\D/g, '').replace(/^0+/, '');
+  // Prefer the national subscriber portion so +country-code and local
+  // representations of the same published number compare consistently.
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+export function normalizeWebsiteHost(value: string | null = null): string {
+  if (!value) return '';
+  try {
+    return new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`).hostname
+      .replace(/^www\./i, '')
+      .toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function normalizeAddress(value: string = ''): string {
+  return value
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\b(unit|suite|ste|apt|apartment|floor|fl)\s*[#a-z0-9-]+/gi, ' ')
+    .replace(/[^a-z0-9]/g, '')
+    .trim();
+}
+
+function socialIdentities(lead: RawLeadData): string[] {
+  const identities = [
+    lead.socialDiscovery?.instagramHandle ? `instagram:${lead.socialDiscovery.instagramHandle}` : '',
+    lead.socialProfile?.handle ? `${lead.socialProfile.platform}:${lead.socialProfile.handle}` : '',
+  ];
+  return identities.map((value) => value.toLowerCase().replace(/\s/g, '')).filter(Boolean);
 }
 
 /**
@@ -57,62 +98,11 @@ export function isSyntheticPlaceId(placeId?: string | null): boolean {
 export function isDuplicateLead(a: RawLeadData, b: RawLeadData): boolean {
   if (!a.name || !b.name) return false;
 
-  const normalizePhone = (value: string = '') => value.replace(/\D/g, '');
-  const normalizeHost = (value: string | null) => {
-    if (!value) return '';
-    try {
-      return new URL(value).hostname.replace(/^www\./i, '').toLowerCase();
-    } catch {
-      return '';
-    }
-  };
-
-  if (a.placeId && b.placeId && !isSyntheticPlaceId(a.placeId) && a.placeId === b.placeId) return true;
-
-  const normA = normalizeName(a.name);
-  const normB = normalizeName(b.name);
-
-  if (!normA || !normB || normA !== normB) {
-    // Contact identity can bridge branding/name variants, but only when it is
-    // not contradicted by a different physical GPS location.
-    const hasGpsA = typeof a.lat === 'number' && typeof a.lon === 'number';
-    const hasGpsB = typeof b.lat === 'number' && typeof b.lon === 'number';
-    if (hasGpsA && hasGpsB && calculateHaversineDistance(a.lat!, a.lon!, b.lat!, b.lon!) >= 150) return false;
-    const phoneA = normalizePhone(a.phone);
-    const phoneB = normalizePhone(b.phone);
-    if (phoneA.length >= 7 && phoneA === phoneB) return true;
-    const hostA = normalizeHost(a.website);
-    const hostB = normalizeHost(b.website);
-    return Boolean(hostA && hostA === hostB);
+  if (a.placeId && b.placeId && !isSyntheticPlaceId(a.placeId) && a.placeId === b.placeId) {
+    const reconciliation = reconcileLeadIdentity(a, b);
+    return reconciliation.status === 'matched';
   }
 
-  // 1. Stable, non-synthetic placeId match
-  if (
-    a.placeId &&
-    b.placeId &&
-    !isSyntheticPlaceId(a.placeId) &&
-    !isSyntheticPlaceId(b.placeId) &&
-    a.placeId === b.placeId
-  ) {
-    return true;
-  }
-
-  // 2. Lat/Lon proximity within 150 meters
-  const hasGpsA = typeof a.lat === 'number' && typeof a.lon === 'number';
-  const hasGpsB = typeof b.lat === 'number' && typeof b.lon === 'number';
-
-  if (hasGpsA && hasGpsB) {
-    const distanceMeters = calculateHaversineDistance(a.lat!, a.lon!, b.lat!, b.lon!);
-    return distanceMeters < 150;
-  }
-
-  // 3. City fallback (when GPS is missing for either or both)
-  const cityA = (a.city || '').trim().toLowerCase();
-  const cityB = (b.city || '').trim().toLowerCase();
-
-  if (cityA && cityB && cityA === cityB) {
-    return true;
-  }
-
-  return false;
+  const reconciliation = reconcileLeadIdentity(a, b);
+  return reconciliation.status === 'matched';
 }

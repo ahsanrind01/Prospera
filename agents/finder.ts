@@ -5,17 +5,230 @@ import { Type } from '@google/genai';
 import { discoverSocialFirstLeads, enrichLeadWithSocialPresence } from './socialFinder';
 import { discoverWebSearchLeads } from './webSearchFinder';
 import { isDuplicateLead, normalizeName } from '../lib/dedupe';
-import { runGoogleMapsActor, ApifyMapsResult, ApifyRunError } from '../lib/apifyClient';
+import { runGoogleMapsActor, ApifyMapsResult, ApifyRunError, ApifyRunResponse } from '../lib/apifyClient';
 import { apifyBudgetTracker } from '../lib/apifyBudgetTracker';
 import { expandCategoryToQueries } from '../lib/categoryExpansion';
 import { getCitySubAreas } from '../lib/geoCoverage';
 import { enrichLeadWithApifySocial } from './socialEnrichment';
+import { findSocialHandles } from '../lib/apifySocialClient';
+import { db } from '../server/db/database';
 
 
 export interface FinderInput {
   category: string;
   city: string;
   limit?: number;
+  runId?: string;
+}
+
+export interface CandidatePrequalification {
+  accepted: boolean;
+  score: number;
+  reasons: string[];
+}
+
+const DISCOVERY_HARD_REJECT_MARKERS = [
+  'directory',
+  'association',
+  'chamber of commerce',
+  'corporate office',
+  'head office',
+  'government office',
+  'ministry',
+  'municipality',
+  'public authority',
+  'school board',
+  'department of',
+];
+
+// These are usually controlled by a central procurement team. They are not
+// automatically deleted from discovery, but are held for human review so the
+// agency does not spend enrichment/drafting calls on them.
+const CENTRAL_PROCUREMENT_MARKERS = [
+  'headquarters',
+  'head office',
+  'regional office',
+  'corporate office',
+  'corporate center',
+  'corporate centre',
+  'franchise',
+  'holding company',
+  'international group',
+  'national chain',
+];
+
+/**
+ * Cheap, deterministic gate applied before website crawling and LLM agents.
+ * This is a discovery-quality score, not the final sales score.
+ */
+export function prequalifyCandidate(lead: RawLeadData, minimumScore: number = Number(process.env.FINDER_MIN_PREQUALIFICATION_SCORE || 35)): CandidatePrequalification {
+  const name = (lead.name || '').toLowerCase();
+  const reasons: string[] = [];
+  const hasPhone = Boolean(lead.phone && lead.phone.replace(/[^0-9+]/g, '').length >= 7);
+  const hasWebsite = Boolean(lead.website && lead.website.trim());
+  const hasSocial = Boolean(lead.socialDiscovery?.instagramHandle || lead.socialProfile);
+  const reviewCount = lead.userRatingsTotal || 0;
+  const rating = lead.rating || 0;
+
+  const hardMarker = DISCOVERY_HARD_REJECT_MARKERS.find((marker) => name.includes(marker));
+  if (hardMarker) {
+    return { accepted: false, score: 0, reasons: [`Discovery hard reject: ${hardMarker}`] };
+  }
+  if (lead.businessStatus === 'CLOSED_PERMANENTLY' || lead.businessStatus === 'CLOSED_TEMPORARILY') {
+    return { accepted: false, score: 0, reasons: [`Business status is ${lead.businessStatus}`] };
+  }
+
+  const procurementMarker = CENTRAL_PROCUREMENT_MARKERS.find((marker) => name.includes(marker));
+  if (procurementMarker) {
+    return {
+      accepted: false,
+      score: 0,
+      reasons: [`Central-procurement review required: ${procurementMarker}`],
+    };
+  }
+
+  // A record with no activity, identity, contact, website, reputation, or
+  // social signal is a directory artifact rather than a usable prospect.
+  if (!hasPhone && !hasWebsite && !hasSocial && reviewCount === 0 && rating <= 0 && !lead.estimatedPopularity) {
+    return { accepted: false, score: 0, reasons: ['No contact, website, reputation, activity, or social evidence'] };
+  }
+
+  let score = 0;
+  if (lead.businessStatus === 'OPERATIONAL') {
+    score += 20;
+    reasons.push('Operational business status');
+  } else {
+    score += 8;
+    reasons.push('Business status not explicitly confirmed');
+  }
+  if (hasPhone) {
+    score += 20;
+    reasons.push('Usable phone number');
+  }
+  if (hasWebsite) {
+    score += 12;
+    reasons.push('Official website available for audit');
+  } else {
+    score += 12;
+    reasons.push('No website listed; potential digital-gap opportunity');
+  }
+  if (reviewCount >= 100) {
+    score += 20;
+    reasons.push('Established reputation with 100+ reviews');
+  } else if (reviewCount >= 25) {
+    score += 15;
+    reasons.push('Meaningful reputation with 25+ reviews');
+  } else if (reviewCount >= 5 || rating >= 4) {
+    score += 8;
+    reasons.push('Some reputation/activity evidence');
+  }
+  if (rating >= 4.2) score += 5;
+  if (hasSocial) {
+    score += 8;
+    reasons.push('Social presence available for verification');
+  }
+  if (lead.address && lead.address.trim().length > 8) score += 5;
+  if (lead.priceLevel) score += 3;
+  if (lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null) score += 5;
+
+  const accepted = score >= minimumScore;
+  if (!accepted) reasons.push(`Prequalification score ${score} is below minimum ${minimumScore}`);
+  return { accepted, score, reasons };
+}
+
+function annotatePrequalification(lead: RawLeadData): RawLeadData | null {
+  const result = prequalifyCandidate(lead);
+  if (!result.accepted) {
+    logger.info({ name: lead.name, score: result.score, reasons: result.reasons }, '[Finder] Discarded low-potential discovery candidate before pipeline');
+    return null;
+  }
+  return {
+    ...lead,
+    prequalificationScore: result.score,
+    prequalificationReasons: result.reasons,
+    prequalificationStatus: 'accepted',
+  };
+}
+
+async function enrichTopSocialCandidates(leads: RawLeadData[], limit: number): Promise<RawLeadData[]> {
+  const maxProfiles = Math.max(1, Math.min(Number(process.env.INSTALOADER_MAX_PROFILES_PER_RUN || 5), 10));
+  const eligibleIndexes = leads
+    .map((lead, index) => ({ lead, index }))
+    .filter(({ lead }) => {
+      const handles = findSocialHandles(lead);
+      return Boolean(handles.instagram || handles.facebook);
+    })
+    .slice(0, Math.max(maxProfiles, Math.min(limit * 2, maxProfiles)));
+
+  const enriched = [...leads];
+  for (const { lead, index } of eligibleIndexes) {
+    enriched[index] = await enrichLeadWithApifySocial(lead);
+  }
+  return enriched;
+}
+
+function markSourceMetadata(lead: RawLeadData, source: RawLeadData['discoverySource'], geographyStatus: RawLeadData['geographyStatus']): RawLeadData {
+  const sources = Array.from(new Set([...(lead.discoverySources || []), source].filter(Boolean))) as NonNullable<RawLeadData['discoverySources']>;
+  return {
+    ...lead,
+    discoverySource: lead.discoverySource || source,
+    discoverySources: sources,
+    geographyStatus: lead.geographyStatus || geographyStatus,
+    sourceOverlapCount: Math.max(lead.sourceOverlapCount || 0, sources.length),
+  };
+}
+
+function mergeDiscoveryCandidates(primary: RawLeadData[], supplemental: RawLeadData[]): RawLeadData[] {
+  const merged: RawLeadData[] = primary.map((lead) => markSourceMetadata(lead, lead.discoverySource, lead.geographyStatus || 'verified'));
+  for (const candidate of supplemental) {
+    const existing = merged.find((lead) => isDuplicateLead(lead, candidate));
+    if (existing) {
+      const sources = Array.from(new Set([...(existing.discoverySources || []), ...(candidate.discoverySources || []), candidate.discoverySource].filter(Boolean))) as NonNullable<RawLeadData['discoverySources']>;
+      existing.discoverySources = sources;
+      existing.sourceOverlapCount = sources.length;
+      existing.discoveryEvidence = Array.from(new Set([...(existing.discoveryEvidence || []), ...(candidate.discoveryEvidence || [])])).slice(0, 12);
+      continue;
+    }
+    merged.push(candidate);
+  }
+  return merged.sort((a, b) =>
+    (b.prequalificationScore || 0) - (a.prequalificationScore || 0) ||
+    (b.sourceOverlapCount || 0) - (a.sourceOverlapCount || 0) ||
+    Number(Boolean(b.phone)) - Number(Boolean(a.phone))
+  );
+}
+
+async function discoverSupplementalCandidates(category: string, city: string, limit: number): Promise<RawLeadData[]> {
+  if (process.env.ENABLE_MULTI_SOURCE_DISCOVERY === 'false') return [];
+
+  const supplemental: RawLeadData[] = [];
+  const placesKey = process.env.GEOAPIFY_PLACES_KEY || process.env.GEOAPIFY_API_KEY;
+  if (placesKey && placesKey !== 'YOUR_GEOAPIFY_PLACES_KEY' && placesKey !== 'MY_GEOAPIFY_API_KEY') {
+    try {
+      supplemental.push(...(await searchGeoapifyPlaces(category, city, Math.max(limit, 2), placesKey, process.env.GEOAPIFY_DETAILS_KEY || placesKey)));
+    } catch (err: any) {
+      logger.warn({ err: err.message }, '[Finder] Supplemental Geoapify discovery failed; retaining primary source results');
+    }
+  }
+
+  const [social, web] = await Promise.all([
+    discoverSocialFirstLeads(category, city, Math.max(limit, 2)),
+    discoverWebSearchLeads(category, city, Math.max(limit, 2)),
+  ]);
+
+  for (const candidate of [...social, ...web] as RawLeadData[]) {
+    const source = candidate.socialDiscovery?.discoverySource || 'web_search';
+    const explicitAddress = Boolean(candidate.address && candidate.address.trim() && candidate.address.trim().toLowerCase() !== city.trim().toLowerCase());
+    if (explicitAddress && !isAddressInRequestedCity(candidate.address, city)) {
+      candidate.geographyStatus = 'outside_requested_area';
+      continue;
+    }
+    candidate.geographyStatus = 'unverified';
+    candidate.categoryMatchStatus = 'unverified';
+    candidate.discoveryEvidence = Array.from(new Set([...(candidate.discoveryEvidence || []), candidate.address, candidate.website || ''].filter(Boolean)));
+    supplemental.push(markSourceMetadata(candidate, source, 'unverified'));
+  }
+  return supplemental;
 }
 
 const PUBLIC_ENTITY_MARKERS = [
@@ -37,9 +250,46 @@ const PUBLIC_ENTITY_MARKERS = [
   'public authority',
   'government authority',
   'council school',
+  'court',
+  'courthouse',
+  'police',
+  'fire department',
+  'public library',
+  'county office',
+  'county department',
+  'transit authority',
+  'transport authority',
+  'water district',
+  'public utility',
+  'utility authority',
+  'embassy',
+  'consulate',
+  'public hospital',
+  'state hospital',
+  'state department',
+  'public works',
 ];
 
-const NONPROFIT_MARKERS = ['nonprofit', 'non-profit', 'charity', 'foundation', 'ngo', 'trust'];
+const NONPROFIT_MARKERS = ['nonprofit', 'non-profit', 'charity', 'ngo', '501c3', 'volunteer organization', 'community foundation', 'religious organization'];
+const DIRECTORY_MARKERS = [
+  'directory',
+  'business listings',
+  'listing service',
+  'aggregator',
+  'marketplace',
+  'yellow pages',
+  'yelp',
+  'tripadvisor',
+  'thumbtack',
+  'houzz',
+  'angi list',
+  'chamber of commerce',
+  'association',
+  'society',
+  'business portal',
+  'city guide',
+  'top 10',
+];
 const PRIVATE_EDUCATION_MARKERS = [
   'private school',
   'private academy',
@@ -65,6 +315,34 @@ const NON_COMMERCIAL_CATEGORY_MARKERS = [
   'religion',
 ];
 
+const CENTRAL_PROCUREMENT_ENTITY_MARKERS = [
+  'headquarters',
+  'head office',
+  'regional office',
+  'corporate office',
+  'franchise',
+  'holding company',
+  'international group',
+  'national chain',
+  'corporate group',
+  'hospital system',
+  'health network',
+  'bank branch',
+  'telecom',
+  'airlines',
+  'corporation',
+  'holding',
+  'chain',
+];
+
+interface EligibilityEvidenceContext {
+  phone?: string;
+  businessStatus?: RawLeadData['businessStatus'];
+  userRatingsTotal?: number;
+  rating?: number;
+  estimatedPopularity?: number | null;
+}
+
 /**
  * Classifies commercial eligibility before expensive agents run. This is a
  * deliberately conservative gate: explicit public-sector signals are hard
@@ -75,7 +353,8 @@ export function assessCommercialEligibility(
   address: string = '',
   category: string = '',
   types: string[] = [],
-  website: string | null = null
+  website: string | null = null,
+  context: EligibilityEvidenceContext = {}
 ): EligibilityAssessment {
   const text = `${name} ${address} ${category} ${types.join(' ')} ${website || ''}`.toLowerCase();
   const identityText = `${name} ${category} ${types.join(' ')}`.toLowerCase();
@@ -85,7 +364,7 @@ export function assessCommercialEligibility(
 
   const hasMarker = (marker: string) => new RegExp(`(?:^|\\s)${marker.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}(?:$|\\s)`, 'i').test(text);
   const publicMarker = PUBLIC_ENTITY_MARKERS.find(hasMarker);
-  if (publicMarker || /\.(gov|gob|govt)(\.|$)/i.test(website || '')) {
+  if (publicMarker || /\.(gov|gob|govt|mil)(\.[a-z]{2,})?(\/|$)/i.test(website || '')) {
     const reason = publicMarker
       ? `Explicit public-sector marker: ${publicMarker}`
       : 'Official government domain detected';
@@ -111,6 +390,17 @@ export function assessCommercialEligibility(
     };
   }
 
+  const directoryMarker = DIRECTORY_MARKERS.find((marker) => identityText.includes(marker) || text.includes(marker));
+  if (directoryMarker) {
+    return {
+      entityType: 'directory',
+      commercialEligibility: 'excluded',
+      confidence: 96,
+      reasons: [`Directory or aggregator marker: ${directoryMarker}`],
+      evidence: [name, category, website || address].filter(Boolean),
+    };
+  }
+
   const nonprofitMarker = NONPROFIT_MARKERS.find(hasMarker);
   if (nonprofitMarker) {
     return {
@@ -119,6 +409,17 @@ export function assessCommercialEligibility(
       confidence: 90,
       reasons: [`Explicit nonprofit marker: ${nonprofitMarker}`],
       evidence: [name, address].filter(Boolean),
+    };
+  }
+
+  const procurementMarker = CENTRAL_PROCUREMENT_ENTITY_MARKERS.find((marker) => identityText.includes(marker));
+  if (procurementMarker) {
+    return {
+      entityType: 'unknown',
+      commercialEligibility: 'needs_review',
+      confidence: 82,
+      reasons: [`Central procurement or franchise signal: ${procurementMarker}`],
+      evidence: [name, category, website || address].filter(Boolean),
     };
   }
 
@@ -142,12 +443,36 @@ export function assessCommercialEligibility(
     };
   }
 
+  const hasValidPhone = Boolean(context.phone && (context.phone.match(/[0-9]/g) || []).length >= 7);
+  const hasOwnedWebsite = Boolean(website && /^https?:\/\//i.test(website) && !/(directory|yelp|yellowpages|facebook|instagram|linkedin|tripadvisor)/i.test(website));
+  const hasSpecificCategory = Boolean(category.trim() && !/^(business|local business|company|service|commercial)$/i.test(category.trim()));
+  const hasPhysicalAddress = address.trim().length > 8;
+  const hasReputation = Number(context.userRatingsTotal || 0) >= 5 || Number(context.rating || 0) >= 4 || Number(context.estimatedPopularity || 0) >= 20;
+  const positiveSignals = [
+    hasValidPhone,
+    hasOwnedWebsite,
+    hasSpecificCategory,
+    hasPhysicalAddress,
+    context.businessStatus === 'OPERATIONAL',
+    hasReputation,
+  ].filter(Boolean).length;
+
+  if (positiveSignals < 2) {
+    return {
+      entityType: 'unknown',
+      commercialEligibility: 'needs_review',
+      confidence: 45,
+      reasons: ['Insufficient positive evidence to confirm an independent commercial prospect'],
+      evidence: [name, category, address, website || 'No owned website'].filter(Boolean),
+    };
+  }
+
   return {
     entityType: 'commercial_business',
     commercialEligibility: 'eligible',
-    confidence: 72,
-    reasons: reasons.length ? reasons : ['No public-sector, nonprofit, or institutional exclusion signal detected'],
-    evidence: evidence.length ? evidence : [name, category, address].filter(Boolean),
+    confidence: Math.min(95, 60 + positiveSignals * 5),
+    reasons: reasons.length ? reasons : [`Confirmed by ${positiveSignals} positive commercial signals`],
+    evidence: evidence.length ? evidence : [name, category, address, website || 'No owned website'].filter(Boolean),
   };
 }
 
@@ -157,7 +482,14 @@ export function annotateLeadEligibility(lead: RawLeadData): RawLeadData {
     lead.address,
     lead.category,
     lead.types || [],
-    lead.website
+    lead.website,
+    {
+      phone: lead.phone,
+      businessStatus: lead.businessStatus,
+      userRatingsTotal: lead.userRatingsTotal,
+      rating: lead.rating,
+      estimatedPopularity: lead.estimatedPopularity,
+    }
   );
   return {
     ...lead,
@@ -316,7 +648,8 @@ export async function mapCategoryToGeoapify(category: string): Promise<string> {
 export function mapApifyResultToRawLead(
   item: ApifyMapsResult,
   city: string,
-  category: string
+  category: string,
+  provenance?: ApifyRunResponse['provenance']
 ): RawLeadData {
   const name = item.title || item.name || `${category} Business`;
   const address = item.address || item.formattedAddress || city;
@@ -395,7 +728,29 @@ export function mapApifyResultToRawLead(
     googleMapsUrl: item.url || item.googleMapsUrl,
     thumbnailUrl: item.imageUrl || item.thumbnailUrl || item.image,
     discoverySource: 'apify_google_maps',
+    discoverySources: ['apify_google_maps'],
+    geographyStatus: 'verified',
     discoveryEvidence: [address, phone, website || '', item.url || item.googleMapsUrl || ''].filter(Boolean),
+    sourceObservations: [{
+      sourceKind: 'google_maps',
+      provider: 'apify',
+      actorId: provenance?.actorId || 'unknown',
+      runId: provenance?.runId || null,
+      datasetId: provenance?.datasetId || null,
+      datasetItemId: item.id || null,
+      sourceUrl: item.url || item.googleMapsUrl || null,
+      observedAt: provenance?.retrievedAt || new Date().toISOString(),
+    }],
+    publicReviewSnippets: (Array.isArray(item.reviews) ? item.reviews : Array.isArray(item.latestReviews) ? item.latestReviews : [])
+      .map((review: any) => ({
+        text: String(review.text || review.textTranslated || review.reviewText || review.comment || '').trim(),
+        rating: typeof review.rating === 'number' ? review.rating : undefined,
+        publishedAt: review.publishedAt || review.publishedAtDate || review.date || null,
+        sourceUrl: review.url || item.url || item.googleMapsUrl || null,
+        source: 'apify_google_maps' as const,
+      }))
+      .filter((review: { text: string }) => review.text.length > 0)
+      .slice(0, 100),
   };
 
   return annotateLeadEligibility(rawLead);
@@ -414,7 +769,7 @@ function isAddressInRequestedCity(address: string, requestedCity: string): boole
  * backed by budget guard and automatic Geoapify fallback.
  */
 export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]> {
-  const { category, city, limit = 4 } = input;
+  const { category, city, limit = 4, runId } = input;
 
   const apifyToken = process.env.APIFY_API_TOKEN?.trim();
   const maxQueries = Math.max(1, Math.min(parseInt(process.env.APIFY_MAX_QUERIES_PER_CATEGORY || '1', 10), 5));
@@ -427,6 +782,9 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
   // 1. Apify Google Maps Discovery (Primary Source)
   if (apifyToken) {
     try {
+      // Resolve the requested category once so Maps results are positively
+      // matched, not merely accepted because they survived red-flag checks.
+      const apifyTaxonomy = await mapCategoryToGeoapify(category);
       // Spend the first paid query on the exact request. Only diversify after
       // that, so a small monthly budget is not consumed by overlapping areas.
       const categoryTerms = maxQueries > 1 ? await expandCategoryToQueries(category) : [category];
@@ -469,8 +827,18 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
 
           try {
             logger.info({ term, area, maxResultsPerQuery }, '[Finder] Executing Apify Google Maps query');
-            const { results, costUsd } = await runGoogleMapsActor(term, area, maxResultsPerQuery);
+            const { results, costUsd, provenance } = await runGoogleMapsActor(term, area, maxResultsPerQuery);
             apifyBudgetTracker.settleReservation(reservationId, costUsd);
+            await db.recordCost({
+              id: `cost_apify_${runId || 'standalone'}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              runId: runId || null,
+              stage: 'finder',
+              provider: 'apify',
+              amountUsd: costUsd,
+              units: results.length,
+              metadata: { term, area, maxResultsPerQuery, source: 'google_maps' },
+              createdAt: new Date().toISOString(),
+            });
 
             for (const item of results) {
               const itemAddress = item.address || item.formattedAddress || '';
@@ -478,16 +846,25 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
                 logger.info({ name: item.title || item.name, address: itemAddress, city }, '[Finder] Rejected Apify result outside requested city');
                 continue;
               }
-              const lead = mapApifyResultToRawLead(item, city, category);
+              const lead = mapApifyResultToRawLead(item, city, category, provenance);
               lead.discoveryQuery = `${term} in ${area}`;
-              const categoryCheck = validateCategoryRelevance(item.categories || [], '', lead.name, category);
-              if (categoryCheck.isDisqualified) continue;
+              const categoryCheck = validateCategoryRelevance(item.categories || [], apifyTaxonomy, lead.name, category);
+              if (categoryCheck.isDisqualified || !categoryCheck.isMatch) {
+                logger.info(
+                  { name: lead.name, categories: item.categories || [], target: category, reason: categoryCheck.reason },
+                  '[Finder] Rejected Apify result without positive category match'
+                );
+                continue;
+              }
+              lead.categoryMatchStatus = 'matched';
+              const prequalified = annotatePrequalification(lead);
               if (
-                lead.commercialEligibility !== 'excluded' &&
-                lead.name &&
-                !apifyLeads.some((existing) => isDuplicateLead(existing, lead))
+                prequalified &&
+                prequalified.commercialEligibility !== 'excluded' &&
+                prequalified.name &&
+                !apifyLeads.some((existing) => isDuplicateLead(existing, prequalified))
               ) {
-                apifyLeads.push(lead);
+                apifyLeads.push(prequalified);
               }
             }
           } catch (queryErr: any) {
@@ -510,19 +887,17 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
           // Do not spend optional social credits on the whole Maps result set.
           // Keep only a small, useful candidate buffer for downstream agents.
           apifyLeads.sort((a, b) =>
+            (b.prequalificationScore || 0) - (a.prequalificationScore || 0) ||
             Number(Boolean(b.phone)) - Number(Boolean(a.phone)) ||
-            Number(Boolean(b.website)) - Number(Boolean(a.website)) ||
             (b.userRatingsTotal || 0) - (a.userRatingsTotal || 0)
           );
-          const candidateBuffer = apifyLeads.slice(0, Math.max(limit * 2, 5));
+          const configuredBuffer = Number(process.env.FINDER_MAX_PIPELINE_CANDIDATES || limit * 2);
+          const candidateBuffer = apifyLeads.slice(0, Math.max(limit, Math.min(configuredBuffer, 10)));
 
-          const enrichedWithSocial: RawLeadData[] = [];
-          for (const l of candidateBuffer) {
-            const enriched = await enrichLeadWithApifySocial(l);
-            enrichedWithSocial.push(enriched);
-          }
-
-          return enrichedWithSocial;
+          const supplemental = await discoverSupplementalCandidates(category, city, Math.max(limit, 2));
+          const combined = mergeDiscoveryCandidates(candidateBuffer, supplemental);
+          const configuredFinalBuffer = Number(process.env.FINDER_MAX_PIPELINE_CANDIDATES || limit * 2);
+          return await enrichTopSocialCandidates(combined.slice(0, Math.max(limit, Math.min(configuredFinalBuffer, 10))), limit);
         }
 
         logger.warn('[Finder] All Apify queries completed but returned 0 valid leads, falling back to Geoapify');
@@ -552,6 +927,10 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
     const merged: RawLeadData[] = [];
 
     for (const candidate of [...socialLeads, ...webLeads] as RawLeadData[]) {
+      if (candidate.address && candidate.address.trim() && candidate.address.trim().toLowerCase() !== city.trim().toLowerCase() && !isAddressInRequestedCity(candidate.address, city)) {
+        candidate.geographyStatus = 'outside_requested_area';
+        continue;
+      }
       const l = annotateLeadEligibility(candidate);
       const catCheck = validateCategoryRelevance(l.types || [], geoCategories, l.name, category);
       if (
@@ -561,25 +940,29 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
         !merged.some((existing) => isDuplicateLead(existing, l))
       ) {
         l.categoryUnverified = l.categoryUnverified !== undefined ? l.categoryUnverified : true;
+        l.categoryMatchStatus = catCheck.isMatch ? 'matched' : 'unverified';
         l.verificationStatus = l.verificationStatus || (l.socialDiscovery?.discoverySource === 'social_first' ? 'social_unverified' : 'web_unverified');
         l.verificationReasons = [...(l.verificationReasons || []), 'Category and business identity require manual verification'];
-        l.discoverySource = 'geoapify_fallback';
-        merged.push(l);
+        l.discoverySource = l.socialDiscovery?.discoverySource || 'web_search';
+        l.discoverySources = [l.discoverySource];
+        l.geographyStatus = l.geographyStatus || 'unverified';
+        const prequalified = annotatePrequalification(l);
+        if (prequalified) merged.push(prequalified);
       }
     }
 
-    return merged;
+    return await enrichTopSocialCandidates(merged, limit);
   }
 
   const geoapifyLeads = await searchGeoapifyPlaces(category, city, limit, placesSearchKey, placeDetailsKey || placesSearchKey);
-  const taggedGeoLeads = geoapifyLeads.map((l) => ({ ...l, discoverySource: 'geoapify_fallback' as const }));
+  const taggedGeoLeads = geoapifyLeads.map((l) => ({
+    ...l,
+    discoverySource: 'geoapify_fallback' as const,
+    discoverySources: ['geoapify_fallback' as const],
+    geographyStatus: l.geographyStatus || 'verified',
+  }));
 
-  const finalGeoLeads: RawLeadData[] = [];
-  for (const l of taggedGeoLeads) {
-    const enriched = await enrichLeadWithApifySocial(l);
-    finalGeoLeads.push(enriched);
-  }
-  return finalGeoLeads;
+  return await enrichTopSocialCandidates(taggedGeoLeads, limit);
 }
 
 export interface CategoryValidationResult {
@@ -646,6 +1029,10 @@ export function validateCategoryRelevance(
 ): CategoryValidationResult {
   const normCategory = targetCategory.toLowerCase();
   const normName = candidateName.toLowerCase();
+  const categoryWords = normCategory
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word.length >= 4 && !['business', 'service', 'local', 'company', 'center', 'centre'].includes(word));
 
   // 1. Name-based contradiction check
   for (const term of DISQUALIFIED_NAME_TERMS) {
@@ -706,6 +1093,19 @@ export function validateCategoryRelevance(
       };
     }
 
+    // Apify commonly returns human-readable labels ("Dentist", "Dental
+    // Clinic") instead of Geoapify taxonomy IDs. Use meaningful word overlap
+    // as a positive match, while leaving generic labels unverified.
+    const candidateText = normCandidateCats.join(' ').replace(/[^a-z0-9\s]/g, ' ');
+    const hasHumanLabelMatch = categoryWords.some((word) => candidateText.includes(word));
+    if (hasHumanLabelMatch) {
+      return {
+        isDisqualified: false,
+        isMatch: true,
+        isUnverified: false,
+      };
+    }
+
     // Check if categories are purely generic
     const isPurelyGeneric = normCandidateCats.every((cc) =>
       ['commercial', 'service', 'amenity', 'building', 'place'].includes(cc)
@@ -729,6 +1129,14 @@ export function validateCategoryRelevance(
   }
 
   // 3. No candidate categories provided
+  const hasNameCategoryMatch = categoryWords.some((word) => normName.includes(word));
+  if (hasNameCategoryMatch) {
+    return {
+      isDisqualified: false,
+      isMatch: true,
+      isUnverified: false,
+    };
+  }
   return {
     isDisqualified: false,
     isMatch: false,
@@ -984,6 +1392,10 @@ async function searchGeoapifyPlaces(
         city,
         category,
         categoryUnverified: isUnverified,
+        categoryMatchStatus: catCheck.isMatch ? 'matched' : 'unverified',
+        discoverySources: ['geoapify_fallback'],
+        geographyStatus: 'verified',
+        discoveryQuery: `${category} in ${city}`,
         verificationStatus: isUnverified ? 'needs_review' : 'directory_verified',
         verificationReasons: isUnverified ? ['Directory category did not provide a specific match'] : [],
         isSynthetic: false,
@@ -1004,7 +1416,8 @@ async function searchGeoapifyPlaces(
       }
 
       if (!leads.some((existing) => isDuplicateLead(existing, leadCandidate))) {
-        leads.push(leadCandidate);
+        const prequalified = annotatePrequalification(leadCandidate);
+        if (prequalified) leads.push(prequalified);
       }
     }
 
@@ -1022,6 +1435,9 @@ async function searchGeoapifyPlaces(
           city,
           category,
           categoryUnverified: true,
+          categoryMatchStatus: 'unverified',
+          geographyStatus: 'unverified',
+          discoverySources: ['social_first'],
           isSynthetic: false,
           isEstimatedFromHeuristic: true,
           estimatedPopularity: sc.estimatedPopularity || 60,
@@ -1030,8 +1446,9 @@ async function searchGeoapifyPlaces(
           },
         };
         const catCheck = validateCategoryRelevance([], geoCategories, candidateLead.name, category);
-        if (!catCheck.isDisqualified && candidateLead.name && !leads.some((existing) => isDuplicateLead(existing, candidateLead))) {
-          leads.push(candidateLead);
+        const prequalified = annotatePrequalification(candidateLead);
+        if (prequalified && !catCheck.isDisqualified && prequalified.name && !leads.some((existing) => isDuplicateLead(existing, prequalified))) {
+          leads.push(prequalified);
         }
       }
     }
@@ -1044,10 +1461,17 @@ async function searchGeoapifyPlaces(
       );
       const webCandidates = await discoverWebSearchLeads(category, city, Math.max(limit * 3 - leads.length, 3));
       for (const wc of webCandidates) {
+        if (wc.address && wc.address.trim() && !isAddressInRequestedCity(wc.address, city) && wc.address.trim().toLowerCase() !== city.trim().toLowerCase()) {
+          wc.geographyStatus = 'outside_requested_area';
+          continue;
+        }
+        wc.geographyStatus = wc.geographyStatus || 'unverified';
+        wc.categoryMatchStatus = wc.categoryMatchStatus || 'unverified';
         const catCheck = validateCategoryRelevance(wc.types || [], geoCategories, wc.name, category);
-        if (!catCheck.isDisqualified && wc.name && !leads.some((existing) => isDuplicateLead(existing, wc))) {
-          wc.categoryUnverified = wc.categoryUnverified !== undefined ? wc.categoryUnverified : true;
-          leads.push(wc);
+        const prequalified = annotatePrequalification(wc);
+        if (prequalified && !catCheck.isDisqualified && prequalified.name && !leads.some((existing) => isDuplicateLead(existing, prequalified))) {
+          prequalified.categoryUnverified = prequalified.categoryUnverified !== undefined ? prequalified.categoryUnverified : true;
+          leads.push(prequalified);
         }
       }
     }
@@ -1067,6 +1491,8 @@ async function searchGeoapifyPlaces(
     return enrichedLeads;
   } catch (err: any) {
     logger.error({ err: err.message }, 'Geoapify search error');
-    return [];
+    // Distinguish provider failure from a valid zero-result search so the run
+    // is not incorrectly reported as successfully finding nothing.
+    throw new Error(`Geoapify discovery provider failed: ${err.message || String(err)}`);
   }
 }

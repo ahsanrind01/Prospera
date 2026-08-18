@@ -1,5 +1,5 @@
 import dotenv from 'dotenv';
-import { calculateHaversineDistance, isDuplicateLead, normalizeName } from '../lib/dedupe';
+import { calculateHaversineDistance, isDuplicateLead, normalizeAddress, normalizeName } from '../lib/dedupe';
 import { db } from '../server/db/database';
 import { RawLeadData } from '../src/types';
 
@@ -94,7 +94,25 @@ async function runLeadIdentityDedupeTests() {
     city: 'Austin',
   };
 
-  assert(isDuplicateLead(leadC_noGps1, leadC_noGps2) === true, 'Matching name and city without GPS resolved as duplicate');
+  assert(isDuplicateLead(leadC_noGps1, leadC_noGps2) === false, 'Matching name and city without GPS remains unresolved rather than auto-merged');
+
+  // Case D: normalization handles legal suffixes and punctuation, but still
+  // requires corroboration when coordinates are unavailable.
+  assert(normalizeName('The Bright & Bold Clinic, LLC') === 'brightandboldclinic', 'Name normalization removes legal and punctuation variants');
+  assert(normalizeAddress('12 Main Street, Suite 4') === normalizeAddress('12 Main Street'), 'Address normalization ignores unit designators');
+  const sameAddressA = { ...leadC_noGps1, name: 'Sweet Treats Bakery' };
+  const sameAddressB = { ...leadC_noGps2, name: 'Sweet Treats Bakery, Ltd', address: 'Austin, TX' };
+  assert(isDuplicateLead(sameAddressA, sameAddressB) === true, 'Same normalized name and address are a confirmed duplicate without GPS');
+
+  // Case E: a shared social identity can bridge a rebrand, while same-name
+  // branches remain separate when GPS shows different physical locations.
+  const socialA: RawLeadData = { ...leadA, name: 'Oak Dental', socialProfile: { platform: 'instagram', handle: 'oakdental', dataSource: 'web_search_estimate' } };
+  const socialB: RawLeadData = { ...leadA, name: 'Oak Dental Studio', placeId: 'web_search_oak_1', phone: '', website: null, socialProfile: { platform: 'instagram', handle: 'oakdental', dataSource: 'web_search_estimate' } };
+  delete socialB.lat;
+  delete socialB.lon;
+  assert(isDuplicateLead(socialA, socialB) === true, 'Shared social handle identifies a rebranded business');
+  const otherCity = { ...leadB_farBranch, city: 'Dallas, TX' };
+  assert(isDuplicateLead(leadA, otherCity) === false, 'Same name and identity-like data in another city stays separate');
 
   // 3. Test Cross-Run Database Identity Resolution
   console.log('\n3. Testing Cross-Run Database Identity Resolution & Upsert...');

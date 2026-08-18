@@ -36,7 +36,63 @@
       "summary": "Al-Hafiz Dental is an established, thriving clinic with 142 positive reviews but completely lacks a website. Lead with: zero web presence despite 140+ reviews and active WhatsApp demand."
     },
     "humanScore": 88,
-    "humanNotes": "Prime lead. High revenue capability, top reputation, reachable on WhatsApp, zero website. High urgency for online booking."
+    "humanNotes": "Prime lead. High revenue capability, top reputation, reachable on WhatsApp, zero website. High urgency for online booking.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 80,
+        "max": 96
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Dental Clinics in Lahore, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "whatsapp"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 142 customer reviews with 4.7 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, WhatsApp.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_001"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_002",
@@ -75,7 +131,63 @@
       "summary": "Lone Star Comfort Air has 89 reviews and strong local reputation, but their website is non-HTTPS, non-mobile, and unchanged since 2018. Lead with: browser security warning and broken mobile view losing emergency HVAC leads."
     },
     "humanScore": 84,
-    "humanNotes": "High-converting B2B lead. Active business with high ticket sizes, broken outdated HTTP site losing mobile emergency calls."
+    "humanNotes": "High-converting B2B lead. Active business with high ticket sizes, broken outdated HTTP site losing mobile emergency calls.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 76,
+        "max": 92
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to HVAC Specialists in Austin, TX.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 89 customer reviews with 4.6 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: http_only.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Facebook.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_002"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_003",
@@ -114,7 +226,63 @@
       "summary": "Thriving artisan cafe with heavy social buzz and 210 reviews, yet orders are manually managed over WhatsApp. Lead with: automated custom cake booking catalog to eliminate lost WhatsApp orders."
     },
     "humanScore": 82,
-    "humanNotes": "Excellent target. High engagement, active owner, readily reachable on WhatsApp, desperately needs digital menu & cake order funnel."
+    "humanNotes": "Excellent target. High engagement, active owner, readily reachable on WhatsApp, desperately needs digital menu & cake order funnel.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 74,
+        "max": 90
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Specialty Cafes & Bakeries in Karachi, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "whatsapp"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 210 customer reviews with 4.5 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, TikTok, WhatsApp.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_003"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_004",
@@ -153,7 +321,63 @@
       "summary": "Sterling & Cole possesses a state-of-the-art modern website with active consultation scheduling and client intake. Lead with: compliment on existing digital infrastructure with minimal immediate upgrade need."
     },
     "humanScore": 22,
-    "humanNotes": "Clear reject. Website is already top-tier, fast, secure, modern. Very low freelance upgrade opportunity."
+    "humanNotes": "Clear reject. Website is already top-tier, fast, secure, modern. Very low freelance upgrade opportunity.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "good",
+      "buyingIntent": "low",
+      "commercialValue": "medium",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "low",
+      "scoreRange": {
+        "min": 14,
+        "max": 30
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 34 customer reviews with 4.9 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: https.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: LinkedIn, Twitter.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_004"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_005",
@@ -190,7 +414,57 @@
       "summary": "Established tax advisory firm with respectable corporate clientele hosted on an outdated, free ad-supported subdomain. Lead with: unprofessional free subdomain damaging client trust for high-value tax advisory."
     },
     "humanScore": 76,
-    "humanNotes": "Solid qualifying lead. Established corporate accountants looking unprofessional on a free ad-heavy subdomain. Clear budget capacity."
+    "humanNotes": "Solid qualifying lead. Established corporate accountants looking unprofessional on a free ad-heavy subdomain. Clear budget capacity.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "qualified",
+      "scoreRange": {
+        "min": 68,
+        "max": 84
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Chartered Accountants in Islamabad, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 28 customer reviews with 4.1 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: http_only.",
+          "confidence": "high"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_005"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_006",
@@ -229,7 +503,63 @@
       "summary": "Apex Rooter has a functional, responsive WordPress website with active booking forms. Lead with: automated instant SMS job quoting calculator."
     },
     "humanScore": 54,
-    "humanNotes": "Borderline / weak lead. Website is decent and already works; upgrade is nice-to-have rather than urgent. Not high priority."
+    "humanNotes": "Borderline / weak lead. Website is decent and already works; upgrade is nice-to-have rather than urgent. Not high priority.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "decent",
+      "buyingIntent": "medium",
+      "commercialValue": "medium",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "borderline",
+      "scoreRange": {
+        "min": 46,
+        "max": 62
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Plumbing & Rooter in Austin, TX.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 195 customer reviews with 4.8 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: https.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Facebook, Instagram.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_006"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_007",
@@ -264,7 +594,57 @@
       "summary": "Tariq Auto has no listed phone number, no website, and only 4 low reviews. Lead with: unverified contact reachability and low customer activity."
     },
     "humanScore": 20,
-    "humanNotes": "Definite reject. No phone number means zero reachability, only 4 reviews, low rating, likely informal micro-shop with no web budget."
+    "humanNotes": "Definite reject. No phone number means zero reachability, only 4 reviews, low rating, likely informal micro-shop with no web budget.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "low",
+      "commercialValue": "medium",
+      "decisionMakerAccess": "medium",
+      "reachability": "medium",
+      "overallLeadQuality": "low",
+      "scoreRange": {
+        "min": 12,
+        "max": 28
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "email"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 4 customer reviews with 3.4 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_007"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_008",
@@ -303,7 +683,63 @@
       "summary": "Multinational corporate franchise location. Lead with: zero freelancer fit due to centralized enterprise tech stack."
     },
     "humanScore": 5,
-    "humanNotes": "Immediate reject. Corporate franchise chain. Enterprise fit is 0/15, freelancer has zero chance of being hired."
+    "humanNotes": "Immediate reject. Corporate franchise chain. Enterprise fit is 0/15, freelancer has zero chance of being hired.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "excluded",
+      "websiteQuality": "good",
+      "buyingIntent": "low",
+      "commercialValue": "low",
+      "decisionMakerAccess": "low",
+      "reachability": "high",
+      "overallLeadQuality": "reject",
+      "scoreRange": {
+        "min": 0,
+        "max": 13
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 840 customer reviews with 4.2 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: https.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, Twitter, Facebook.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_008"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_009",
@@ -343,7 +779,63 @@
       "summary": "Luxury dental practice located in prime DHA mall relying on an unbranded 2019 Blogspot page. Lead with: upscale clinic suffering brand dissonance from an outdated Blogspot URL."
     },
     "humanScore": 91,
-    "humanNotes": "Prime lead. High ticket treatments (veneers/implants), high end location, high ratings, but embarrassed by a Blogspot URL. Huge upside."
+    "humanNotes": "Prime lead. High ticket treatments (veneers/implants), high end location, high ratings, but embarrassed by a Blogspot URL. Huge upside.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 83,
+        "max": 99
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Dental Clinics in Lahore, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "whatsapp"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 84 customer reviews with 4.8 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: http_only.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, WhatsApp.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_009"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_010",
@@ -382,7 +874,63 @@
       "summary": "Hill Country Roofing has 160 stellar reviews and high job values, but a broken mobile layout and broken form. Lead with: broken mobile form losing $15k storm insurance replacement jobs."
     },
     "humanScore": 86,
-    "humanNotes": "Top-tier prospect. Huge job values, strong review base, broken mobile form and outdated site hurting lead capture."
+    "humanNotes": "Top-tier prospect. Huge job values, strong review base, broken mobile form and outdated site hurting lead capture.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 78,
+        "max": 94
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Roofing & Construction in Austin, TX.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 160 customer reviews with 4.9 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: https.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Facebook.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_010"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_011",
@@ -420,7 +968,63 @@
       "summary": "Reputable Gulberg corporate law practice with 45 reviews and zero website. Lead with: no digital presence to showcase partner credentials and corporate case studies."
     },
     "humanScore": 79,
-    "humanNotes": "Solid lead. Established law firm with high fees, respectable clientele, reachable, no website."
+    "humanNotes": "Solid lead. Established law firm with high fees, respectable clientele, reachable, no website.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "qualified",
+      "scoreRange": {
+        "min": 71,
+        "max": 87
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Boutique Law Firms in Lahore, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 45 customer reviews with 4.6 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: LinkedIn.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_011"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_012",
@@ -460,7 +1064,63 @@
       "summary": "Austin Modern Dental has an impeccable, high-converting digital presence and automated booking. Lead with: commendation on industry-leading web presence."
     },
     "humanScore": 15,
-    "humanNotes": "Definite reject. Web presence is exceptional and modern. Freelancer has nothing meaningful to pitch."
+    "humanNotes": "Definite reject. Web presence is exceptional and modern. Freelancer has nothing meaningful to pitch.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "good",
+      "buyingIntent": "low",
+      "commercialValue": "medium",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "reject",
+      "scoreRange": {
+        "min": 7,
+        "max": 23
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 310 customer reviews with 4.9 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: https.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, Facebook, TikTok.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_012"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_013",
@@ -500,7 +1160,63 @@
       "summary": "Popular bridal salon handling high booking volume with zero website or structured appointment schedule. Lead with: bridal package booking calendar to stop double-booking over WhatsApp."
     },
     "humanScore": 81,
-    "humanNotes": "High-intent lead. Bridal season brings huge revenue, managing via WhatsApp voice notes is chaotic, active owner ready for a booking site."
+    "humanNotes": "High-intent lead. Bridal season brings huge revenue, managing via WhatsApp voice notes is chaotic, active owner ready for a booking site.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 73,
+        "max": 89
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Beauty Salons & Spas in Lahore, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "whatsapp"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 78 customer reviews with 4.3 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, TikTok, WhatsApp.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_013"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_014",
@@ -538,7 +1254,63 @@
       "summary": "Established Seattle CPA firm whose HTTP-only site lacks a secure document upload system. Lead with: missing HTTPS and secure document portal for tax clients."
     },
     "humanScore": 77,
-    "humanNotes": "Solid qualifying lead. Established accounting practice with budget, currently losing trust due to HTTP warning."
+    "humanNotes": "Solid qualifying lead. Established accounting practice with budget, currently losing trust due to HTTP warning.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "qualified",
+      "scoreRange": {
+        "min": 69,
+        "max": 85
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Chartered Accountants in Seattle, WA.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 52 customer reviews with 4.4 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: http_only.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: LinkedIn.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_014"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_015",
@@ -576,7 +1348,63 @@
       "summary": "Upscale Islamabad guest house losing 18% in OTA fees on every reservation due to having no direct booking site. Lead with: direct room booking engine to recover 18% OTA commission fees."
     },
     "humanScore": 85,
-    "humanNotes": "Prime lead. High average room rates ($80-$150/night), paying thousands in OTA commissions monthly, direct booking site pays for itself in weeks."
+    "humanNotes": "Prime lead. High average room rates ($80-$150/night), paying thousands in OTA commissions monthly, direct booking site pays for itself in weeks.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 77,
+        "max": 93
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Boutique Hotels & Guest Houses in Islamabad, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "whatsapp"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 96 customer reviews with 4.4 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Facebook, WhatsApp.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_015"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_016",
@@ -614,7 +1442,63 @@
       "summary": "CrossFit gym with active Squarespace site and Wodify class integration. Lead with: class schedule conversion optimization."
     },
     "humanScore": 45,
-    "humanNotes": "Below threshold. Working Squarespace site with class booking. Potential redesign is low priority."
+    "humanNotes": "Below threshold. Working Squarespace site with class booking. Potential redesign is low priority.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "decent",
+      "buyingIntent": "low",
+      "commercialValue": "medium",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "borderline",
+      "scoreRange": {
+        "min": 37,
+        "max": 53
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 140 customer reviews with 4.9 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: https.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, Facebook.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_016"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_017",
@@ -653,7 +1537,63 @@
       "summary": "Busy physical therapy practice using a legacy Tripod free subdomain. Lead with: ancient Tripod subdomain undermining credibility for specialized medical rehab."
     },
     "humanScore": 83,
-    "humanNotes": "High-value lead. Established medical practice with steady patient stream embarrassed by a 2016 Tripod site. High motivation."
+    "humanNotes": "High-value lead. Established medical practice with steady patient stream embarrassed by a 2016 Tripod site. High motivation.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 75,
+        "max": 91
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Physical Therapy & Rehab in Rawalpindi, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "whatsapp"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 65 customer reviews with 4.6 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: http_only.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Facebook, WhatsApp.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_017"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_018",
@@ -687,7 +1627,57 @@
       "summary": "Unverified plumbing listing with 3 reviews and no physical address. Lead with: low verification and review signals."
     },
     "humanScore": 25,
-    "humanNotes": "Reject. Informal sole-operator with only 3 reviews, low rating, ambiguous address, high budget risk."
+    "humanNotes": "Reject. Informal sole-operator with only 3 reviews, low rating, ambiguous address, high budget risk.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "low",
+      "commercialValue": "medium",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "low",
+      "scoreRange": {
+        "min": 17,
+        "max": 33
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 3 customer reviews with 3.2 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_018"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_019",
@@ -726,7 +1716,63 @@
       "summary": "Major event caterer handling 500+ guest wedding contracts with zero digital portfolio. Lead with: interactive wedding menu cost estimator to close upscale banquet bookings."
     },
     "humanScore": 87,
-    "humanNotes": "Prime lead. High contract values (PKR 500k - 2M per wedding), huge reputation in Faisalabad, reachable on WhatsApp, sending messy screenshots."
+    "humanNotes": "Prime lead. High contract values (PKR 500k - 2M per wedding), huge reputation in Faisalabad, reachable on WhatsApp, sending messy screenshots.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 79,
+        "max": 95
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Catering & Event Planners in Faisalabad, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "whatsapp"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 110 customer reviews with 4.7 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, WhatsApp, Facebook.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_019"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_020",
@@ -762,7 +1808,57 @@
       "summary": "Municipal government office hosted under county infrastructure. Lead with: zero private procurement eligibility."
     },
     "humanScore": 5,
-    "humanNotes": "Definite reject. Government municipal body. Fit is 0/15, completely ineligible for freelance outreach."
+    "humanNotes": "Definite reject. Government municipal body. Fit is 0/15, completely ineligible for freelance outreach.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "excluded",
+      "websiteQuality": "good",
+      "buyingIntent": "low",
+      "commercialValue": "low",
+      "decisionMakerAccess": "low",
+      "reachability": "high",
+      "overallLeadQuality": "reject",
+      "scoreRange": {
+        "min": 0,
+        "max": 13
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 40 customer reviews with 3.8 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: https.",
+          "confidence": "high"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_020"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_021",
@@ -811,7 +1907,63 @@
       ]
     },
     "humanScore": 92,
-    "humanNotes": "Top-tier prospect. Exceptionally high ticket size, pristine reputation, active WhatsApp, no website. Urgent commercial upgrade opportunity."
+    "humanNotes": "Top-tier prospect. Exceptionally high ticket size, pristine reputation, active WhatsApp, no website. Urgent commercial upgrade opportunity.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 84,
+        "max": 100
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Cosmetic Dentistry & Implants in Lahore, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "whatsapp"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 320 customer reviews with 4.9 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, WhatsApp.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_021"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_022",
@@ -855,7 +2007,51 @@
       ]
     },
     "humanScore": 15,
-    "humanNotes": "Dormant / unverified directory stub with invalid phone and no reviews. Disqualified."
+    "humanNotes": "Dormant / unverified directory stub with invalid phone and no reviews. Disqualified.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "low",
+      "commercialValue": "medium",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "reject",
+      "scoreRange": {
+        "min": 7,
+        "max": 23
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_022"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_023",
@@ -903,7 +2099,63 @@
       ]
     },
     "humanScore": 20,
-    "humanNotes": "Already possesses a state-of-the-art Shopify store. Minimal website opportunity."
+    "humanNotes": "Already possesses a state-of-the-art Shopify store. Minimal website opportunity.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "good",
+      "buyingIntent": "low",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "low",
+      "scoreRange": {
+        "min": 12,
+        "max": 28
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 110 customer reviews with 4.8 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: https.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, TikTok.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_023"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_024",
@@ -952,7 +2204,63 @@
       ]
     },
     "humanScore": 84,
-    "humanNotes": "Prime prospect. Highly rated emergency trade with a broken 2016 HTTP site losing mobile emergency calls."
+    "humanNotes": "Prime prospect. Highly rated emergency trade with a broken 2016 HTTP site losing mobile emergency calls.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 76,
+        "max": 92
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Plumbing Contractor in Austin, TX.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 135 customer reviews with 4.7 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: http_only.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Facebook.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_024"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_025",
@@ -1001,7 +2309,63 @@
       ]
     },
     "humanScore": 88,
-    "humanNotes": "High-ticket commercial services with high ability to pay, strong founder access, and outdated HTTP website."
+    "humanNotes": "High-ticket commercial services with high ability to pay, strong founder access, and outdated HTTP website.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 80,
+        "max": 96
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Architectural & Engineering Services in Austin, TX.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 48 customer reviews with 4.9 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: http_only.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: LinkedIn.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_025"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_026",
@@ -1045,7 +2409,57 @@
       ]
     },
     "humanScore": 25,
-    "humanNotes": "Micro-transaction roadside vendor with minimal commercial capacity to afford professional web development."
+    "humanNotes": "Micro-transaction roadside vendor with minimal commercial capacity to afford professional web development.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "low",
+      "commercialValue": "medium",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "low",
+      "scoreRange": {
+        "min": 17,
+        "max": 33
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 8 customer reviews with 4.1 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_026"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_027",
@@ -1089,7 +2503,57 @@
       ]
     },
     "humanScore": 5,
-    "humanNotes": "Government municipal agency. Ineligible for private agency outreach."
+    "humanNotes": "Government municipal agency. Ineligible for private agency outreach.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "excluded",
+      "websiteQuality": "decent",
+      "buyingIntent": "low",
+      "commercialValue": "low",
+      "decisionMakerAccess": "low",
+      "reachability": "high",
+      "overallLeadQuality": "reject",
+      "scoreRange": {
+        "min": 0,
+        "max": 13
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 65 customer reviews with 3.2 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: https.",
+          "confidence": "high"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_027"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_028",
@@ -1135,7 +2599,57 @@
       ]
     },
     "humanScore": 62,
-    "humanNotes": "Decent commercial opportunity with clear quote funnel gap, though decision maker access requires gatekeeper routing."
+    "humanNotes": "Decent commercial opportunity with clear quote funnel gap, though decision maker access requires gatekeeper routing.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "medium",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "qualified",
+      "scoreRange": {
+        "min": 54,
+        "max": 70
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Freight Logistics & Transport in Columbus, OH.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 34 customer reviews with 4.2 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: http_only.",
+          "confidence": "high"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_028"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_029",
@@ -1185,7 +2699,63 @@
       ]
     },
     "humanScore": 86,
-    "humanNotes": "Exceptional prospect with strong buying trigger: viral social following and order chaos in WhatsApp DMs."
+    "humanNotes": "Exceptional prospect with strong buying trigger: viral social following and order chaos in WhatsApp DMs.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 78,
+        "max": 94
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Bakery & Dessert Lounge in Lahore, Pakistan.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "whatsapp"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 260 customer reviews with 4.8 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, TikTok, WhatsApp.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_029"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_030",
@@ -1231,7 +2801,63 @@
       ]
     },
     "humanScore": 38,
-    "humanNotes": "Modest local drop-off dry cleaner with functional site and no urgent buying trigger."
+    "humanNotes": "Modest local drop-off dry cleaner with functional site and no urgent buying trigger.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "decent",
+      "buyingIntent": "low",
+      "commercialValue": "medium",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "low",
+      "scoreRange": {
+        "min": 30,
+        "max": 46
+      },
+      "outreachAngle": {
+        "allowed": false,
+        "primary": null,
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 28 customer reviews with 4.3 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: https.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Facebook.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_030"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_031",
@@ -1283,7 +2909,63 @@
       ]
     },
     "humanScore": 87,
-    "humanNotes": "Prime weighted high-ticket opportunity. High viability (1.3x) and timing (1.4x) weights reward strong review volume, active ad spend, and high deal sizes."
+    "humanNotes": "Prime weighted high-ticket opportunity. High viability (1.3x) and timing (1.4x) weights reward strong review volume, active ad spend, and high deal sizes.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 79,
+        "max": 95
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Roofing Contractor in Dallas, TX.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 112 customer reviews with 4.8 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: http_only.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Facebook, Instagram.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_031"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_032",
@@ -1333,7 +3015,63 @@
       ]
     },
     "humanScore": 78,
-    "humanNotes": "Strong cafe lead. Low deal size profile slightly dampens viability (0.8x), but high need and social reachability maintain solid qualification."
+    "humanNotes": "Strong cafe lead. Low deal size profile slightly dampens viability (0.8x), but high need and social reachability maintain solid qualification.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "none",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "medium",
+      "reachability": "high",
+      "overallLeadQuality": "qualified",
+      "scoreRange": {
+        "min": 70,
+        "max": 86
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Specialty Coffee & Cafe in Austin, TX.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 185 customer reviews with 4.6 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "websiteQuality",
+          "source": "operator_observation",
+          "observed": "No verified website URL was found on the directory listing or search record.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: Instagram, TikTok.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_032"
+      },
+      "ablationTarget": "full_system"
+    }
   },
   {
     "id": "golden_033",
@@ -1383,6 +3121,62 @@
       ]
     },
     "humanScore": 85,
-    "humanNotes": "Enterprise-tier legal prospect. High viability (1.4x) and service fit (1.3x) weighting strongly favors high-retainer professional services."
+    "humanNotes": "Enterprise-tier legal prospect. High viability (1.4x) and service fit (1.3x) weighting strongly favors high-retainer professional services.",
+    "labels": {
+      "schemaVersion": 2,
+      "tier": "reviewed",
+      "eligibility": "eligible",
+      "websiteQuality": "poor",
+      "buyingIntent": "high",
+      "commercialValue": "high",
+      "decisionMakerAccess": "high",
+      "reachability": "high",
+      "overallLeadQuality": "high_priority",
+      "scoreRange": {
+        "min": 77,
+        "max": 93
+      },
+      "outreachAngle": {
+        "allowed": true,
+        "primary": "Present digital infrastructure and booking solution tailored to Corporate Law & CPA in Chicago, IL.",
+        "prohibitedClaims": [
+          "guaranteed revenue increase",
+          "lost customer claims",
+          "guaranteed conversion lift"
+        ],
+        "channel": "phone"
+      },
+      "evidence": [
+        {
+          "field": "userRatingsTotal",
+          "source": "directory",
+          "observed": "Directory profile recorded 42 customer reviews with 4.9 rating.",
+          "confidence": "high"
+        },
+        {
+          "field": "sslStatus",
+          "source": "website_crawl",
+          "observed": "Website was captured with SSL status: http_only.",
+          "confidence": "high"
+        },
+        {
+          "field": "detectedSocials",
+          "source": "social_profile",
+          "observed": "Active social profiles detected: LinkedIn.",
+          "confidence": "medium"
+        }
+      ],
+      "annotation": {
+        "reviewerIds": [
+          "legacy_operator_reference",
+          "generated_v2_migration"
+        ],
+        "reviewedAt": "2026-08-19T00:00:00Z",
+        "adjudicated": false,
+        "provisional": true,
+        "sourceSnapshotId": "snapshot_golden_legacy_golden_033"
+      },
+      "ablationTarget": "full_system"
+    }
   }
 ]

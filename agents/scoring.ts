@@ -48,15 +48,22 @@ export function calculateEvidenceConfidence(
   // 3. Directory social proof & reputation corroborate business activity (up to 25 pts)
   if (
     (lead.socialProfile?.dataSource === 'apify' || lead.socialProfile?.dataSource === 'instaloader_local') &&
-    lead.socialProfile.followerCount !== undefined
+    lead.socialProfile.followerCount !== undefined &&
+    lead.socialProfile.identityStatus === 'matched'
   ) {
+    const socialConfidenceMultiplier = 1;
     if (lead.socialProfile.followerCount >= 2000) {
-      confidence += 25;
+      confidence += Math.round(25 * socialConfidenceMultiplier);
     } else if (lead.socialProfile.followerCount >= 200) {
-      confidence += 20;
+      confidence += Math.round(20 * socialConfidenceMultiplier);
     } else {
-      confidence += 15;
+      confidence += Math.round(15 * socialConfidenceMultiplier);
     }
+  } else if (
+    lead.socialProfile?.identityStatus === 'uncertain'
+  ) {
+    // An uncertain account is a review signal, not proof that the business
+    // owns the profile. It contributes no reputation confidence.
   } else if (
     lead.isEstimatedFromHeuristic &&
     lead.discoverySource !== 'apify_google_maps' &&
@@ -122,7 +129,8 @@ export async function runScoringAgent(
   lead: RawLeadData,
   enrichment: EnrichmentOutput,
   retryFeedbackOrIntelligence?: string | BuyerIntelligenceOutput,
-  retryFeedback?: string
+  retryFeedback?: string,
+  temperatureOverride?: number
 ): Promise<ScoringOutput> {
   const profile = getIndustryProfile(lead.category || '');
   const buyerIntelligence: BuyerIntelligenceOutput | undefined =
@@ -230,9 +238,23 @@ LEAD DETAILS:
 - Website: ${lead.website || 'None'}
 - Sourcing Signals: ${popSignal}
 
+SOCIAL PROFILE EVIDENCE:
+${enrichment.socialAudit ? `- Identity: ${enrichment.socialAudit.identityStatus} (${enrichment.socialAudit.identityConfidence}% confidence)
+- Followers: ${enrichment.socialAudit.followerCount ?? 'Not scraped'}
+- Profile verified: ${enrichment.socialAudit.profileVerified === null || enrichment.socialAudit.profileVerified === undefined ? 'Unknown' : enrichment.socialAudit.profileVerified ? 'Yes' : 'No'}
+- Last post age: ${enrichment.socialAudit.lastPostAgeDays === null || enrichment.socialAudit.lastPostAgeDays === undefined ? 'Unknown' : `${enrichment.socialAudit.lastPostAgeDays} days`}
+- Commercial signals: ${enrichment.socialAudit.commercialSignals.join('; ') || 'None observed'}
+- Evidence: ${enrichment.socialAudit.evidence.join('; ') || 'None'}
+Rules: matched identity may support activity, timing, and reachability. Uncertain identity may support only a cautious hypothesis. Mismatched or unverified profiles must not increase ability-to-pay or reachability.` : '- No scraped social profile evidence available.'}
+
 ENRICHMENT FINDINGS:
 - Has Website: ${enrichment.hasWebsite} (Status: ${enrichment.websiteExistenceStatus || 'exists'})
 - Website Quality: ${enrichment.websiteQuality}
+- Deterministic Website Audit: ${enrichment.websiteAudit ? `${enrichment.websiteAudit.score}/100 (coverage ${enrichment.websiteAudit.coverage}%)` : 'not available'}
+- Website Audit Deficiencies: ${enrichment.websiteAudit?.deficiencies.join('; ') || 'none recorded'}
+- Conversion Opportunities: ${enrichment.conversionOpportunities?.map((item) => `${item.title} (${item.severity}) — ${item.evidence.join('; ')}`).join(' | ') || 'none detected'}
+- Customer Pain Opportunity: ${enrichment.digitalPainOpportunity ? `${enrichment.digitalPainOpportunity.score}/100 (${enrichment.digitalPainOpportunity.corroborated ? 'corroborated' : 'review evidence only'})` : 'not available'}
+- Customer Intent Signals: ${enrichment.customerIntentSignals?.map((item) => `${item.intent} (${item.confidence}) — ${item.capabilityGap}`).join(' | ') || 'none observed'}
 - SSL: ${enrichment.sslStatus || 'none'}
 - Mobile Optimized: ${enrichment.mobileOptimizedHint ? 'Yes' : 'No'}
 - Booking/Payment Present: ${enrichment.hasBookingOrPayment ? 'Yes' : 'No'}
@@ -292,14 +314,16 @@ TASK:
   };
 
   const rawResult = await LLMClient.generate<any>('scoring', prompt, schema, {
-    temperature: 0.2,
+    temperature: temperatureOverride ?? 0.2,
     systemInstruction:
       'You are the SCORING agent in Prospera. You evaluate lead quality using an additive 7-dimension 100-point sales opportunity model. Always return valid JSON.',
   });
 
   // Missing model output is not evidence. Default every dimension to zero so
   // malformed/partial responses cannot manufacture a middling opportunity.
-  const webOpp = clamp(rawResult.websiteOpportunity?.score, 0, 25, 0);
+  const webOpp = enrichment.websiteAudit
+    ? Math.round(((100 - enrichment.websiteAudit.score) / 100) * 25)
+    : clamp(rawResult.websiteOpportunity?.score, 0, 25, 0);
   const commVal = clamp(rawResult.commercialValue?.score, 0, 20, 0);
   const payAbil = clamp(rawResult.abilityToPay?.score, 0, 15, 0);
   const buyTiming = clamp(rawResult.buyingIntentTiming?.score, 0, 15, 0);
@@ -413,6 +437,7 @@ TASK:
     breakdown,
     score: totalScore,
     evidenceConfidence,
+    confidenceSemantics: 'evidence_strength_uncalibrated',
     priority,
     industryProfile: profile ? profile.categoryKeywords[0] : undefined,
     reasoning: rawResult.overallReasoning || 'Evaluated 100-point sales opportunity model.',

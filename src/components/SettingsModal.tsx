@@ -16,14 +16,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
+      role="presentation"
       className="fixed inset-0 z-50 overflow-y-auto bg-[#2C2924]/45 backdrop-blur-sm flex items-center justify-center p-4"
       id="settings-modal"
     >
-      <div className="bg-white border border-[#E6E0D4] rounded-3xl w-full max-w-2xl overflow-hidden shadow-xl">
+      <div role="dialog" aria-modal="true" aria-labelledby="settings-title" className="bg-white border border-[#E6E0D4] rounded-3xl w-full max-w-2xl overflow-hidden shadow-xl">
         <div className="px-6 py-5 border-b border-[#F0EBE0] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Cpu className="h-4.5 w-4.5 text-[#5B7F63]" strokeWidth={1.75} />
-            <h2 className="text-[15px] font-serif font-medium text-[#2C2924]">
+            <h2 id="settings-title" className="text-[15px] font-serif font-medium text-[#2C2924]">
               System status
             </h2>
           </div>

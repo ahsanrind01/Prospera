@@ -73,6 +73,7 @@ LEAD DATA:
 - Mobile Optimized: ${enrichment.mobileOptimizedHint ? 'YES' : 'NO'}
 - Key Signals:
 ${enrichment.signals.map((s) => `  * ${s}`).join('\n')}
+- Social Profile Audit: ${enrichment.socialAudit ? `${enrichment.socialAudit.identityStatus} identity (${enrichment.socialAudit.identityConfidence}% confidence), ${enrichment.socialAudit.followerCount ?? 'unknown'} followers, last post age ${enrichment.socialAudit.lastPostAgeDays ?? 'unknown'} days, signals: ${enrichment.socialAudit.commercialSignals.join('; ') || 'none'}` : 'No scraped social profile'}
 
 Score each of the 7 dimensions objectively. Return ONLY JSON matching schema.`;
 
@@ -157,7 +158,11 @@ export async function runArbiterAgent(
   }
   blindTotal = Math.max(0, Math.min(100, blindTotal));
 
-  // Deterministic non-LLM sanity check: verify Scoring agent's reported score matches computeWeightedTotal
+  // Deterministic non-LLM sanity check: verify Scoring agent's reported score matches computeWeightedTotal.
+  // This is corrective, not merely diagnostic: arithmetic drift must not survive
+  // into the final score or ranking.
+  let arithmeticExpectedScore: number | null = null;
+  let arithmeticMismatch = false;
   if (
     scoring.websiteOpportunityScore !== undefined &&
     scoring.commercialValueScore !== undefined &&
@@ -186,8 +191,10 @@ export async function runArbiterAgent(
       expectedScoringTotal = Math.min(expectedScoringTotal, 35);
     }
     expectedScoringTotal = Math.max(0, Math.min(100, expectedScoringTotal));
+    arithmeticExpectedScore = expectedScoringTotal;
 
     if (Math.abs(scoring.score - expectedScoringTotal) > 1) {
+      arithmeticMismatch = true;
       logger.error(
         {
           leadId: lead.placeId || lead.name,
@@ -242,6 +249,8 @@ LEAD CONTEXT:
 SKEPTICAL AUDIT CRITERIA:
 1. Arithmetic & Weighting Verification: Both totals reflect the active industry profile weighting.
 2. Evidence Integrity: Check if high scores (e.g. >12 in Ability to Pay or >15 in Commercial Value) have direct review/revenue evidence.
+   - Social followers prove audience/activity only; they do not prove revenue, budget, or decision-maker access.
+   - Uncertain or mismatched social identity must not be used as confirmed business evidence.
 3. Disqualification Enforcements:
    - If Government/Public Sector: MUST reject or cap score <= 20.
    - If Modern Excellent Site: MUST cap score <= 35.
@@ -299,22 +308,30 @@ SKEPTICAL AUDIT CRITERIA:
   let adjustedScore: number | null = null;
   let adjustedPriority: SalesPriority | undefined = undefined;
 
-  if (!agrees) {
-    adjustedScore =
-      result.adjustedScore !== undefined && result.adjustedScore !== null
-        ? clamp(result.adjustedScore, 0, 100, blindTotal)
-        : blindTotal;
+  // An override always uses the deterministic blind total. The LLM may explain
+  // the correction, but it cannot invent a third score between the two audits.
+  const finalAgrees = agrees && !arithmeticMismatch;
+  if (!finalAgrees) {
+    adjustedScore = arithmeticMismatch && arithmeticExpectedScore !== null ? arithmeticExpectedScore : blindTotal;
     adjustedPriority = calculateSalesPriority(adjustedScore, scoring.evidenceConfidence, isGovOrEnterprise);
   }
 
   return {
-    agrees,
+    agrees: finalAgrees,
     adjustedScore,
     adjustedPriority,
-    flags: Array.isArray(result.flags) ? result.flags : [],
+    blindTotal,
+    arithmeticMismatch,
+    arithmeticExpectedScore,
+    flags: [
+      ...(arithmeticMismatch ? ['Deterministic arithmetic correction applied'] : []),
+      ...(Array.isArray(result.flags) ? result.flags : []),
+    ],
     reasoning:
-      result.reasoning ||
-      (agrees ? 'Validated 100-point sales opportunity model in independent audit.' : 'Adjusted score after independent comparison.'),
+      arithmeticMismatch
+        ? 'Scoring total was corrected to the deterministic weighted sum before downstream ranking.'
+        : result.reasoning ||
+          (finalAgrees ? 'Validated 100-point sales opportunity model in independent audit.' : 'Adjusted score after independent comparison.'),
     needScore: Math.round((blind.websiteOpportunityScore / 25) * 35),
     viabilityScore: Math.min(20, blind.abilityToPayScore + Math.round((blind.commercialValueScore / 20) * 5)),
     reachabilityScore: Math.round((blind.directReachabilityScore / 10) * 15),

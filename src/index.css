@@ -95,6 +95,33 @@
     font-family: var(--font-mono);
   }
 
+  /* Keyframe Animations */
+  @keyframes slideLeft {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes fadeIn {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  .animate-slide-left {
+    animation: slideLeft 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .animate-fade-in {
+    animation: fadeIn 0.2s ease-out forwards;
+  }
+
   /* Quiet scrollbar — visible on hover only, no bright accent */
   .custom-scrollbar::-webkit-scrollbar {
     width: 6px;
@@ -135,4 +162,110 @@
     background-color: var(--color-surface);
     border: 1px solid var(--color-border);
   }
+}
+
+/* ============================================================
+   Dark Theme System Overrides
+   ============================================================ */
+html.dark {
+  background-color: #0d1117;
+  color: #f0f4f8;
+  color-scheme: dark;
+}
+
+html.dark body {
+  background-color: #0d1117;
+  color: #f0f4f8;
+}
+
+html.dark #prospera-app-root {
+  background-color: #0d1117;
+  color: #f0f4f8;
+}
+
+html.dark header#header-root {
+  background-color: rgba(13, 17, 23, 0.92);
+  border-color: #21262d;
+}
+
+html.dark aside {
+  background-color: #161b22;
+  border-color: #21262d;
+}
+
+html.dark div#search-form-card,
+html.dark div#disagreement-showcase-panel,
+html.dark div#live-trace-panel,
+html.dark div.bg-white {
+  background-color: #161b22;
+  border-color: #21262d;
+  color: #f0f4f8;
+}
+
+html.dark input,
+html.dark select,
+html.dark textarea {
+  background-color: #0d1117;
+  border-color: #30363d;
+  color: #f0f4f8;
+}
+
+html.dark input::placeholder,
+html.dark select::placeholder {
+  color: #8b949e;
+}
+
+/* Text overrides */
+html.dark h1,
+html.dark h2,
+html.dark h3,
+html.dark h4,
+html.dark h5,
+html.dark h6,
+html.dark .text-\[\#2C2924\] {
+  color: #f0f4f8 !important;
+}
+
+html.dark .text-\[\#58524A\] {
+  color: #c9d1d9 !important;
+}
+
+html.dark .text-\[\#8C8478\] {
+  color: #8b949e !important;
+}
+
+html.dark .text-\[\#B3AA9C\] {
+  color: #6e7681 !important;
+}
+
+/* Borders */
+html.dark .border-\[\#E6E0D4\],
+html.dark .border-\[\#F0EBE0\],
+html.dark .border-\[\#EFEBE4\],
+html.dark .border-\[\#EAE4D9\],
+html.dark .border-\[\#D9CADD\] {
+  border-color: #30363d !important;
+}
+
+/* Surface backgrounds */
+html.dark .bg-\[\#FAF8F4\],
+html.dark .bg-\[\#FDFBF7\],
+html.dark .bg-\[\#F4F1EA\] {
+  background-color: #161b22 !important;
+}
+
+html.dark .bg-\[\#F4EFDF\] {
+  background-color: #0d1117 !important;
+}
+
+html.dark .bg-white {
+  background-color: #161b22 !important;
+}
+
+/* Scrollbars in dark mode */
+html.dark .custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #30363d;
+}
+html.dark .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #484f58;
 }

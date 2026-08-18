@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { logger } from '../lib/logger';
+import { beginAgentTelemetry, finishAgentTelemetry, runInAgentTelemetryContext } from '../lib/agentTelemetry';
 
 export interface RetryOptions<T> {
   agentName: string;
@@ -7,6 +8,8 @@ export interface RetryOptions<T> {
   schema?: z.ZodSchema<T>;
   validate?: (data: T) => { valid: boolean; error?: string };
   onRetry?: (attempt: number, reason: string) => void;
+  runId?: string;
+  leadId?: string;
 }
 
 /**
@@ -20,12 +23,14 @@ export async function withRetryAndReason<T>(
   const { agentName, maxAttempts = 2, schema, validate, onRetry } = options;
   let lastError = '';
   let attempt = 1;
+  const executionId = `exec_${agentName}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
   while (attempt <= maxAttempts) {
+    const telemetry = beginAgentTelemetry(agentName, attempt, maxAttempts, options.runId, options.leadId, executionId);
     try {
       const feedback = attempt > 1 ? lastError : undefined;
       
-      const result = await action(feedback);
+      const result = await runInAgentTelemetryContext(telemetry, () => action(feedback));
 
       // Validate with Zod if provided
       if (schema) {
@@ -34,6 +39,7 @@ export async function withRetryAndReason<T>(
           const formattedIssues = parsed.error.issues.map((i) => `Field '${i.path.join('.')}': ${i.message}`).join('; ');
           throw new Error(`Schema validation failed: ${formattedIssues}`);
         }
+        finishAgentTelemetry(telemetry, 'success');
         return parsed.data;
       }
 
@@ -45,8 +51,10 @@ export async function withRetryAndReason<T>(
         }
       }
 
+      finishAgentTelemetry(telemetry, 'success');
       return result;
     } catch (err: any) {
+      finishAgentTelemetry(telemetry, 'failure', err);
       lastError = err.message || String(err);
       logger.warn({ agent: agentName, attempt, maxAttempts, err: lastError }, `Attempt failed`);
       

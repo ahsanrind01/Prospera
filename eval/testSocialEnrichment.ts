@@ -162,6 +162,8 @@ async function runSocialEnrichmentTests() {
       bio: 'Premier dental practice in Denver',
       isVerified: true,
       dataSource: 'instaloader_local',
+      identityStatus: 'matched',
+      identityConfidence: 95,
     },
   };
 

@@ -13,6 +13,79 @@ function clamp(val: any, min: number, max: number, fallback: number = min): numb
   return Math.max(min, Math.min(max, Math.round(num)));
 }
 
+function unsupportedCommercialClaim(text: string): boolean {
+  return /\b(?:guarantee|will definitely|\d+%|\d+x|\d+ times|\$\s?\d+|revenue|customers? gained|customers? lost|competitors? (?:are|will)|pays for itself)\b/i.test(text);
+}
+
+function evidenceClaimType(claim: string): 'observed_fact' | 'inference' | 'hypothesis' {
+  if (/\b(may|might|could|likely|potential|appears|suggests)\b/i.test(claim)) return 'hypothesis';
+  if (/\b(therefore|means|relies|causes|results|indicates)\b/i.test(claim)) return 'inference';
+  return 'observed_fact';
+}
+
+function safeNarrative(value: unknown, fallback: string): string {
+  const text = String(value || '').trim();
+  return text && !unsupportedCommercialClaim(text) ? text : fallback;
+}
+
+function categoryText(lead: RawLeadData): string {
+  return `${lead.category || ''} ${lead.name || ''}`.toLowerCase();
+}
+
+function isExcludedEntity(lead: RawLeadData): boolean {
+  return lead.commercialEligibility === 'excluded' ||
+    ['government_entity', 'public_institution', 'nonprofit', 'directory'].includes(lead.entityType || '') ||
+    /government|municipal|county court|public authority|water authority|\bministry\b|\bdepartment\b|\bconsulate\b|\bcourt\b/.test(categoryText(lead));
+}
+
+function hasValidPhone(phone?: string): boolean {
+  return Boolean(phone && phone.replace(/\D/g, '').length >= 7 && !/^0+$/.test(phone.replace(/\D/g, '')));
+}
+
+function deterministicRole(lead: RawLeadData): { role: string | null; confidence: number; evidence: string } {
+  if (isExcludedEntity(lead)) {
+    return { role: 'unknown', confidence: 0, evidence: 'Entity is excluded or non-commercial; no independent buyer role is assigned.' };
+  }
+  const category = categoryText(lead);
+  if (/dentist|dental/.test(category)) return { role: 'dentist/clinic owner', confidence: 60, evidence: 'Role inferred from the dental category; individual decision-maker name is not verified.' };
+  if (/doctor|clinic|medical|health|dermat|physio|surgery/.test(category)) return { role: 'doctor/clinic owner', confidence: 60, evidence: 'Role inferred from the healthcare category; individual decision-maker name is not verified.' };
+  if (/law|legal|attorney|accounting|tax/.test(category)) return { role: 'lawyer/partner', confidence: 60, evidence: 'Role inferred from the professional-services category; individual decision-maker name is not verified.' };
+  if (/enterprise|logistics|freight|manufactur|wholesale|distribution/.test(category)) return { role: 'managing director/manager', confidence: 50, evidence: 'Role inferred from the operating category; individual decision-maker name is not verified.' };
+  if (lead.commercialEligibility !== 'excluded') return { role: 'owner/founder', confidence: 40, evidence: 'Owner/founder is a low-confidence archetype inferred from a local business listing; individual name is not verified.' };
+  return { role: 'unknown', confidence: 0, evidence: 'Available category and entity evidence is insufficient to assign a buyer role.' };
+}
+
+function deterministicTriggers(lead: RawLeadData, enrichment: EnrichmentOutput): string[] {
+  const triggers: string[] = [];
+  const text = `${enrichment.signals.join(' ')} ${enrichment.summary}`.toLowerCase();
+  if (!enrichment.hasWebsite || ['inaccessible', 'none', 'suspicious_domain'].includes(enrichment.websiteExistenceStatus || '')) triggers.push('no_website');
+  if (enrichment.websiteQuality === 'poor' || enrichment.sslStatus === 'http_only' || enrichment.staleYearDetected) triggers.push('outdated_website');
+  if (enrichment.mobileOptimizedHint === false && enrichment.mobileDetectionStatus !== 'uncertain') triggers.push('poor_mobile_experience');
+  if (enrichment.hasBookingOrPayment === false && enrichment.bookingDetectionStatus !== 'uncertain') triggers.push('no_booking_or_ordering');
+  if (enrichment.detectedSocials?.length || enrichment.socialAudit?.identityStatus === 'matched') triggers.push('active_social_media');
+  if (/whatsapp|direct message|dm-based|wa\.me/.test(text) || enrichment.detectedFeatures?.hasWhatsAppCta) triggers.push('heavy_dependence_on_whatsapp');
+  const reputation = (lead.userRatingsTotal || 0) >= 25 || (lead.rating || 0) >= 4 || (lead.estimatedPopularity || 0) >= 65;
+  if (reputation && (!enrichment.hasWebsite || enrichment.websiteQuality === 'poor')) triggers.push('strong_reputation_weak_web');
+  for (const opportunity of enrichment.conversionOpportunities || []) triggers.push(`conversion_opportunity:${opportunity.type}`);
+  for (const theme of enrichment.reviewIntelligence?.themes || []) {
+    if (theme.count >= 2) triggers.push(`review_complaint:${theme.theme}`);
+  }
+  if ((enrichment.digitalPainOpportunity?.score || 0) >= 60) triggers.push('high_customer_pain_opportunity');
+  if (/dentist|dental|medical|clinic|law|legal|hvac|roof|plumb|aesthetic|surgery/.test(categoryText(lead))) triggers.push('high_value_service_category');
+  return Array.from(new Set(triggers));
+}
+
+function deterministicChannels(lead: RawLeadData, enrichment: EnrichmentOutput, isPakistan: boolean): { channels: string[]; confidence: number } {
+  const channels: string[] = [];
+  if (enrichment.detectedEmail) channels.push('email');
+  if (hasValidPhone(lead.phone)) channels.push('phone');
+  if (enrichment.detectedFeatures?.hasWhatsAppCta || enrichment.detectedSocials?.includes('WhatsApp')) channels.push('whatsapp');
+  if (!channels.length && lead.address) channels.push('walk-in');
+  if (!channels.length) return { channels: ['unknown'], confidence: 0 };
+  const confidence = Math.min(85, 25 + channels.length * 20 + (isPakistan && channels.includes('whatsapp') ? 10 : 0));
+  return { channels, confidence };
+}
+
 /**
  * Buyer Intelligence / Sales Intelligence Agent:
  * Evaluates commercial buying opportunity, decision-maker pathways, verified buying triggers,
@@ -111,9 +184,12 @@ ENRICHMENT FINDINGS & DEEP AUDIT:
 - Stale Copyright Year: ${enrichment.staleYearDetected || 'None detected'}
 - Online Booking / Payment: ${enrichment.hasBookingOrPayment ? 'Yes' : 'No'}
 - Social Links Detected: ${enrichment.detectedSocials?.join(', ') || 'None'}
+- Social Profile Audit: ${enrichment.socialAudit ? `${enrichment.socialAudit.identityStatus} identity (${enrichment.socialAudit.identityConfidence}% confidence), ${enrichment.socialAudit.followerCount ?? 'unknown'} followers, last post ${enrichment.socialAudit.lastPostAgeDays === null || enrichment.socialAudit.lastPostAgeDays === undefined ? 'unknown' : `${enrichment.socialAudit.lastPostAgeDays} days ago`}, signals: ${enrichment.socialAudit.commercialSignals.join('; ') || 'none'}` : 'No scraped social profile'}
 - Verified Direct Email: ${enrichment.detectedEmail || 'None'}
 - Commercial Gaps Identified: ${enrichment.commercialGaps?.join('; ') || 'None noted'}
 - Conversion Gaps: ${enrichment.conversionGaps?.join('; ') || 'None noted'}
+- Customer Intent Signals: ${enrichment.customerIntentSignals?.map((item) => `${item.intent} (${item.confidence}) — ${item.evidence.join('; ')}`).join(' | ') || 'None observed'}
+- Review Intelligence: ${enrichment.reviewIntelligence?.themes.map((theme) => `${theme.theme} (${theme.count} reviews) — ${theme.examples[0] || ''}`).join(' | ') || 'No review text analyzed'}
 - Technical Gaps: ${enrichment.technicalGaps?.join('; ') || 'None noted'}
 - Web Opportunity Summary: "${enrichment.websiteOpportunitySummary || enrichment.summary}"
 - Enrichment Signals:
@@ -222,9 +298,11 @@ Provide a complete, rigorously validated BuyerIntelligenceOutput JSON object mat
           properties: {
             claim: { type: Type.STRING, description: 'Specific factual claim or inference' },
             source: { type: Type.STRING, description: 'Data source (e.g. "directory_profile", "website_crawl", "enrichment_audit")' },
+            evidence: { type: Type.STRING, description: 'Exact observed fact supporting the claim; do not leave this implicit' },
+            claimType: { type: Type.STRING, enum: ['observed_fact', 'inference', 'hypothesis'] },
             confidence: { type: Type.STRING, enum: ['low', 'medium', 'high'] },
           },
-          required: ['claim', 'source', 'confidence'],
+            required: ['claim', 'source', 'evidence', 'claimType', 'confidence'],
         },
         description: 'Evidence audit trail supporting the buyer intelligence conclusions',
       },
@@ -289,58 +367,132 @@ Provide a complete, rigorously validated BuyerIntelligenceOutput JSON object mat
     ? rawResult.urgency
     : 'unknown';
 
-  const evidence: BuyerIntelligenceEvidence[] = Array.isArray(rawResult.evidence) && rawResult.evidence.length > 0
-    ? rawResult.evidence.map((ev) => ({
-        claim: String(ev.claim || 'Lead digital presence evaluated'),
-        source: String(ev.source || 'enrichment_audit'),
-        confidence: ['low', 'medium', 'high'].includes(ev.confidence) ? ev.confidence : 'medium',
-      }))
+  const evidenceCorpus = [
+    lead.name, lead.category, lead.address, lead.website, lead.phone,
+    enrichment.summary, ...(enrichment.signals || []), ...(enrichment.commercialGaps || []),
+    ...(enrichment.conversionGaps || []), ...(enrichment.technicalGaps || []),
+    ...(enrichment.evidence || []).flatMap((item) => [item.claim, item.evidence]),
+  ].filter(Boolean).join(' ').toLowerCase();
+  const validatedEvidence: BuyerIntelligenceEvidence[] = Array.isArray(rawResult.evidence)
+    ? rawResult.evidence.map((ev: any) => {
+        const claim = String(ev?.claim || '').trim();
+        const evidenceText = String(ev?.evidence || '').trim();
+        const tokens = claim.toLowerCase().match(/[a-z0-9]{4,}/g) || [];
+        const overlap = tokens.filter((token: string) => evidenceCorpus.includes(token)).length;
+        if (!claim || !evidenceText || unsupportedCommercialClaim(`${claim} ${evidenceText}`) || overlap < Math.min(2, tokens.length || 2)) return null;
+        return {
+          claim,
+          source: String(ev?.source || 'enrichment_audit'),
+          evidence: evidenceText,
+          claimType: ['observed_fact', 'inference', 'hypothesis'].includes(ev?.claimType) ? ev.claimType : evidenceClaimType(claim),
+          sourceUrl: lead.website || null,
+          observedAt: new Date().toISOString(),
+          confidence: ['low', 'medium', 'high'].includes(ev?.confidence) ? ev.confidence : 'low',
+        };
+      }).filter(Boolean) as BuyerIntelligenceEvidence[]
+    : [];
+  const evidence: BuyerIntelligenceEvidence[] = validatedEvidence.length > 0
+    ? validatedEvidence
     : [
         {
           claim: enrichment.hasWebsite
             ? `Website evaluated with ${enrichment.websiteQuality} quality score`
             : 'No official website domain detected in directory listing',
           source: 'enrichment_audit',
+          evidence: enrichment.summary,
+          claimType: 'observed_fact',
+          sourceUrl: lead.website || null,
+          observedAt: new Date().toISOString(),
           confidence: 'high',
         },
       ];
+  const allowedTriggers = new Set<string>([
+    ...(!enrichment.hasWebsite || ['inaccessible', 'none', 'suspicious_domain'].includes(enrichment.websiteExistenceStatus || '') ? ['no_website'] : []),
+    ...(enrichment.staleYearDetected || enrichment.websiteQuality === 'poor' ? ['outdated_website'] : []),
+    ...(enrichment.mobileOptimizedHint === false && enrichment.mobileDetectionStatus !== 'uncertain' ? ['poor_mobile_experience'] : []),
+    ...(enrichment.hasBookingOrPayment === false && enrichment.bookingDetectionStatus !== 'uncertain' ? ['no_booking_or_ordering'] : []),
+    ...(enrichment.detectedSocials?.length ? ['active_social_media'] : []),
+    'heavy_dependence_on_whatsapp',
+    'strong_reputation_weak_web',
+    'high_value_service_category',
+    ...(enrichment.conversionOpportunities || []).map((opportunity) => `conversion_opportunity:${opportunity.type}`),
+    ...(enrichment.reviewIntelligence?.themes || []).map((theme) => `review_complaint:${theme.theme}`),
+    ...(enrichment.digitalPainOpportunity && enrichment.digitalPainOpportunity.score >= 60 ? ['high_customer_pain_opportunity'] : []),
+  ]);
+  const verifiedTriggers = deterministicTriggers(lead, enrichment);
+  const roleAssessment = deterministicRole(lead);
+  const channelAssessment = deterministicChannels(lead, enrichment, isPakistan);
+  const excluded = isExcludedEntity(lead);
+  const activeSignals = Number(Boolean(lead.phone && hasValidPhone(lead.phone))) + Number(Boolean(lead.rating || lead.userRatingsTotal || lead.estimatedPopularity)) + Number(Boolean(enrichment.detectedSocials?.length)) + Number(Boolean(enrichment.detectedAdSpend || enrichment.hiringSignal));
+  const verifiedActivity = (lead.userRatingsTotal || 0) >= 25 || (lead.rating || 0) >= 4 || Boolean(enrichment.detectedAdSpend || enrichment.hiringSignal);
+  const hasMaterialGap = verifiedTriggers.some((trigger) => ['no_website', 'outdated_website', 'poor_mobile_experience', 'no_booking_or_ordering'].includes(trigger)) || (enrichment.conversionOpportunities || []).some((opportunity) => opportunity.severity === 'high');
+  const deterministicPotential: BuyerIntelligenceOutput['estimatedCommercialPotential'] = excluded
+    ? 'low'
+    : activeSignals === 0
+    ? 'low'
+    : hasMaterialGap && activeSignals >= 3 && verifiedActivity
+    ? 'high'
+    : activeSignals >= 2
+    ? 'medium'
+    : 'low';
+  const deterministicUrgency: BuyerIntelligenceOutput['urgency'] = excluded
+    ? 'low'
+    : enrichment.websiteExistenceStatus === 'js_rendered_uncertain' || enrichment.mobileDetectionStatus === 'uncertain'
+    ? 'unknown'
+    : (enrichment.detectedAdSpend || enrichment.hiringSignal) && hasMaterialGap
+    ? 'high'
+    : hasMaterialGap && activeSignals >= 2
+    ? 'medium'
+    : hasMaterialGap
+    ? 'unknown'
+    : 'low';
+  const deterministicMaturity: BuyerIntelligenceOutput['businessMaturity'] =
+    (lead.userRatingsTotal || 0) >= 50 || ((lead.rating || 0) >= 4 && hasValidPhone(lead.phone))
+      ? 'established'
+      : enrichment.detectedAdSpend || enrichment.hiringSignal || (enrichment.detectedSocials?.length || 0) >= 2
+      ? 'growing'
+      : 'unknown';
+  const deterministicComplexity: BuyerIntelligenceOutput['estimatedProjectComplexity'] =
+    enrichment.detectedEcommercePlatform || enrichment.hasBookingOrPayment ? 'advanced' : enrichment.hasWebsite ? 'standard' : 'simple';
+  const deterministicAngle = verifiedTriggers.includes('no_booking_or_ordering')
+    ? 'Review an online booking or enquiry flow based on the detected absence of a verified booking path.'
+    : verifiedTriggers.includes('no_website')
+    ? 'Discuss an owned digital presence based on the verified absence of an accessible website.'
+    : verifiedTriggers.includes('outdated_website')
+    ? 'Discuss a focused website modernization based on the observed technical and conversion signals.'
+    : 'Review the existing digital journey and validate whether a focused improvement would support current business goals.';
+  const deterministicNextAction = excluded
+    ? 'Do not pursue standard outbound; review the relevant public-sector, nonprofit, or procurement pathway first.'
+    : enrichment.websiteExistenceStatus === 'js_rendered_uncertain' || enrichment.socialAudit?.identityStatus === 'uncertain'
+    ? 'Perform manual verification before making a personalized sales claim.'
+    : channelAssessment.channels.includes('whatsapp')
+    ? 'Send a concise WhatsApp message referencing one verified finding and ask whether the relevant owner or manager handles digital projects.'
+    : channelAssessment.channels.includes('email')
+    ? 'Send a short evidence-based email and ask whether the owner or manager is responsible for the digital presence.'
+    : hasValidPhone(lead.phone)
+    ? 'Call the listed business number and verify the appropriate owner or manager before discussing the opportunity.'
+    : 'Verify a reachable business contact before outreach.';
 
   return {
-    likelyDecisionMakerRole: rawResult.likelyDecisionMakerRole || null,
-    decisionMakerConfidence,
-    decisionMakerEvidence:
-      Array.isArray(rawResult.decisionMakerEvidence) && rawResult.decisionMakerEvidence.length > 0
-        ? rawResult.decisionMakerEvidence
-        : ['Inferred from business category; individual name not directly verified.'],
-    likelyContactChannels:
-      Array.isArray(rawResult.likelyContactChannels) && rawResult.likelyContactChannels.length > 0
-        ? rawResult.likelyContactChannels
-        : isPakistan
-        ? ['whatsapp', 'phone']
-        : ['email', 'phone'],
-    contactChannelConfidence,
-    businessMaturity,
-    buyingTriggers:
-      Array.isArray(rawResult.buyingTriggers) && rawResult.buyingTriggers.length > 0
-        ? rawResult.buyingTriggers
-        : enrichment.hasWebsite
-        ? ['website_improvement_needed']
-        : ['no_website_presence'],
-    commercialProblems:
-      Array.isArray(rawResult.commercialProblems) && rawResult.commercialProblems.length > 0
-        ? rawResult.commercialProblems
-        : ['Lacks a dedicated digital acquisition funnel to convert online visitors.'],
-    websiteOpportunity:
-      rawResult.websiteOpportunity ||
-      'Launch a fast, conversion-oriented business landing page with direct contact funnels.',
+    likelyDecisionMakerRole: excluded ? 'unknown' : roleAssessment.role,
+    decisionMakerConfidence: excluded ? 0 : Math.min(decisionMakerConfidence, roleAssessment.confidence),
+    decisionMakerEvidence: [roleAssessment.evidence],
+    likelyContactChannels: channelAssessment.channels,
+    contactChannelConfidence: channelAssessment.confidence,
+    businessMaturity: deterministicMaturity,
+    buyingTriggers: verifiedTriggers.filter((trigger) => allowedTriggers.has(trigger)),
+    commercialProblems: Array.isArray(rawResult.commercialProblems) && rawResult.commercialProblems.map(String).filter((item) => !unsupportedCommercialClaim(item)).length > 0
+      ? rawResult.commercialProblems.map(String).filter((item) => !unsupportedCommercialClaim(item)).slice(0, 6)
+      : ['Lacks a dedicated digital acquisition funnel to convert online visitors.'],
+    websiteOpportunity: safeNarrative(rawResult.websiteOpportunity, 'Launch a fast, conversion-oriented business landing page with direct contact funnels.'),
     likelyServiceType:
       rawResult.likelyServiceType ||
       (enrichment.hasWebsite
         ? 'Website Modernization & Mobile Optimization'
         : 'New Business Website & Local SEO Setup'),
-    estimatedProjectComplexity,
-    estimatedCommercialPotential,
-    urgency,
+    estimatedProjectComplexity: deterministicComplexity,
+    estimatedCommercialPotential: deterministicPotential,
+    urgency: deterministicUrgency,
     likelyObjections:
       Array.isArray(rawResult.likelyObjections) && rawResult.likelyObjections.length > 0
         ? rawResult.likelyObjections
@@ -350,21 +502,11 @@ Provide a complete, rigorously validated BuyerIntelligenceOutput JSON object mat
         ? rawResult.objectionResponses
         : [
             'Word of mouth is crucial, but a website ensures referrals can find and contact you instantly instead of losing them to competitors.',
-            'A lightweight, high-converting presence pays for itself with just 1-2 new clients each month.',
+            'A lightweight, high-converting presence can be evaluated against the business’s existing enquiry volume and goals.',
           ],
-    strongestSalesAngle:
-      rawResult.strongestSalesAngle ||
-      (enrichment.hasWebsite
-        ? `Fix key friction points (${enrichment.signals.slice(0, 2).join('; ')}) to maximize customer conversion.`
-        : 'Establish an official digital presence to capture high-intent local searchers.'),
-    recommendedNextAction:
-      rawResult.recommendedNextAction ||
-      (isPakistan
-        ? 'Send concise WhatsApp pitch highlighting specific missing conversion features.'
-        : 'Send tailored email outreach referencing specific enrichment findings.'),
-    reasoning:
-      rawResult.reasoning ||
-      'Evaluated commercial buying propensity and structured strategic sales angle based on empirical signals.',
+    strongestSalesAngle: deterministicAngle,
+    recommendedNextAction: deterministicNextAction,
+    reasoning: safeNarrative(rawResult.reasoning, 'Commercial buying propensity was assessed from the available directory and enrichment evidence.'),
     evidence,
   };
 }

@@ -54,6 +54,13 @@ export interface ApifyMapsResult {
 export interface ApifyRunResponse {
   results: ApifyMapsResult[];
   costUsd: number;
+  provenance: {
+    provider: 'apify';
+    actorId: string;
+    runId: string | null;
+    datasetId: string | null;
+    retrievedAt: string;
+  };
 }
 
 import fs from 'fs';
@@ -87,6 +94,7 @@ export async function runGoogleMapsActor(
         return {
           results: items.slice(0, maxResults),
           costUsd: 0,
+          provenance: { provider: 'apify', actorId: 'mock/google-maps', runId: null, datasetId: null, retrievedAt: new Date().toISOString() },
         };
       }
     } catch (err: any) {
@@ -110,6 +118,7 @@ export async function runGoogleMapsActor(
         },
       ],
       costUsd: 0,
+      provenance: { provider: 'apify', actorId: 'mock/google-maps', runId: null, datasetId: null, retrievedAt: new Date().toISOString() },
     };
   }
 
@@ -180,6 +189,7 @@ export async function runGoogleMapsActor(
     return {
       results: items as ApifyMapsResult[],
       costUsd,
+      provenance: { provider: 'apify', actorId, runId: finishedRun.id || null, datasetId: defaultDatasetId, retrievedAt: new Date().toISOString() },
     };
   } catch (err: any) {
     if (err instanceof ApifyRunError) {

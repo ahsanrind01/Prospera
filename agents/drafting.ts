@@ -9,6 +9,132 @@ import {
 } from '../src/types';
 import { Type } from '@google/genai';
 
+function buildEvidenceCorpus(lead: RawLeadData, enrichment: EnrichmentOutput): string {
+  return [
+    lead.name,
+    lead.category,
+    lead.website,
+    ...(enrichment.signals || []),
+    ...(enrichment.commercialGaps || []),
+    ...(enrichment.conversionGaps || []),
+    ...(enrichment.technicalGaps || []),
+    ...(enrichment.trustGaps || []),
+    ...(enrichment.seoGaps || []),
+    enrichment.summary,
+    enrichment.websiteOpportunitySummary,
+    ...(enrichment.evidence || []).flatMap((item) => [item.claim, item.evidence]),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+}
+
+function normalizeWords(value: string): string[] {
+  return value.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((word) => word.length > 2);
+}
+
+function wordCount(value: string): number {
+  return normalizeWords(value).length;
+}
+
+function meaningfulOverlap(left: string, right: string): number {
+  const rightWords = new Set(normalizeWords(right));
+  return normalizeWords(left).filter((word) => rightWords.has(word)).length;
+}
+
+function isSpecificFinding(message: string, enrichment: EnrichmentOutput): boolean {
+  const findings = [
+    ...(enrichment.signals || []),
+    ...(enrichment.commercialGaps || []),
+    ...(enrichment.conversionGaps || []),
+    ...(enrichment.technicalGaps || []),
+    ...(enrichment.trustGaps || []),
+    ...(enrichment.seoGaps || []),
+    ...(enrichment.evidence || []).map((item) => item.claim),
+  ].filter(Boolean);
+  return findings.some((finding) => meaningfulOverlap(message, finding) >= 2);
+}
+
+function containsUnsupportedClaim(message: string, evidenceCorpus: string): boolean {
+  if (!message) return true;
+  if (/\[[^\]]+\]|\b(?:your name|company name|insert|placeholder)\b/i.test(message)) return true;
+  if (/\b(?:guarantee|will definitely|\d+%|\d+x|\d+ times|\$\s?\d+|revenue|customers? (?:gained|lost)|competitors?|most customers?|many customers?)\b/i.test(message)) return true;
+  const namedAddress = message.match(/\b(?:hi|hello|dear|owner|doctor|mr\.?|mrs\.?|ms\.?)\s+([A-Z][a-z]{2,})\b/);
+  if (namedAddress && !evidenceCorpus.includes(namedAddress[1].toLowerCase()) && !/\b(?:there|team)\b/i.test(namedAddress[1])) return true;
+  const requiredEvidence: Array<[RegExp, RegExp]> = [
+    [/\b(?:booking|appointment|schedule|reserve|checkout|order online)\b/i, /\b(?:booking|appointment|schedule|reserve|checkout|order|conversion)\b/i],
+    [/\b(?:mobile|responsive|viewport|phone)\b/i, /\b(?:mobile|responsive|viewport|phone)\b/i],
+    [/\b(?:ssl|https|secure|insecure|http-only)\b/i, /\b(?:ssl|https|secure|insecure|http-only)\b/i],
+    [/\b(?:instagram|facebook|social media)\b/i, /\b(?:instagram|facebook|social)\b/i],
+    [/\b(?:competitor|competitors|lost customers?|lost leads?|wasted ad spend|revenue)\b/i, /\b(?:competitor|lost|wasted|revenue)\b/i],
+  ];
+  if (requiredEvidence.some(([claimPattern, evidencePattern]) => claimPattern.test(message) && !evidencePattern.test(evidenceCorpus))) return true;
+  return false;
+}
+
+function evidenceFinding(enrichment: EnrichmentOutput, touch: number): string {
+  const findings = [
+    ...(enrichment.signals || []),
+    ...(enrichment.commercialGaps || []),
+    ...(enrichment.conversionGaps || []),
+    ...(enrichment.technicalGaps || []),
+    ...(enrichment.trustGaps || []),
+    ...(enrichment.seoGaps || []),
+  ].filter(Boolean);
+  return findings[Math.min(Math.max(touch - 1, 0), Math.max(findings.length - 1, 0))] ||
+    enrichment.websiteOpportunitySummary || 'your current online customer journey';
+}
+
+function evidenceBoundFallback(lead: RawLeadData, enrichment: EnrichmentOutput, channel: OutreachChannel, touch: number): string {
+  const finding = evidenceFinding(enrichment, touch);
+  const prefix = channel === 'whatsapp' ? 'Salam' : 'Hi';
+  if (touch === 1) {
+    return `${prefix} ${lead.name} team,\n\nI noticed ${finding.toLowerCase().replace(/[.!?]+$/, '')}. I can share a focused improvement idea based on this finding. Would a brief reply be useful?\n\nTeam Prospera`;
+  }
+  if (touch === 2) {
+    return `${prefix} ${lead.name} team,\n\nOne practical angle from the review: ${finding.toLowerCase().replace(/[.!?]+$/, '')}. If useful, I can outline a simple way to improve this part of the customer journey.\n\nTeam Prospera`;
+  }
+  return `${prefix} ${lead.name} team,\n\nI’ll close the loop for now. If improving the point noted in the review becomes useful later, you’re welcome to reply here.\n\nTeam Prospera`;
+}
+
+function hasGenericSpamLanguage(message: string): boolean {
+  return /\b(?:hope this email finds you well|i came across your business|i wanted to reach out|just following up|just checking in|revolutionize your business|take your business to the next level|unlock your potential|game[- ]changing|quick question)\b/i.test(message);
+}
+
+function validSubject(subject: string | null, channel: OutreachChannel): boolean {
+  if (channel === 'whatsapp') return subject === null;
+  return Boolean(subject && wordCount(subject) > 0 && wordCount(subject) < 7 && !hasGenericSpamLanguage(subject));
+}
+
+function validTouch(
+  touch: any,
+  channel: OutreachChannel,
+  enrichment: EnrichmentOutput,
+  evidenceCorpus: string,
+  maxWords: number,
+  requireFinding: boolean
+): boolean {
+  if (!touch || typeof touch.message !== 'string' || wordCount(touch.message) > maxWords) return false;
+  if (!validSubject(channel === 'whatsapp' ? null : (touch.subject || null), channel)) return false;
+  if (hasGenericSpamLanguage(touch.message) || containsUnsupportedClaim(touch.message, evidenceCorpus)) return false;
+  if (requireFinding && !isSpecificFinding(touch.message, enrichment)) return false;
+  return true;
+}
+
+function validateDraftModelResult(result: any): void {
+  if (!result || typeof result !== 'object') {
+    throw new Error('Drafting model returned a non-object result');
+  }
+  const sequence = result.sequence;
+  const hasSequence = sequence && typeof sequence === 'object';
+  if (!hasSequence) {
+    throw new Error('Drafting model returned no complete 3-touch sequence');
+  }
+  // Individual malformed/missing touch messages are repaired by the
+  // evidence-bound fallback below; the provider response itself must still
+  // contain the expected sequence envelope.
+}
+
 /**
  * Drafting Agent: Generates hyper-personalized 3-touch multi-channel outreach sequences
  * based on regional nuances, verified contact availability, specific technical findings, and strategic sales angles.
@@ -20,14 +146,25 @@ export async function runDraftingAgent(
   scoreReasoning: string,
   retryFeedback?: string,
   overrideChannel?: OutreachChannel,
-  buyerIntelligence?: BuyerIntelligenceOutput
+  buyerIntelligence?: BuyerIntelligenceOutput,
+  temperatureOverride?: number
 ): Promise<DraftingOutput> {
   const isPakistan =
     /pakistan|lahore|karachi|islamabad|rawalpindi|faisalabad|multan|peshawar|quetta|\+92/i.test(
       `${lead.address} ${lead.phone} ${lead.city || ''}`
     );
 
-  const targetChannel: OutreachChannel = overrideChannel || (isPakistan ? 'whatsapp' : 'email');
+  const hasVerifiedWhatsApp = Boolean(
+    enrichment.detectedFeatures?.hasWhatsAppCta || enrichment.detectedSocials?.some((social) => /whatsapp/i.test(social))
+  );
+  // Geography can influence tone, but it is not proof that WhatsApp is reachable.
+  // Prefer a verified email, otherwise use WhatsApp only when explicitly detected.
+  const targetChannel: OutreachChannel = overrideChannel ||
+    (enrichment.detectedEmail ? 'email' : (isPakistan && hasVerifiedWhatsApp ? 'whatsapp' : 'email'));
+  const evidenceCorpus = [
+    buildEvidenceCorpus(lead, enrichment),
+    ...(buyerIntelligence?.evidence || []).flatMap((item) => [item.claim, item.evidence]),
+  ].filter(Boolean).join(' ').toLowerCase();
 
   const buyerIntelPrompt = buyerIntelligence
     ? `\nSALES ANGLE & BUYING INTELLIGENCE:
@@ -47,17 +184,25 @@ TARGET PROFILE:
 - Location: ${lead.address}
 - Phone: ${lead.phone || 'None listed'}
 - Verified Contact Email: ${enrichment.detectedEmail || 'None discovered'}
+- Verified WhatsApp capability: ${hasVerifiedWhatsApp ? 'Yes' : 'No'}
 - Stated Website: ${lead.website || 'No website registered'}
 - Evaluated Lead Priority Score: ${finalScore}/100
 - Score Assessment: "${scoreReasoning}"${buyerIntelPrompt}
 
 ENRICHMENT FINDINGS TO CITE:
 - Website Quality: ${enrichment.websiteQuality}
+- Website Audit Score: ${enrichment.websiteAudit ? `${enrichment.websiteAudit.score}/100 (coverage ${enrichment.websiteAudit.coverage}%)` : 'not available'}
+- Website Audit Deficiencies: ${enrichment.websiteAudit?.deficiencies.join('; ') || 'None recorded'}
+- Conversion Opportunities: ${enrichment.conversionOpportunities?.map((item) => `${item.title}: ${item.outreachAngle} Evidence: ${item.evidence.join('; ')}`).join(' | ') || 'None detected'}
+- Review Intelligence: ${enrichment.reviewIntelligence?.themes.map((theme) => `${theme.theme} (${theme.count} matching reviews) — ${theme.examples[0] || ''}`).join(' | ') || 'No review text analyzed'}
+- Customer Pain Opportunity: ${enrichment.digitalPainOpportunity ? `${enrichment.digitalPainOpportunity.score}/100 — ${enrichment.digitalPainOpportunity.evidence.slice(0, 3).join('; ')}` : 'Not available'}
 - Key Specific Signals:
 ${enrichment.signals.map((s) => `  * ${s}`).join('\n')}
 - Commercial & Conversion Gaps:
 ${(enrichment.commercialGaps || []).map((g) => `  * ${g}`).join('\n') || '  * Missing online direct customer acquisition funnel'}
 - Summary: ${enrichment.summary}
+- Evidence ledger (the only source of factual claims allowed in outreach):
+${(enrichment.evidence || []).map((item) => `  * ${item.claim}: ${item.evidence}`).join('\n') || enrichment.signals.map((s) => `  * ${s}`).join('\n')}
 
 ==================================================
 3-TOUCH SEQUENCE STRUCTURE (MANDATORY)
@@ -94,9 +239,13 @@ ${
 
 LENGTH & FORMAT RULES:
 - Word limits per touch: Under 100 words for email, under 80 words for WhatsApp. Brevity is critical.
+- These limits are enforced after generation; do not rely on truncation.
 - Touch 2 and Touch 3 must reference NEW information or perspectives, NOT repeat Touch 1 word-for-word.
 - BANNED generic openers: "Hope this email finds you well", "I came across your business", "I wanted to reach out", "Just following up".
 - DO NOT include placeholder brackets like "[Your Name]" or "[Link]". Sign as "Team Prospera" or "Prospera Digital Studio".
+- Every factual claim must appear in the evidence ledger or the specific findings above. Do not invent percentages, performance multipliers, customer counts, competitors, or losses.
+- Do not address an individual by name unless that exact name appears in the verified target evidence; address the team instead.
+- If there is not enough evidence for a claim, use a hypothesis framing such as "may" or "could" and keep it tied to the observed finding.
 `;
 
   if (retryFeedback) {
@@ -160,60 +309,96 @@ LENGTH & FORMAT RULES:
   if (hasOpenAI) {
     try {
       rawResult = await LLMClient.generateWithOpenAI<any>('drafting', prompt, {
-        temperature: 1.0,
+        temperature: temperatureOverride ?? 1.0,
+        responseSchema: schema,
         systemInstruction:
           'You are the DRAFTING agent in Prospera. You write high-converting 3-touch outreach sequences anchored in specific technical findings. Never write generic spam templates or fabricate contact names. Always return valid JSON with sequence: { touch1, touch2, touch3 } and languageNotes.',
       });
     } catch (gptErr: any) {
       console.warn(`[DraftingAgent] OpenAI call failed (${gptErr.message}), falling back to Gemini`);
       rawResult = await LLMClient.generate<any>('drafting', prompt, schema, {
-        temperature: 0.35,
+        temperature: temperatureOverride ?? 0.35,
         systemInstruction:
           'You are the DRAFTING agent in Prospera. You write high-converting 3-touch outreach sequences anchored in specific technical findings. Never write generic spam templates or fabricate contact names.',
       });
     }
   } else {
     rawResult = await LLMClient.generate<any>('drafting', prompt, schema, {
-      temperature: 0.35,
+      temperature: temperatureOverride ?? 0.35,
       systemInstruction:
         'You are the DRAFTING agent in Prospera. You write high-converting 3-touch outreach sequences anchored in specific technical findings. Never write generic spam templates or fabricate contact names.',
-    });
+      });
   }
+
+  // Validate the provider response before normalization. This prevents a
+  // malformed provider response from being silently converted into a draft
+  // that appears valid to the rest of the pipeline.
+  validateDraftModelResult(rawResult);
 
   // Normalize Touch 1, 2, 3
   const defaultTouch1: OutreachTouch = {
-    subject: targetChannel === 'email' ? `Quick note regarding ${lead.name}'s digital presence` : null,
-    message: rawResult?.message || `Hi ${lead.name} team,\n\nI noticed your business has a strong local reputation, but missing automated online booking is causing customer drop-off. Worth a quick 2-line reply if you'd like to see a mockup?\n\nBest,\nTeam Prospera`,
+    subject: targetChannel === 'email' ? `${lead.name}: booking idea` : null,
+    message: evidenceBoundFallback(lead, enrichment, targetChannel, 1),
     delayDays: 0,
   };
 
   const defaultTouch2: OutreachTouch = {
-    subject: targetChannel === 'email' ? `Mobile customer idea for ${lead.name}` : null,
-    message: `Hi ${lead.name} team,\n\nFollowing up with a quick insight: over 70% of local searches in your category happen on mobile devices where instant booking drives 3x more appointments. Happy to share our 1-page mobile layout concept if helpful.\n\nBest,\nTeam Prospera`,
+    subject: targetChannel === 'email' ? `${lead.name}: practical idea` : null,
+    message: evidenceBoundFallback(lead, enrichment, targetChannel, 2),
     delayDays: 4,
   };
 
   const defaultTouch3: OutreachTouch = {
-    subject: targetChannel === 'email' ? `Permission to close file / ${lead.name}` : null,
-    message: `Hi ${lead.name} team,\n\nTotally understand if website modernization isn't a priority right now. Mind if I check back with your team in a couple of months?\n\nBest regards,\nTeam Prospera`,
+    subject: targetChannel === 'email' ? `Close the loop: ${lead.name}` : null,
+    message: evidenceBoundFallback(lead, enrichment, targetChannel, 3),
     delayDays: 8,
   };
 
+  const touch1Message = rawResult?.sequence?.touch1?.message || rawResult?.message || defaultTouch1.message;
+  const touch2Message = rawResult?.sequence?.touch2?.message || defaultTouch2.message;
+  const touch3Message = rawResult?.sequence?.touch3?.message || defaultTouch3.message;
+
+  const maxWords = targetChannel === 'email' ? 99 : 79;
+  const touch1Accepted = validTouch(
+    rawResult?.sequence?.touch1,
+    targetChannel,
+    enrichment,
+    evidenceCorpus,
+    maxWords,
+    true
+  );
+  const touch2Accepted = validTouch(
+    rawResult?.sequence?.touch2,
+    targetChannel,
+    enrichment,
+    evidenceCorpus,
+    maxWords,
+    true
+  ) && meaningfulOverlap(touch1Message, touch2Message) < Math.max(3, Math.floor(wordCount(touch2Message) * 0.65));
+  const touch3Accepted = validTouch(
+    rawResult?.sequence?.touch3,
+    targetChannel,
+    enrichment,
+    evidenceCorpus,
+    maxWords,
+    false
+  ) && meaningfulOverlap(touch2Message, touch3Message) < Math.max(5, Math.floor(wordCount(touch3Message) * 0.8));
+
   const touch1: OutreachTouch = {
     subject: targetChannel === 'email' ? (rawResult?.sequence?.touch1?.subject || rawResult?.subject || defaultTouch1.subject) : null,
-    message: rawResult?.sequence?.touch1?.message || rawResult?.message || defaultTouch1.message,
+    message: touch1Accepted ? touch1Message : defaultTouch1.message,
     delayDays: 0,
   };
 
   const touch2: OutreachTouch = {
     subject: targetChannel === 'email' ? (rawResult?.sequence?.touch2?.subject || defaultTouch2.subject) : null,
-    message: rawResult?.sequence?.touch2?.message || defaultTouch2.message,
+    message: touch2Accepted ? touch2Message : defaultTouch2.message,
     delayDays: 4,
   };
 
   const touch3: OutreachTouch = {
     subject: targetChannel === 'email' ? (rawResult?.sequence?.touch3?.subject || defaultTouch3.subject) : null,
-    message: rawResult?.sequence?.touch3?.message || defaultTouch3.message,
+    message: touch3Accepted ? touch3Message : defaultTouch3.message,
     delayDays: 8,
   };
 

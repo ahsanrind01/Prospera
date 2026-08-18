@@ -9,6 +9,8 @@
     "start": "node dist/server.cjs",
     "lint": "tsc --noEmit",
     "eval": "tsx eval/runEval.ts",
+    "eval:golden": "tsx eval/validateGoldenDataset.ts",
+    "eval:funnel": "node --import tsx eval/testFunnelMetrics.ts",
     "eval:finder": "tsx eval/testFinderPrecision.ts",
     "eval:enrichment": "tsx eval/testEnrichmentAccuracy.ts"
   },

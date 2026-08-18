@@ -34,7 +34,9 @@ export function extractSocialHandlesFromUrl(urlText: string): { instagram?: stri
   let instagram: string | undefined;
   let facebook: string | undefined;
 
-  const instaMatch = urlText.match(/(?:instagram\.com\/|@)([a-zA-Z0-9._]{3,30})/i);
+  const instaMatch =
+    urlText.match(/instagram\.com\/(?!p\/|reel\/|stories\/|explore\/|accounts\/)([a-zA-Z0-9._]{3,30})/i) ||
+    urlText.trim().match(/^@([a-zA-Z0-9._]{3,30})$/i);
   if (instaMatch) {
     const candidate = instaMatch[1]
       .toLowerCase()

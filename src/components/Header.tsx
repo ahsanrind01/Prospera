@@ -8,6 +8,8 @@ import {
   Leaf,
   TrendingUp,
   Activity,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { LeadRecord, RunRecord } from '../types';
 
@@ -16,6 +18,8 @@ interface HeaderProps {
   leads: LeadRecord[];
   activeRun: RunRecord | null;
   sseConnected: boolean;
+  theme?: 'light' | 'dark';
+  onToggleTheme?: () => void;
   onOpenSettings: () => void;
   onOpenDashboard?: () => void;
   onNewSearch: () => void;
@@ -27,6 +31,8 @@ export const Header: React.FC<HeaderProps> = ({
   leads,
   activeRun,
   sseConnected,
+  theme = 'light',
+  onToggleTheme,
   onOpenSettings,
   onOpenDashboard,
   onNewSearch,
@@ -118,6 +124,21 @@ export const Header: React.FC<HeaderProps> = ({
               <Plus className="h-3.5 w-3.5" strokeWidth={2} />
               <span>New search</span>
             </button>
+
+            {onToggleTheme && (
+              <button
+                id="header-theme-toggle-btn"
+                onClick={onToggleTheme}
+                className="p-2 rounded-full text-[#8C8478] hover:text-[#2C2924] hover:bg-[#F4F1EA] transition-colors cursor-pointer"
+                title={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
+              >
+                {theme === 'dark' ? (
+                  <Sun className="h-4 w-4 text-[#F59E0B]" strokeWidth={2} />
+                ) : (
+                  <Moon className="h-4 w-4 text-[#5C7690]" strokeWidth={2} />
+                )}
+              </button>
+            )}
 
             <button
               id="header-settings-btn"

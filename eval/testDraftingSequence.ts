@@ -100,9 +100,25 @@ async function runDraftingSequenceTests() {
   const w2 = countWords(emailDraft.sequence.touch2.message);
   const w3 = countWords(emailDraft.sequence.touch3.message);
 
-  assert(w1 <= 120, `Touch 1 word count is concise (${w1} words)`);
-  assert(w2 <= 120, `Touch 2 word count is concise (${w2} words)`);
-  assert(w3 <= 120, `Touch 3 word count is concise (${w3} words)`);
+  assert(w1 < 100, `Touch 1 obeys email limit (${w1} words)`);
+  assert(w2 < 100, `Touch 2 obeys email limit (${w2} words)`);
+  assert(w3 < 100, `Touch 3 obeys email limit (${w3} words)`);
+
+  assert(
+    emailDraft.sequence.touch1.message.toLowerCase().includes('booking') ||
+      emailDraft.sequence.touch1.message.toLowerCase().includes('mobile') ||
+      emailDraft.sequence.touch1.message.toLowerCase().includes('http'),
+    'Touch 1 contains a verified specific finding'
+  );
+  assert(
+    emailDraft.sequence.touch1.subject !== null &&
+      emailDraft.sequence.touch1.subject.trim().split(/\s+/).length < 7,
+    'Email subject is under 7 words'
+  );
+  assert(
+    emailDraft.sequence.touch1.message !== emailDraft.sequence.touch2.message,
+    'Touch 2 is not an exact duplicate of Touch 1'
+  );
 
   // Verify non-generic follow-up
   const lowerT2 = emailDraft.sequence.touch2.message.toLowerCase();

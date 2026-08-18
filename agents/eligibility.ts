@@ -1,4 +1,5 @@
 import { Type } from '@google/genai';
+import { safePromptData } from '../lib/untrustedContent';
 import { LLMClient } from '../lib/llmClient';
 import { CommercialEligibility, EligibilityAssessment, EntityType, RawLeadData } from '../src/types';
 
@@ -33,13 +34,13 @@ Rules:
 - Use only the supplied evidence. Return JSON only.
 
 Candidate:
-- Name: ${lead.name}
-- Category: ${lead.category || 'unknown'}
-- Address: ${lead.address || 'unknown'}
-- Phone: ${lead.phone || 'none'}
-- Website: ${lead.website || 'none'}
+- Name: ${safePromptData('business_name', lead.name)}
+- Category: ${safePromptData('category', lead.category || 'unknown')}
+- Address: ${safePromptData('address', lead.address || 'unknown')}
+- Phone: ${safePromptData('phone', lead.phone || 'none')}
+- Website: ${safePromptData('website', lead.website || 'none')}
 - Directory types: ${(lead.types || []).join(', ') || 'none'}
-- Source: ${lead.socialDiscovery?.discoverySource || 'directory'}
+- Source: ${safePromptData('source', lead.socialDiscovery?.discoverySource || 'directory')}
 `;
 
   const schema = {
@@ -67,12 +68,27 @@ Candidate:
     ? (result.commercialEligibility as CommercialEligibility)
     : 'needs_review';
   const confidence = Math.max(0, Math.min(100, Math.round(Number(result.confidence) || 0)));
+  const reasons = Array.isArray(result.reasons) ? result.reasons.map(String).slice(0, 5) : ['Eligibility evidence was inconclusive'];
+  const evidence = Array.isArray(result.evidence) ? result.evidence.map(String).slice(0, 5) : [];
+
+  // Eligible is not allowed when the model cannot identify the entity or
+  // provide enough confidence/evidence. Unknown is explicitly routed to
+  // review instead of being treated as a sales-ready commercial prospect.
+  if (commercialEligibility === 'eligible' && (entityType === 'unknown' || confidence < 70 || evidence.length === 0)) {
+    return {
+      entityType: 'unknown',
+      commercialEligibility: 'needs_review',
+      confidence,
+      reasons: [...reasons, 'Eligible classification downgraded because entity, confidence, or evidence was insufficient'].slice(0, 6),
+      evidence,
+    };
+  }
 
   return {
     entityType,
     commercialEligibility,
     confidence,
-    reasons: Array.isArray(result.reasons) ? result.reasons.map(String).slice(0, 5) : ['Eligibility evidence was inconclusive'],
-    evidence: Array.isArray(result.evidence) ? result.evidence.map(String).slice(0, 5) : [],
+    reasons,
+    evidence,
   };
 }

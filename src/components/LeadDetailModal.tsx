@@ -41,8 +41,9 @@ interface LeadDetailModalProps {
   lead: LeadRecord | null;
   isOpen: boolean;
   onClose: () => void;
-  onApprove: (leadId: string) => void;
-  onReject: (leadId: string) => void;
+  onApprove: (leadId: string, reviewId?: string) => void;
+  onReject: (leadId: string, reviewId?: string, reason?: string) => void;
+  onOverrideScore?: (leadId: string, score: number, reviewId?: string, reason?: string) => Promise<void>;
   onSaveDraft: (
     leadId: string,
     message: string,
@@ -62,6 +63,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   onClose,
   onApprove,
   onReject,
+  onOverrideScore,
   onSaveDraft,
   onSend,
   onUpdateOutcome,
@@ -139,15 +141,25 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   const [copiedCurrent, setCopiedCurrent] = useState(false);
   const [copiedAll, setCopiedAll] = useState(false);
   const [savingDraft, setSavingDraft] = useState(false);
+  const [emailDispatchEnabled, setEmailDispatchEnabled] = useState(false);
 
   // Outcome capture state
   const [outcomeStatus, setOutcomeStatus] = useState<LeadStatus>(lead.salesOutcome?.status || lead.status);
   const [lostReason, setLostReason] = useState<LostReason | string>(lead.salesOutcome?.lostReason || 'not_interested');
   const [outcomeNotes, setOutcomeNotes] = useState<string>(lead.salesOutcome?.notes || '');
   const [savingOutcome, setSavingOutcome] = useState(false);
+  const [reviewId, setReviewId] = useState<string | undefined>();
+  const [rejectionReason, setRejectionReason] = useState('');
+  const [overrideScore, setOverrideScore] = useState(String(lead.finalScore ?? lead.scoring?.score ?? 50));
   const [outcomeSavedAlert, setOutcomeSavedAlert] = useState(false);
 
   useEffect(() => {
+    if (lead.status === 'awaiting_approval') {
+      fetch(`/api/leads/${lead.id}/review/start`, { method: 'POST' })
+        .then((response) => response.ok ? response.json() : null)
+        .then((review) => review && setReviewId(review.id))
+        .catch(() => undefined);
+    }
     if (lead.draft) {
       setDraftChannel(lead.draft.channel);
       setSequence({
@@ -171,6 +183,9 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     setOutcomeStatus(lead.salesOutcome?.status || lead.status);
     setLostReason(lead.salesOutcome?.lostReason || 'not_interested');
     setOutcomeNotes(lead.salesOutcome?.notes || '');
+    setOverrideScore(String(lead.finalScore ?? lead.scoring?.score ?? 50));
+    setRejectionReason('');
+    setEmailDispatchEnabled(false);
   }, [lead]);
 
   const handleCopyCurrent = () => {
@@ -249,10 +264,11 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
 
   return (
     <div
+      role="presentation"
       className="fixed inset-0 z-50 overflow-y-auto bg-[#2C2924]/50 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
       id="lead-detail-modal"
     >
-      <div className="bg-white border border-[#E6E0D4] rounded-3xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden relative">
+      <div role="dialog" aria-modal="true" aria-labelledby="lead-detail-title" className="bg-white border border-[#E6E0D4] rounded-3xl w-full max-w-5xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden relative">
         {/* Modal Header */}
         <div className="px-6 py-4.5 border-b border-[#F0EBE0] flex items-center justify-between bg-[#FAF8F4]/80">
           <div className="flex items-center gap-3.5">
@@ -261,7 +277,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2.5 flex-wrap">
-                <h2 className="text-[17px] font-serif font-medium text-[#2C2924]">{lead.raw.name}</h2>
+                <h2 id="lead-detail-title" className="text-[17px] font-serif font-medium text-[#2C2924]">{lead.raw.name}</h2>
                 <span
                   className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
                     priority === 'P1'
@@ -388,6 +404,12 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     <span className="text-[#8C8478]">Evidence Confidence:</span>
                     <span className="font-semibold text-[#5B7F63]">{confidence}%</span>
                   </div>
+                  {lead.status === 'awaiting_approval' && onOverrideScore && (
+                    <div className="pt-2 flex items-center gap-1.5">
+                      <input value={overrideScore} onChange={(e) => setOverrideScore(e.target.value)} type="number" min="0" max="100" className="w-16 bg-white border border-[#E6E0D4] rounded px-1.5 py-1 text-[11px]" aria-label="Human override score" />
+                      <button onClick={() => onOverrideScore(lead.id, Number(overrideScore), reviewId, 'Human reviewer override')} className="px-2 py-1 rounded bg-[#EFE9F0] text-[#7A6683] text-[10.5px] font-medium">Override score</button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Top 3 Evidence-Backed Reasons */}
@@ -561,6 +583,83 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       ))}
                     </div>
                   )}
+                  {lead.enrichment?.websiteAudit && (
+                    <div className="pt-2 border-t border-[#F0EBE0] space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[#58524A]">WEBSITE SCORE</span>
+                        <span className="text-[18px] font-bold text-[#5C7690]">{lead.enrichment.websiteAudit.score}/100</span>
+                      </div>
+                      <div className="text-[10.5px] text-[#8C8478]">Evidence coverage: {lead.enrichment.websiteAudit.coverage}%</div>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10.5px] text-[#58524A]">
+                        {(Object.entries(lead.enrichment.websiteAudit.dimensions) as Array<[string, { status: string; score: number; max: number }]>).map(([key, dimension]) => (
+                          <div key={key} className="flex items-center justify-between gap-2">
+                            <span className="truncate capitalize">{key.replace(/([A-Z])/g, ' $1')}</span>
+                            <span className={dimension.status === 'unknown' ? 'text-[#A8763F]' : 'font-semibold'}>{dimension.score}/{dimension.max}</span>
+                          </div>
+                        ))}
+                      </div>
+                      {lead.enrichment.websiteAudit.deficiencies.length > 0 && (
+                        <div className="text-[11px] text-[#A85F4F] space-y-0.5">
+                          {lead.enrichment.websiteAudit.deficiencies.slice(0, 3).map((item, index) => <div key={index}>• {item}</div>)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {lead.enrichment?.conversionOpportunities && lead.enrichment.conversionOpportunities.length > 0 && (
+                    <div className="pt-2 border-t border-[#F0EBE0] space-y-1.5">
+                      <span className="text-[11px] font-semibold text-[#58524A]">CONVERSION OPPORTUNITIES</span>
+                      {lead.enrichment.conversionOpportunities.slice(0, 3).map((opportunity) => (
+                        <div key={opportunity.type} className="rounded-lg bg-[#F5F8FA] border border-[#DCE8EE] p-2 text-[11px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#2C2924]">{opportunity.title}</span>
+                            <span className="text-[#A8763F] uppercase">{opportunity.severity}</span>
+                          </div>
+                          <div className="text-[#58524A] mt-0.5">{opportunity.outreachAngle}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {lead.enrichment?.customerIntentSignals && lead.enrichment.customerIntentSignals.length > 0 && (
+                    <div className="pt-2 border-t border-[#F0EBE0] space-y-1.5">
+                      <span className="text-[11px] font-semibold text-[#58524A]">CUSTOMER INTENT EVIDENCE</span>
+                      {lead.enrichment.customerIntentSignals.slice(0, 3).map((signal, index) => (
+                        <div key={`${signal.intent}-${index}`} className="rounded-lg bg-[#FFF9F0] border border-[#F0E5D2] p-2 text-[11px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#2C2924] capitalize">{signal.intent.replace(/_/g, ' ')}</span>
+                            <span className="text-[#A8763F]">{Math.round(signal.confidence * 100)}%</span>
+                          </div>
+                          <div className="text-[#58524A] mt-0.5">{signal.capabilityGap}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {lead.enrichment?.reviewIntelligence?.themes && lead.enrichment.reviewIntelligence.themes.length > 0 && (
+                    <div className="pt-2 border-t border-[#F0EBE0] space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[#58524A]">REVIEW INTELLIGENCE</span>
+                        <span className="text-[10.5px] text-[#8C8478]">{lead.enrichment.reviewIntelligence.analyzedReviewCount} analyzed</span>
+                      </div>
+                      {lead.enrichment.reviewIntelligence.themes.slice(0, 3).map((theme) => (
+                        <div key={theme.theme} className="rounded-lg bg-[#FFF7F5] border border-[#F0DCD6] p-2 text-[11px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#2C2924] capitalize">{theme.theme.replace(/_/g, ' ')}</span>
+                            <span className="text-[#A85F4F]">{theme.count} mention{theme.count === 1 ? '' : 's'}</span>
+                          </div>
+                          <div className="text-[#58524A] mt-0.5 line-clamp-2">{theme.examples[0]}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {lead.enrichment?.digitalPainOpportunity && (
+                    <div className="pt-2 border-t border-[#F0EBE0] space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[#58524A]">CUSTOMER PAIN OPPORTUNITY</span>
+                        <span className="text-[18px] font-bold text-[#A85F4F]">{lead.enrichment.digitalPainOpportunity.score}/100</span>
+                      </div>
+                      <div className="text-[10.5px] text-[#8C8478]">{lead.enrichment.digitalPainOpportunity.corroborated ? 'Corroborated by website/conversion evidence' : 'Based on review evidence; corroboration unavailable'}</div>
+                      {lead.enrichment.digitalPainOpportunity.evidence.slice(0, 3).map((item, index) => <div key={index} className="text-[11px] text-[#58524A]">• {item}</div>)}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -676,6 +775,12 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
           {/* DRAFT TAB — 3-TOUCH OUTREACH SEQUENCE */}
           {activeTab === 'draft' && (
             <div className="space-y-4">
+              {lead.draft?.channel === 'email' && (
+                <label className="flex items-start gap-2 rounded-xl border border-[#DCE8EE] bg-[#F5F8FA] p-3 text-[12px] text-[#58524A]">
+                  <input type="checkbox" checked={emailDispatchEnabled} onChange={(event) => setEmailDispatchEnabled(event.target.checked)} className="mt-0.5 accent-[#5B7F63]" />
+                  <span>I reviewed the email content above and enable dispatch for this approved lead. Recipient consent and suppression checks still apply.</span>
+                </label>
+              )}
               <div className="bg-white border border-[#E6E0D4] rounded-2xl p-5 space-y-4">
                 {/* Header with Channel & Copy Controls */}
                 <div className="flex items-center justify-between pb-3 border-b border-[#F0EBE0] flex-wrap gap-2">
@@ -892,6 +997,28 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   </div>
                 </div>
               </div>
+              <div className="bg-white border border-[#E6E0D4] rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[13px] text-[#2C2924]">Evidence Classification</span>
+                  <span className="text-[10.5px] text-[#8C8478]">Fact · Inference · Hypothesis</span>
+                </div>
+                {(lead.enrichment?.evidence || []).length === 0 ? (
+                  <p className="text-[12px] text-[#8C8478]">No structured evidence records are available for this lead.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {(lead.enrichment?.evidence || []).map((item, index) => (
+                      <div key={index} className="p-2.5 bg-[#FAF8F4] rounded-lg border border-[#F0EBE0] text-[11.5px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#2C2924]">{item.claim}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-white border border-[#E6E0D4] text-[#5C7690] whitespace-nowrap">{(item.claimType || 'observed_fact').replace('_', ' ')}</span>
+                        </div>
+                        <p className="text-[#58524A] mt-1">{item.evidence}</p>
+                        <p className="text-[#8C8478] mt-1">Source: {item.source} · Confidence: {item.confidence}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -925,9 +1052,10 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
           <div className="flex items-center gap-2">
             {lead.status === 'awaiting_approval' && (
               <>
+                <input value={rejectionReason} onChange={(e) => setRejectionReason(e.target.value)} placeholder="Optional rejection reason" className="w-44 px-2.5 py-1.5 rounded-lg border border-[#E6E0D4] text-[11px]" />
                 <button
                   onClick={() => {
-                    onReject(lead.id);
+                    onReject(lead.id, reviewId, rejectionReason);
                     onClose();
                   }}
                   className="px-4 py-1.5 rounded-full text-[12px] font-medium text-[#A85F4F] bg-[#F5E9E5] hover:bg-[#efdcd6] transition-colors"
@@ -937,7 +1065,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 <button
                   onClick={() => {
                     if (!isSynthetic) {
-                      onApprove(lead.id);
+                      onApprove(lead.id, reviewId);
                       onClose();
                     }
                   }}
@@ -961,8 +1089,8 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     onClose();
                   }
                 }}
-                disabled={isSynthetic}
-                className="px-5 py-1.5 rounded-full text-[12px] font-medium bg-[#5C7690] hover:bg-[#48637F] text-white flex items-center gap-1.5 transition-colors"
+                disabled={isSynthetic || (lead.draft?.channel === 'email' && !emailDispatchEnabled)}
+                className="px-5 py-1.5 rounded-full text-[12px] font-medium bg-[#5C7690] hover:bg-[#48637F] text-white flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Send className="h-3.5 w-3.5" />
                 Send Outreach Message

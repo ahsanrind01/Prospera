@@ -25,7 +25,7 @@ function parseDuckDuckGoResults(html: string): ExtractedSocialProfile[] {
 
   for (const block of blocks) {
     // 1. Look for instagram.com/handle
-    const instaMatch = block.match(/(?:instagram\.com\/|@)([a-zA-Z0-9._]{3,30})/i);
+    const instaMatch = block.match(/instagram\.com\/(?!p\/|reel\/|stories\/|explore\/|accounts\/)([a-zA-Z0-9._]{3,30})/i);
     if (!instaMatch) continue;
 
     const handle = instaMatch[1].toLowerCase().replace(/^(?:p|reel|explore|stories|tv|accounts|about|developer)$/, '');
@@ -227,6 +227,11 @@ export async function discoverSocialFirstLeads(
         hasLinktree: p.hasLinktree,
         discoverySource: 'social_first',
       },
+      geographyStatus: 'unverified',
+      categoryMatchStatus: 'unverified',
+      discoverySources: ['social_first'],
+      discoveryEvidence: [p.snippet, `Instagram profile: @${p.instagramHandle}`].filter(Boolean),
+      discoveryQuery: query,
     }));
 
     return results;
@@ -253,6 +258,11 @@ export async function discoverSocialFirstLeads(
         hasLinktree: p.hasLinktree,
         discoverySource: 'social_first',
       },
+      geographyStatus: 'unverified',
+      categoryMatchStatus: 'unverified',
+      discoverySources: ['social_first'],
+      discoveryEvidence: [p.snippet, `Instagram profile: @${p.instagramHandle}`].filter(Boolean),
+      discoveryQuery: query,
     }));
   }
 }
@@ -291,7 +301,22 @@ export async function enrichLeadWithSocialPresence(lead: RawLeadData): Promise<R
     const profiles = parseDuckDuckGoResults(html);
 
     if (profiles.length > 0) {
-      const topProfile = profiles[0];
+      const leadName = normalizeName(lead.name);
+      const ranked = profiles
+        .map((profile) => {
+          const profileName = normalizeName(profile.name);
+          const nameMatch = Boolean(profileName && (profileName === leadName || profileName.includes(leadName) || leadName.includes(profileName)));
+          const tokenOverlap = (leadName.match(/[a-z0-9]{4,}/g) || []).filter((token) => profileName.includes(token)).length;
+          return { profile, nameMatch, tokenOverlap };
+        })
+        .sort((a, b) => Number(b.nameMatch) - Number(a.nameMatch) || b.tokenOverlap - a.tokenOverlap);
+      const selected = ranked[0];
+      // Search position is not identity evidence. Do not attach a profile that
+      // has no meaningful business-name relationship to the lead.
+      if (!selected || (!selected.nameMatch && selected.tokenOverlap === 0)) return lead;
+      const identityConfidence = selected.nameMatch ? 65 : 35;
+      const identityStatus = selected.nameMatch ? 'uncertain' : 'mismatched';
+      const topProfile = selected.profile;
       return {
         ...lead,
         socialDiscovery: {
@@ -299,6 +324,12 @@ export async function enrichLeadWithSocialPresence(lead: RawLeadData): Promise<R
           instagramFollowerEstimate: topProfile.instagramFollowerEstimate,
           hasLinktree: topProfile.hasLinktree,
           discoverySource: 'geoapify',
+          identityStatus,
+          identityConfidence,
+          identityEvidence: [
+            'Profile was found through a business-name and city search',
+            selected.nameMatch ? 'Search result name is consistent with the lead name' : 'Only weak name-token overlap found; ownership is unverified',
+          ],
         },
       };
     }

@@ -5,6 +5,14 @@ import { logger } from './logger';
 import { InstagramProfileData } from './apifySocialClient';
 
 let hasLoggedNotInstalledWarning = false;
+const profileCache = new Map<string, { expiresAt: number; value: InstagramProfileData | null }>();
+
+function cacheTtlMs(success: boolean): number {
+  const configuredDays = Number(process.env.INSTALOADER_CACHE_DAYS || 7);
+  const successTtl = Math.max(1, Number.isFinite(configuredDays) ? configuredDays : 7) * 24 * 60 * 60 * 1000;
+  const failureTtl = Math.max(15, Number(process.env.INSTALOADER_FAILURE_COOLDOWN_MINUTES || 360)) * 60 * 1000;
+  return success ? successTtl : failureTtl;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -30,6 +38,12 @@ export async function scrapeInstagramProfileLocal(
 
   if (!cleanUsername) return null;
 
+  const cacheKey = cleanUsername.toLowerCase();
+  const cached = profileCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value ? { ...cached.value } : null;
+  }
+
   const scriptPath = path.join(process.cwd(), 'scripts', 'instaloaderFetch.py');
   const sessionFile = process.env.INSTALOADER_SESSION_FILE?.trim();
   const args = [scriptPath, cleanUsername];
@@ -41,8 +55,10 @@ export async function scrapeInstagramProfileLocal(
   const pythonExecutable = fs.existsSync(venvPython) ? venvPython : 'python3';
 
   let profileData: InstagramProfileData | null = null;
+  let attempted = false;
 
   try {
+    attempted = true;
     const rawOutput = await new Promise<string>((resolve, reject) => {
       child_process.execFile(
         pythonExecutable,
@@ -105,8 +121,10 @@ export async function scrapeInstagramProfileLocal(
     // Fixed delay of 3-5 seconds after each call completes (before returning) to space out
     // consecutive requests within a batch and reduce rate-limit / account-risk exposure.
     // NOTE: This delay is intentional and should NOT be removed to "speed things up."
-    await sleep(3500);
+    if (attempted) await sleep(Number(process.env.INSTALOADER_MIN_DELAY_MS || 3500));
   }
+
+  profileCache.set(cacheKey, { expiresAt: Date.now() + cacheTtlMs(Boolean(profileData)), value: profileData });
 
   return profileData;
 }
