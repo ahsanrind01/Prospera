@@ -123,6 +123,17 @@ export type OutreachChannel = 'whatsapp' | 'email';
 
 export type OutreachConsentStatus = 'unknown' | 'opted_in' | 'opted_out';
 
+export type ContactVerificationStatus = 'missing' | 'present_unverified' | 'syntactically_valid' | 'operator_verified';
+
+export interface ContactVerification {
+  phone: ContactVerificationStatus;
+  email: ContactVerificationStatus;
+  whatsapp: ContactVerificationStatus;
+  hasUsablePath: boolean;
+  hasActuallyVerifiedPath: boolean;
+  reason: string;
+}
+
 export interface OutreachContactControl {
   contactKey: string;
   channel: OutreachChannel;
@@ -299,6 +310,18 @@ export interface RawLeadData {
   discoveryEvidence?: string[];
   geographyStatus?: 'verified' | 'unverified' | 'outside_requested_area';
   sourceOverlapCount?: number;
+  socialLinks?: Array<{
+    platform: 'facebook' | 'instagram' | 'tiktok' | 'youtube' | 'x' | 'linkedin';
+    url: string;
+    source: 'directory' | 'website' | 'search';
+  }>;
+  businessFreshness?: {
+    status: 'recently_opened' | 'established' | 'unknown';
+    score: number | null;
+    evidence: string[];
+    observedAt: string;
+    source: 'apify_google_maps' | 'inferred_review_history' | 'unknown';
+  };
   sourceObservations?: LeadSourceObservation[];
   identityReconciliation?: IdentityReconciliation;
   prequalificationScore?: number;
@@ -321,6 +344,7 @@ export interface RawLeadData {
     identityEvidence?: string[];
     scrapedAt?: string;
   };
+  contactVerification?: ContactVerification;
   publicReviewSnippets?: PublicReviewSnippet[];
 }
 
@@ -383,6 +407,9 @@ export interface EnrichmentOutput {
   /** Security telemetry for manual review; never a sales signal. */
   promptInjectionDetected?: boolean;
   securityWarnings?: string[];
+  contentLanguage?: 'english' | 'mixed' | 'non_english_or_unknown';
+  featureDetectionConfidence?: number;
+  featureDetectionWarning?: string;
 }
 
 export type ConversionOpportunityType =
@@ -442,6 +469,9 @@ export interface ReviewIntelligence {
   injectionWarnings: number;
   observedAt: string;
   source: 'apify_google_maps' | 'website' | 'search' | 'operator';
+  languageCoverage: 'english' | 'mixed' | 'non_english_or_unknown';
+  coverageConfidence: number;
+  interpretationWarning?: string;
 }
 
 export interface DigitalPainSignal {
@@ -551,6 +581,7 @@ export interface ScoringDimension {
   reasoning: string;
   evidence: string[];
   confidence: 'low' | 'medium' | 'high';
+  evidenceClaimIds?: string[];
 }
 
 export interface ScoringBreakdown {
@@ -587,7 +618,10 @@ export interface ScoringOutput {
   priority: SalesPriority;   // P1 | P2 | P3 | P4 | REJECT
   reasoning: string;
   industryProfile?: string;  // e.g. "roof" | "dental" | "cafe" | "law" | "hotel"
+  seasonality?: { month: number; inSeason: boolean; adjustment: number; evidence: string };
+  freshnessAdjustment?: number;
   truthClaimIds?: string[];
+  evidenceWarnings?: string[];
 }
 
 export interface ArbiterOutput {

@@ -67,6 +67,10 @@ export interface GoldenLabels {
     provisional: boolean;
     sourceSnapshotId: string;
   };
+  /** Groups controlled variants of the same synthetic business. */
+  scenarioGroupId?: string;
+  scenarioVariant?: string;
+  scenarioPurpose?: string;
   ablationTarget?: GoldenAblationTarget;
   dedupeInfo?: GoldenDedupeInfo;
 }

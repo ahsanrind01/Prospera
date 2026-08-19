@@ -247,6 +247,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         (lead.raw.phone && lead.raw.phone.toLowerCase().includes(query)) ||
         (lead.raw.website && lead.raw.website.toLowerCase().includes(query)) ||
         (lead.raw.socialProfile?.handle && lead.raw.socialProfile.handle.toLowerCase().includes(query)) ||
+        lead.raw.socialLinks?.some((link) => link.url.toLowerCase().includes(query) || link.platform.includes(query)) ||
         (lead.raw.socialDiscovery?.instagramHandle && lead.raw.socialDiscovery.instagramHandle.toLowerCase().includes(query)) ||
         (lead.buyerIntelligence?.likelyDecisionMakerRole && lead.buyerIntelligence.likelyDecisionMakerRole.toLowerCase().includes(query)) ||
         (lead.buyerIntelligence?.strongestSalesAngle && lead.buyerIntelligence.strongestSalesAngle.toLowerCase().includes(query));
@@ -268,7 +269,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
 
       const confidence = lead.scoring?.evidenceConfidence ?? 0;
       const matchesConfidence = confidenceFilter === 'all' || (confidenceFilter === 'high' ? confidence >= 70 : confidence < 70);
-      const hasContact = Boolean(lead.raw.phone || lead.raw.website || lead.raw.socialProfile?.handle || lead.raw.socialDiscovery?.instagramHandle);
+      const hasContact = Boolean(lead.raw.phone || lead.raw.website || lead.raw.socialLinks?.length || lead.raw.socialProfile?.handle || lead.raw.socialDiscovery?.instagramHandle);
       const matchesContact = contactFilter === 'all' || (contactFilter === 'ready' ? hasContact : !hasContact);
       const matchesDisagreement = !disagreementOnly || Boolean(lead.arbiter && !lead.arbiter.agrees);
 
@@ -773,6 +774,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                                 <Instagram className="h-2.5 w-2.5" /> Social
                               </span>
                             )}
+                            {lead.raw.socialLinks?.map((link) => (
+                              <a key={`${link.platform}:${link.url}`} href={link.url} target="_blank" rel="noreferrer" className="px-1.5 py-0.5 rounded-full bg-[#FCE7F3] text-[#BE185D] border border-[#FBCFE8] flex items-center gap-0.5 font-medium" title={`Directory ${link.platform} page`}>
+                                {link.platform === 'facebook' ? 'Facebook' : link.platform.charAt(0).toUpperCase() + link.platform.slice(1)}
+                              </a>
+                            ))}
                             {lead.enrichment?.websiteQuality && (
                               <span
                                 className={`px-2 py-0.5 rounded-full capitalize font-medium ${

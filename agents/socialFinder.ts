@@ -96,16 +96,16 @@ function parseDuckDuckGoResults(html: string): ExtractedSocialProfile[] {
 }
 
 /**
- * Executes fallback search query via secondary providers for social profile discovery.
+ * Executes fallback search through SerpAPI for social profile discovery.
  */
 async function fetchSecondarySocialFallback(query: string): Promise<ExtractedSocialProfile[]> {
   const serpApiKey = process.env.SERPAPI_KEY;
-  const bingKey = process.env.BING_SEARCH_KEY;
+  const engine = process.env.SERPAPI_ENGINE === 'bing' ? 'bing' : 'google';
 
   if (serpApiKey && serpApiKey !== 'YOUR_SERPAPI_KEY') {
     try {
       logger.info({ query }, '[SocialFinder] Attempting secondary social search fallback via SerpAPI');
-      const res = await fetch(`https://serpapi.com/search.json?q=${encodeURIComponent(query)}&api_key=${serpApiKey}&engine=google`);
+      const res = await fetch(`https://serpapi.com/search.json?q=${encodeURIComponent(query)}&api_key=${serpApiKey}&engine=${engine}`);
       if (res.ok) {
         const data = await res.json() as any;
         const profiles: ExtractedSocialProfile[] = [];
@@ -121,29 +121,8 @@ async function fetchSecondarySocialFallback(query: string): Promise<ExtractedSoc
     } catch (err: any) {
       logger.warn({ err: err.message, query }, '[SocialFinder] SerpAPI fallback social search failed');
     }
-  } else if (bingKey && bingKey !== 'YOUR_BING_SEARCH_KEY') {
-    try {
-      logger.info({ query }, '[SocialFinder] Attempting secondary social search fallback via Bing API');
-      const res = await fetch(`https://api.bing.microsoft.com/v7.0/search?q=${encodeURIComponent(query)}`, {
-        headers: { 'Ocp-Apim-Subscription-Key': bingKey },
-      });
-      if (res.ok) {
-        const data = await res.json() as any;
-        const profiles: ExtractedSocialProfile[] = [];
-        if (data.webPages && Array.isArray(data.webPages.value)) {
-          for (const item of data.webPages.value) {
-            const rawHtml = `${item.name || ''} ${item.url || ''} ${item.snippet || ''}`;
-            const parsed = parseDuckDuckGoResults(rawHtml);
-            profiles.push(...parsed);
-          }
-        }
-        return profiles;
-      }
-    } catch (err: any) {
-      logger.warn({ err: err.message, query }, '[SocialFinder] Bing fallback social search failed');
-    }
   } else {
-    logger.info('[SocialFinder] Secondary search provider (SERPAPI_KEY/BING_SEARCH_KEY) not configured; fallback search unavailable');
+    logger.info('[SocialFinder] SerpAPI fallback unavailable; SERPAPI_KEY is not configured');
   }
 
   return [];

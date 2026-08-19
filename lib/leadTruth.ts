@@ -25,6 +25,17 @@ function claimId(leadId: string, predicate: string, value: unknown, sourceUrl: s
   return `truth_${digest}`;
 }
 
+function defaultExpiry(predicate: string, sourceKind: LeadTruthSourceKind, observedAt: string): string | null {
+  if (sourceKind === 'operator') return null;
+  const days = predicate === 'phone_number' ? 90
+    : predicate === 'official_website' || predicate === 'website_existence' ? 60
+      : predicate === 'website_audit_score' || predicate === 'booking_capability' || predicate === 'mobile_optimization' ? 30
+        : predicate === 'review_intelligence' || predicate === 'customer_pain_opportunity' ? 60
+          : predicate === 'social_identity_status' || predicate === 'detected_social_platforms' ? 30
+            : 180;
+  return new Date(new Date(observedAt).getTime() + days * 86400000).toISOString();
+}
+
 export function makeTruthClaim(input: {
   leadId: string;
   domain: LeadTruthDomain;
@@ -55,7 +66,7 @@ export function makeTruthClaim(input: {
     confidence: input.confidence || { level: 'medium', score: null },
     detector: input.detector || null,
     contentTrust: input.contentTrust || 'trusted_metadata',
-    expiresAt: input.expiresAt || null,
+    expiresAt: input.expiresAt === undefined ? defaultExpiry(input.predicate, input.sourceKind, observedAt) : input.expiresAt,
     status: 'active',
   };
 }
@@ -79,6 +90,7 @@ export function buildLeadTruthClaims(leadId: string, raw: RawLeadData, enrichmen
 
   if (!enrichment) return claims;
   const websiteUrl = raw.website || null;
+  if (enrichment.detectedEmail) add({ domain: 'contact', predicate: 'email_address', value: enrichment.detectedEmail, sourceKind: 'website', sourceUrl: websiteUrl, observation: 'Email address was extracted from the inspected business website.', confidence: { level: 'medium', score: 0.8 }, detector: 'email_extractor', contentTrust: 'untrusted_page_content' });
   add({ domain: 'website', predicate: 'website_existence', value: enrichment.websiteExistenceStatus || (enrichment.hasWebsite ? 'exists' : 'none'), sourceKind: 'website', sourceUrl: websiteUrl, observation: enrichment.summary || 'Website existence was assessed during enrichment.', confidence: { level: enrichment.websiteExistenceStatus === 'js_rendered_uncertain' ? 'low' : 'medium', score: null }, detector: 'website_enrichment', contentTrust: 'untrusted_page_content' });
   add({ domain: 'website', predicate: 'website_quality', value: enrichment.websiteQuality, sourceKind: 'website', sourceUrl: websiteUrl, observation: `Website quality was classified as "${enrichment.websiteQuality}" during the website audit.`, confidence: { level: 'medium', score: null }, detector: 'website_enrichment', contentTrust: 'untrusted_page_content' });
   if (enrichment.websiteAudit) add({ domain: 'website', predicate: 'website_audit_score', value: enrichment.websiteAudit.score, sourceKind: 'website', sourceUrl: websiteUrl, observation: `Deterministic website audit scored ${enrichment.websiteAudit.score}/100 with ${enrichment.websiteAudit.coverage}% evidence coverage. Deficiencies: ${enrichment.websiteAudit.deficiencies.join('; ') || 'none observed'}.`, confidence: { level: enrichment.websiteAudit.coverage >= 70 ? 'high' : 'medium', score: enrichment.websiteAudit.coverage / 100 }, detector: 'website_audit_score', contentTrust: 'untrusted_page_content' });
@@ -91,9 +103,51 @@ export function buildLeadTruthClaims(leadId: string, raw: RawLeadData, enrichmen
   if (enrichment.sslStatus) add({ domain: 'technology', predicate: 'ssl_status', value: enrichment.sslStatus, sourceKind: 'website', sourceUrl: websiteUrl, observation: `SSL status was detected as "${enrichment.sslStatus}".`, confidence: { level: 'high', score: null }, detector: 'ssl_detector', contentTrust: 'untrusted_page_content' });
   if (enrichment.mobileDetectionStatus || enrichment.mobileOptimizedHint !== undefined) add({ domain: 'technology', predicate: 'mobile_optimization', value: enrichment.mobileDetectionStatus || (enrichment.mobileOptimizedHint ? 'responsive' : 'not_detected'), sourceKind: 'website', sourceUrl: websiteUrl, observation: 'Mobile optimization was assessed from the captured website.', confidence: { level: enrichment.mobileDetectionStatus === 'uncertain' ? 'low' : 'medium', score: null }, detector: 'mobile_detector', contentTrust: 'untrusted_page_content' });
   if (enrichment.detectedSocials?.length) add({ domain: 'social', predicate: 'detected_social_platforms', value: enrichment.detectedSocials, sourceKind: 'social', sourceUrl: enrichment.socialAudit?.externalUrl || websiteUrl, observation: `Detected social platforms: ${enrichment.detectedSocials.join(', ')}.`, confidence: { level: 'medium', score: null }, contentTrust: 'untrusted_page_content' });
+  if (enrichment.detectedAdSpend) add({ domain: 'commercial', predicate: 'marketing_instrumentation', value: true, sourceKind: 'website', sourceUrl: websiteUrl, observation: 'Marketing or advertising instrumentation was detected during the website audit.', confidence: { level: 'medium', score: 0.7 }, detector: 'marketing_instrumentation_detector', contentTrust: 'untrusted_page_content' });
+  if (enrichment.hiringSignal) add({ domain: 'commercial', predicate: 'hiring_signal', value: true, sourceKind: 'search', sourceUrl: directoryUrl, observation: 'A hiring or recruiting signal was detected for the business.', confidence: { level: 'medium', score: 0.65 }, detector: 'hiring_signal_detector', contentTrust: 'untrusted_page_content' });
   return claims;
 }
 
 export function activeTruthClaims(claims: LeadTruthClaim[], now = new Date()): LeadTruthClaim[] {
   return claims.filter((claim) => claim.status === 'active' && (!claim.expiresAt || new Date(claim.expiresAt).getTime() >= now.getTime()));
+}
+
+const corroborationRules: Record<string, { minSources: number; sourceTypes: LeadTruthSourceKind[] }> = {
+  phone_number: { minSources: 2, sourceTypes: ['directory', 'website', 'social'] },
+  official_website: { minSources: 2, sourceTypes: ['directory', 'social', 'search'] },
+  business_name: { minSources: 2, sourceTypes: ['directory', 'website', 'social', 'search'] },
+};
+
+function sameClaimValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Reports corroboration without treating copied sources as independent. */
+export function assessClaimCorroboration(claim: LeadTruthClaim, allClaims: LeadTruthClaim[]) {
+  const rule = corroborationRules[claim.predicate];
+  if (!rule) return { required: false, corroborated: true, supportingClaims: [], confidence: claim.confidence.score ?? 0.5 };
+  const sources = new Set<LeadTruthSourceKind>([claim.source.kind]);
+  const supportingClaims = allClaims.filter((candidate) =>
+    candidate.id !== claim.id &&
+    candidate.status === 'active' &&
+    candidate.predicate === claim.predicate &&
+    sameClaimValue(candidate.value, claim.value) &&
+    rule.sourceTypes.includes(candidate.source.kind) &&
+    !sources.has(candidate.source.kind)
+  );
+  supportingClaims.forEach((candidate) => sources.add(candidate.source.kind));
+  const corroborated = sources.size >= rule.minSources;
+  return {
+    required: true,
+    corroborated,
+    supportingClaims,
+    confidence: Math.min(0.99, (claim.confidence.score ?? 0.5) + Math.max(0, sources.size - 1) * 0.15),
+  };
+}
+
+export function hasStaleCriticalEvidence(raw: RawLeadData, now = new Date(), maxAgeDays = 90): boolean {
+  const observations = raw.sourceObservations || [];
+  if (!observations.length) return false;
+  const cutoff = now.getTime() - maxAgeDays * 86400000;
+  return observations.some((observation) => Date.parse(observation.observedAt) < cutoff);
 }

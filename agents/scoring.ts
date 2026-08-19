@@ -9,6 +9,7 @@ import {
 } from '../src/types';
 import { getIndustryProfile } from '../lib/industryProfiles';
 import { computeWeightedTotal } from '../lib/scoringMath';
+import { applyScoreCap, applyScoringGuardrails, isGovOrEnterprise } from '../lib/scoringGuardrails';
 import { Type } from '@google/genai';
 
 function clamp(val: any, min: number, max: number, fallback: number = min): number {
@@ -29,7 +30,7 @@ export function calculateEvidenceConfidence(
   let confidence = 0;
 
   // 1. Verified website audit & existence (up to 25 pts)
-  if (enrichment.websiteExistenceStatus === 'js_rendered_uncertain') {
+  if (['js_rendered_uncertain', 'inaccessible'].includes(enrichment.websiteExistenceStatus || '')) {
     // Unverifiable site due to bot protection or JS rendering — do not award verified website confidence
   } else if (enrichment.hasWebsite && enrichment.websiteQuality !== 'none') {
     confidence += 25;
@@ -255,6 +256,7 @@ ENRICHMENT FINDINGS:
 - Conversion Opportunities: ${enrichment.conversionOpportunities?.map((item) => `${item.title} (${item.severity}) — ${item.evidence.join('; ')}`).join(' | ') || 'none detected'}
 - Customer Pain Opportunity: ${enrichment.digitalPainOpportunity ? `${enrichment.digitalPainOpportunity.score}/100 (${enrichment.digitalPainOpportunity.corroborated ? 'corroborated' : 'review evidence only'})` : 'not available'}
 - Customer Intent Signals: ${enrichment.customerIntentSignals?.map((item) => `${item.intent} (${item.confidence}) — ${item.capabilityGap}`).join(' | ') || 'none observed'}
+- Business Freshness: ${lead.businessFreshness ? `${lead.businessFreshness.status} (${lead.businessFreshness.score ?? 'unknown'}/100) — ${lead.businessFreshness.evidence.join('; ')}` : 'unknown'}
 - SSL: ${enrichment.sslStatus || 'none'}
 - Mobile Optimized: ${enrichment.mobileOptimizedHint ? 'Yes' : 'No'}
 - Booking/Payment Present: ${enrichment.hasBookingOrPayment ? 'Yes' : 'No'}
@@ -321,95 +323,92 @@ TASK:
 
   // Missing model output is not evidence. Default every dimension to zero so
   // malformed/partial responses cannot manufacture a middling opportunity.
-  const webOpp = enrichment.websiteAudit
-    ? Math.round(((100 - enrichment.websiteAudit.score) / 100) * 25)
-    : clamp(rawResult.websiteOpportunity?.score, 0, 25, 0);
+  const webOpp = clamp(rawResult.websiteOpportunity?.score, 0, 25, 0);
   const commVal = clamp(rawResult.commercialValue?.score, 0, 20, 0);
-  const payAbil = clamp(rawResult.abilityToPay?.score, 0, 15, 0);
-  const buyTiming = clamp(rawResult.buyingIntentTiming?.score, 0, 15, 0);
+  let payAbil = clamp(rawResult.abilityToPay?.score, 0, 15, 0);
+  let buyTiming = clamp(rawResult.buyingIntentTiming?.score, 0, 15, 0);
   const directReach = clamp(rawResult.reachability?.score, 0, 10, 0);
   const dmAccess = clamp(rawResult.decisionMakerAccess?.score, 0, 10, 0);
   const srvFit = clamp(rawResult.serviceFit?.score, 0, 5, 0);
 
+  const currentMonth = new Date().getMonth() + 1;
+  const inSeason = Boolean(profile?.timingSeasonality?.includes(currentMonth));
+  const guarded = applyScoringGuardrails(lead, enrichment, {
+    websiteOpportunity: webOpp,
+    commercialValue: commVal,
+    abilityToPay: payAbil,
+    buyingIntentTiming: buyTiming,
+    reachability: directReach,
+    decisionMakerAccess: dmAccess,
+    serviceFit: srvFit,
+  }, profile);
+  const freshnessAdjustment = lead.businessFreshness?.status === 'recently_opened' ? 3 : 0;
+
   // Apply Dynamic Industry Rubric Weights
   let totalScore = computeWeightedTotal(
     {
-      websiteOpportunity: webOpp,
-      commercialValue: commVal,
-      abilityToPay: payAbil,
-      buyingIntentTiming: buyTiming,
-      reachability: directReach,
-      decisionMakerAccess: dmAccess,
-      serviceFit: srvFit,
+      websiteOpportunity: guarded.websiteOpportunity,
+      commercialValue: guarded.commercialValue,
+      abilityToPay: guarded.abilityToPay,
+      buyingIntentTiming: guarded.buyingIntentTiming,
+      reachability: guarded.reachability,
+      decisionMakerAccess: guarded.decisionMakerAccess,
+      serviceFit: guarded.serviceFit,
     },
     profile
   );
 
   // Enforce Hard Deterministic Guardrails
-  const isGovOrEnterprise =
-    (lead.category && /government|court|municipal|public authority|agency/i.test(lead.category)) ||
-    /government|court|county|municipal|public school|state school|school board|board of education|ministry|department of education/i.test(lead.name) ||
-    lead.commercialEligibility === 'excluded' ||
-    lead.entityType === 'government_entity' ||
-    lead.entityType === 'public_institution' ||
-    lead.entityType === 'nonprofit';
-
-  if (isGovOrEnterprise || srvFit <= 1) {
-    totalScore = Math.min(totalScore, 20);
-  } else if (webOpp <= 4) {
-    totalScore = Math.min(totalScore, 35);
-  }
-
-  totalScore = Math.max(0, Math.min(100, totalScore));
+  totalScore = applyScoreCap(totalScore, lead, guarded);
 
   const evidenceConfidence = calculateEvidenceConfidence(lead, enrichment, buyerIntelligence);
-  const priority = calculateSalesPriority(totalScore, evidenceConfidence, isGovOrEnterprise);
+  const priority = calculateSalesPriority(totalScore, evidenceConfidence, isGovOrEnterprise(lead));
 
   const breakdown: ScoringBreakdown = {
     websiteOpportunity: {
-      score: webOpp,
+      score: guarded.websiteOpportunity,
       max: 25,
       reasoning: rawResult.websiteOpportunity?.reasoning || 'Evaluated digital gap.',
       evidence: Array.isArray(rawResult.websiteOpportunity?.evidence) ? rawResult.websiteOpportunity.evidence : [],
       confidence: rawResult.websiteOpportunity?.confidence || 'low',
     },
     commercialValue: {
-      score: commVal,
+      score: guarded.commercialValue,
       max: 20,
       reasoning: rawResult.commercialValue?.reasoning || 'Evaluated commercial value.',
       evidence: Array.isArray(rawResult.commercialValue?.evidence) ? rawResult.commercialValue.evidence : [],
       confidence: rawResult.commercialValue?.confidence || 'low',
     },
     abilityToPay: {
-      score: payAbil,
+      score: guarded.abilityToPay,
       max: 15,
       reasoning: rawResult.abilityToPay?.reasoning || 'Evaluated ability to pay.',
       evidence: Array.isArray(rawResult.abilityToPay?.evidence) ? rawResult.abilityToPay.evidence : [],
       confidence: rawResult.abilityToPay?.confidence || 'low',
     },
     buyingIntentTiming: {
-      score: buyTiming,
+      score: guarded.buyingIntentTiming,
       max: 15,
       reasoning: rawResult.buyingIntentTiming?.reasoning || 'Evaluated buying intent and timing.',
       evidence: Array.isArray(rawResult.buyingIntentTiming?.evidence) ? rawResult.buyingIntentTiming.evidence : [],
       confidence: rawResult.buyingIntentTiming?.confidence || 'low',
     },
     reachability: {
-      score: directReach,
+      score: guarded.reachability,
       max: 10,
       reasoning: rawResult.reachability?.reasoning || 'Evaluated contact reachability.',
       evidence: Array.isArray(rawResult.reachability?.evidence) ? rawResult.reachability.evidence : [],
       confidence: rawResult.reachability?.confidence || 'low',
     },
     decisionMakerAccess: {
-      score: dmAccess,
+      score: guarded.decisionMakerAccess,
       max: 10,
       reasoning: rawResult.decisionMakerAccess?.reasoning || 'Evaluated decision-maker access.',
       evidence: Array.isArray(rawResult.decisionMakerAccess?.evidence) ? rawResult.decisionMakerAccess.evidence : [],
       confidence: rawResult.decisionMakerAccess?.confidence || 'low',
     },
     serviceFit: {
-      score: srvFit,
+      score: guarded.serviceFit,
       max: 5,
       reasoning: rawResult.serviceFit?.reasoning || 'Evaluated agency service fit.',
       evidence: Array.isArray(rawResult.serviceFit?.evidence) ? rawResult.serviceFit.evidence : [],
@@ -419,20 +418,20 @@ TASK:
 
   return {
     // Legacy 5-dimension mappings for 100% backward compatibility
-    needScore: Math.round((webOpp / 25) * 35),
-    viabilityScore: Math.min(20, payAbil + Math.round((commVal / 20) * 5)),
-    reachabilityScore: Math.round((directReach / 10) * 15),
-    fitScore: Math.min(15, srvFit * 2 + Math.round((dmAccess / 10) * 5)),
-    timingScore: buyTiming,
+    needScore: Math.round((guarded.websiteOpportunity / 25) * 35),
+    viabilityScore: Math.min(20, guarded.abilityToPay + Math.round((guarded.commercialValue / 20) * 5)),
+    reachabilityScore: Math.round((guarded.reachability / 10) * 15),
+    fitScore: Math.min(15, guarded.serviceFit * 2 + Math.round((guarded.decisionMakerAccess / 10) * 5)),
+    timingScore: guarded.buyingIntentTiming,
 
     // 7-Dimension 100-Point Sales Opportunity Model
-    websiteOpportunityScore: webOpp,
-    commercialValueScore: commVal,
-    abilityToPayScore: payAbil,
-    buyingIntentTimingScore: buyTiming,
-    directReachabilityScore: directReach,
-    decisionMakerAccessScore: dmAccess,
-    serviceFitScore: srvFit,
+    websiteOpportunityScore: guarded.websiteOpportunity,
+    commercialValueScore: guarded.commercialValue,
+    abilityToPayScore: guarded.abilityToPay,
+    buyingIntentTimingScore: guarded.buyingIntentTiming,
+    directReachabilityScore: guarded.reachability,
+    decisionMakerAccessScore: guarded.decisionMakerAccess,
+    serviceFitScore: guarded.serviceFit,
 
     breakdown,
     score: totalScore,
@@ -440,6 +439,15 @@ TASK:
     confidenceSemantics: 'evidence_strength_uncalibrated',
     priority,
     industryProfile: profile ? profile.categoryKeywords[0] : undefined,
+    seasonality: profile?.timingSeasonality ? {
+      month: currentMonth,
+      inSeason,
+      adjustment: profile?.timingSeasonality ? (inSeason ? 2 : -2) : 0,
+      evidence: inSeason
+        ? `Current month ${currentMonth} is in the profile's buying season.`
+        : `Current month ${currentMonth} is outside the profile's defined buying season.`,
+    } : undefined,
+    freshnessAdjustment,
     reasoning: rawResult.overallReasoning || 'Evaluated 100-point sales opportunity model.',
   };
 }

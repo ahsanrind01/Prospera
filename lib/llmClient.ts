@@ -124,7 +124,7 @@ export class LLMClient {
     schema?: Record<string, unknown>,
     options?: LLMGenerateOptions
   ): Promise<T> {
-    const model = options?.model || process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+    const model = options?.model || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
     const systemInstruction = `${options?.systemInstruction ||
       `You are the ${agentName.toUpperCase()} agent in a multi-agent business development orchestration system named Prospera. Always respond with strictly valid JSON matching the requested schema. Do not output markdown code blocks or explanations outside the JSON.`}
 

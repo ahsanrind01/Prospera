@@ -59,6 +59,9 @@
         "sourceSnapshotId": { "type": "string" }
       }
     },
+    "scenarioGroupId": { "type": "string" },
+    "scenarioVariant": { "type": "string" },
+    "scenarioPurpose": { "type": "string" },
     "ablationTarget": {
       "type": "string",
       "enum": ["arbiter", "buyer_intelligence", "social_enrichment", "web_search", "eligibility", "deduplication", "full_system"]

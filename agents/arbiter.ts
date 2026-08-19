@@ -2,6 +2,7 @@ import { LLMClient } from '../lib/llmClient';
 import { logger } from '../lib/logger';
 import { getIndustryProfile } from '../lib/industryProfiles';
 import { computeWeightedTotal } from '../lib/scoringMath';
+import { applyScoreCap, applyScoringGuardrails, isGovOrEnterprise } from '../lib/scoringGuardrails';
 import {
   ArbiterOutput,
   EnrichmentOutput,
@@ -63,13 +64,13 @@ LEAD DATA:
 - Name: ${lead.name}
 - Category: ${lead.category || 'Local Business'}
 - Entity Type: ${lead.entityType || 'unknown'}
-- Commercial Eligibility: ${lead.commercialEligibility || 'unknown'} (${lead.eligibilityConfidence ?? 0}% confidence)
-- Eligibility Reasons: ${(lead.eligibilityReasons || []).join('; ') || 'None recorded'}
 - Address: ${lead.address || 'Unspecified'}
 - Contact info: Phone: ${lead.phone || 'None'}, Email: ${enrichment.detectedEmail || 'None'}
 - Reviews & Reputation: ${popSignal}
 - Website Existence: ${enrichment.hasWebsite ? 'YES' : 'NO (or broken/missing)'}
 - Quality & SSL: ${enrichment.websiteQuality || 'unknown'} (${enrichment.sslStatus || 'unknown'})
+- Deterministic Website Audit: ${enrichment.websiteAudit ? `${enrichment.websiteAudit.score}/100, coverage ${enrichment.websiteAudit.coverage}%` : 'not available'}
+- Audit deficiencies: ${enrichment.websiteAudit?.deficiencies.join('; ') || 'none recorded'}
 - Mobile Optimized: ${enrichment.mobileOptimizedHint ? 'YES' : 'NO'}
 - Key Signals:
 ${enrichment.signals.map((s) => `  * ${s}`).join('\n')}
@@ -130,8 +131,7 @@ export async function runArbiterAgent(
   // Pass 1: Blind scoring (structurally independent, prevents prompt anchoring)
   const blind = await runBlindArbiterScoring(lead, enrichment);
 
-  let blindTotal = computeWeightedTotal(
-    {
+  const blindGuarded = applyScoringGuardrails(lead, enrichment, {
       websiteOpportunity: blind.websiteOpportunityScore,
       commercialValue: blind.commercialValueScore,
       abilityToPay: blind.abilityToPayScore,
@@ -139,24 +139,8 @@ export async function runArbiterAgent(
       reachability: blind.directReachabilityScore,
       decisionMakerAccess: blind.decisionMakerAccessScore,
       serviceFit: blind.serviceFitScore,
-    },
-    profile
-  );
-
-  const isGovOrEnterprise =
-    (lead.category && /government|court|municipal|public authority|agency/i.test(lead.category)) ||
-    /government|court|county|municipal|public school|state school|school board|board of education|ministry|department of education/i.test(lead.name) ||
-    lead.commercialEligibility === 'excluded' ||
-    lead.entityType === 'government_entity' ||
-    lead.entityType === 'public_institution' ||
-    lead.entityType === 'nonprofit';
-
-  if (isGovOrEnterprise || blind.serviceFitScore <= 1) {
-    blindTotal = Math.min(blindTotal, 20);
-  } else if (blind.websiteOpportunityScore <= 4) {
-    blindTotal = Math.min(blindTotal, 35);
-  }
-  blindTotal = Math.max(0, Math.min(100, blindTotal));
+    }, profile);
+  const blindTotal = applyScoreCap(computeWeightedTotal(blindGuarded, profile), lead, blindGuarded);
 
   // Deterministic non-LLM sanity check: verify Scoring agent's reported score matches computeWeightedTotal.
   // This is corrective, not merely diagnostic: arithmetic drift must not survive
@@ -172,8 +156,7 @@ export async function runArbiterAgent(
     scoring.decisionMakerAccessScore !== undefined &&
     scoring.serviceFitScore !== undefined
   ) {
-    let expectedScoringTotal = computeWeightedTotal(
-      {
+    const scoringGuarded = applyScoringGuardrails(lead, enrichment, {
         websiteOpportunity: scoring.websiteOpportunityScore,
         commercialValue: scoring.commercialValueScore,
         abilityToPay: scoring.abilityToPayScore,
@@ -181,16 +164,8 @@ export async function runArbiterAgent(
         reachability: scoring.directReachabilityScore,
         decisionMakerAccess: scoring.decisionMakerAccessScore,
         serviceFit: scoring.serviceFitScore,
-      },
-      profile
-    );
-
-    if (isGovOrEnterprise || scoring.serviceFitScore <= 1) {
-      expectedScoringTotal = Math.min(expectedScoringTotal, 20);
-    } else if (scoring.websiteOpportunityScore <= 4) {
-      expectedScoringTotal = Math.min(expectedScoringTotal, 35);
-    }
-    expectedScoringTotal = Math.max(0, Math.min(100, expectedScoringTotal));
+      }, profile);
+    const expectedScoringTotal = applyScoreCap(computeWeightedTotal(scoringGuarded, profile), lead, scoringGuarded);
     arithmeticExpectedScore = expectedScoringTotal;
 
     if (Math.abs(scoring.score - expectedScoringTotal) > 1) {
@@ -221,13 +196,13 @@ Both your Blind Total and the Scoring Total are calculated using the unified wei
 ACTIVE PROFILE: ${profileInfo}
 
 YOUR INDEPENDENT BLIND SCORES:
-- Website Opportunity: ${blind.websiteOpportunityScore}/25
-- Commercial Value: ${blind.commercialValueScore}/20
-- Ability to Pay: ${blind.abilityToPayScore}/15
-- Buying Intent/Timing: ${blind.buyingIntentTimingScore}/15
-- Direct Reachability: ${blind.directReachabilityScore}/10
-- Decision-Maker Access: ${blind.decisionMakerAccessScore}/10
-- Service Fit: ${blind.serviceFitScore}/5
+- Website Opportunity: ${blindGuarded.websiteOpportunity}/25
+- Commercial Value: ${blindGuarded.commercialValue}/20
+- Ability to Pay: ${blindGuarded.abilityToPay}/15
+- Buying Intent/Timing: ${blindGuarded.buyingIntentTiming}/15
+- Direct Reachability: ${blindGuarded.reachability}/10
+- Decision-Maker Access: ${blindGuarded.decisionMakerAccess}/10
+- Service Fit: ${blindGuarded.serviceFit}/5
 (Your Industry-Weighted Blind Total: ${blindTotal}/100)
 
 SCORING AGENT'S EVALUATION:
@@ -313,7 +288,7 @@ SKEPTICAL AUDIT CRITERIA:
   const finalAgrees = agrees && !arithmeticMismatch;
   if (!finalAgrees) {
     adjustedScore = arithmeticMismatch && arithmeticExpectedScore !== null ? arithmeticExpectedScore : blindTotal;
-    adjustedPriority = calculateSalesPriority(adjustedScore, scoring.evidenceConfidence, isGovOrEnterprise);
+    adjustedPriority = calculateSalesPriority(adjustedScore, scoring.evidenceConfidence, isGovOrEnterprise(lead));
   }
 
   return {
@@ -332,10 +307,10 @@ SKEPTICAL AUDIT CRITERIA:
         ? 'Scoring total was corrected to the deterministic weighted sum before downstream ranking.'
         : result.reasoning ||
           (finalAgrees ? 'Validated 100-point sales opportunity model in independent audit.' : 'Adjusted score after independent comparison.'),
-    needScore: Math.round((blind.websiteOpportunityScore / 25) * 35),
-    viabilityScore: Math.min(20, blind.abilityToPayScore + Math.round((blind.commercialValueScore / 20) * 5)),
-    reachabilityScore: Math.round((blind.directReachabilityScore / 10) * 15),
-    fitScore: Math.min(15, blind.serviceFitScore * 2 + Math.round((blind.decisionMakerAccessScore / 10) * 5)),
-    timingScore: blind.buyingIntentTimingScore,
+    needScore: Math.round((blindGuarded.websiteOpportunity / 25) * 35),
+    viabilityScore: Math.min(20, blindGuarded.abilityToPay + Math.round((blindGuarded.commercialValue / 20) * 5)),
+    reachabilityScore: Math.round((blindGuarded.reachability / 10) * 15),
+    fitScore: Math.min(15, blindGuarded.serviceFit * 2 + Math.round((blindGuarded.decisionMakerAccess / 10) * 5)),
+    timingScore: blindGuarded.buyingIntentTiming,
   };
 }

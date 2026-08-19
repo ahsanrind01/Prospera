@@ -179,6 +179,15 @@ export const leadStatusTransitions = pgTable('lead_status_transitions', {
   index('lead_status_transitions_lead_time_idx').on(table.leadId, table.changedAt),
 ]);
 
+export const outreachAttempts = pgTable('outreach_attempts', {
+  idempotencyKey: text('idempotency_key').primaryKey(),
+  contactKey: text('contact_key').notNull(),
+  leadId: text('lead_id').notNull().references(() => leads.id),
+  channel: text('channel').notNull(),
+  status: text('status').notNull(),
+  createdAt: text('created_at').notNull(),
+});
+
 export const temporalSnapshots = pgTable('temporal_snapshots', {
   id: text('id').primaryKey(),
   leadId: text('lead_id').notNull().references(() => leads.id),

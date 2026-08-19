@@ -69,7 +69,8 @@ import path from 'path';
 /**
  * Runs the Apify Google Maps Scraper actor ("compass/crawler-google-places") with budget-safe options.
  * Returns dataset items along with actual run cost in USD.
- * Defaults to mocked fixture data ($0 cost) unless RUN_LIVE_APIFY_TESTS=true is explicitly set.
+ * Uses live Apify when APIFY_USE_MOCKS is not true and a usable token exists.
+ * RUN_LIVE_APIFY_TESTS can force live mode for integration tests.
  * Throws ApifyRunError on failure.
  */
 export async function runGoogleMapsActor(
@@ -77,9 +78,11 @@ export async function runGoogleMapsActor(
   city: string,
   maxResults: number
 ): Promise<ApifyRunResponse> {
+  const token = process.env.APIFY_API_TOKEN;
+  const hasUsableToken = Boolean(token && !/^YOUR_|^MY_|^your_|^my_/i.test(token.trim()));
   const isLiveTest =
     process.env.RUN_LIVE_APIFY_TESTS === 'true' ||
-    (process.env.NODE_ENV === 'production' && process.env.APIFY_USE_MOCKS !== 'true');
+    (process.env.APIFY_USE_MOCKS !== 'true' && hasUsableToken);
 
   if (!isLiveTest) {
     logger.info(
@@ -91,8 +94,36 @@ export async function runGoogleMapsActor(
       if (fs.existsSync(fixturePath)) {
         const raw = fs.readFileSync(fixturePath, 'utf-8');
         const items = JSON.parse(raw) as ApifyMapsResult[];
+        const normalizedCity = city.toLowerCase();
+        const cityItems = items.filter((item) => (item.address || item.formattedAddress || '').toLowerCase().includes(normalizedCity));
+        // The checked-in fixture is intentionally small and historically only
+        // covered Denver. Do not make every other local development search
+        // look broken by returning out-of-area records; provide a clearly
+        // synthetic, city-matching item instead. Live Apify behavior is
+        // unchanged, and the Finder's geographic validation still applies.
+        if (cityItems.length === 0) {
+          const fixtureCity = city.trim();
+          const slug = fixtureCity.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+          return {
+            results: [{
+              title: `${searchQuery} Mock Business`,
+              placeId: `mock_${slug}_${searchQuery.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+              address: `123 Main Street, ${fixtureCity}`,
+              phone: '+1 555-010-0199',
+              website: 'https://example.com/mock-business',
+              totalScore: 4.5,
+              reviewsCount: 25,
+              categories: [searchQuery],
+              businessStatus: 'OPERATIONAL',
+              url: `https://maps.google.com/?q=${encodeURIComponent(`${searchQuery} ${fixtureCity}`)}`,
+              isSynthetic: true,
+            }],
+            costUsd: 0,
+            provenance: { provider: 'apify', actorId: 'mock/google-maps', runId: null, datasetId: null, retrievedAt: new Date().toISOString() },
+          };
+        }
         return {
-          results: items.slice(0, maxResults),
+          results: cityItems.slice(0, maxResults),
           costUsd: 0,
           provenance: { provider: 'apify', actorId: 'mock/google-maps', runId: null, datasetId: null, retrievedAt: new Date().toISOString() },
         };
@@ -122,7 +153,6 @@ export async function runGoogleMapsActor(
     };
   }
 
-  const token = process.env.APIFY_API_TOKEN;
   const actorId = process.env.APIFY_GOOGLE_MAPS_ACTOR_ID || 'compass/crawler-google-places';
 
 

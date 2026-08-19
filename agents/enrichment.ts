@@ -49,6 +49,9 @@ export interface ScrapedSignals {
   socialPlatformCount: number;
   promptInjectionDetected?: boolean;
   securityWarnings?: string[];
+  contentLanguage?: 'english' | 'mixed' | 'non_english_or_unknown';
+  featureDetectionConfidence?: number;
+  featureDetectionWarning?: string;
 }
 
 function auditDimension(max: number, score: number, status: WebsiteAuditDimension['status'], confidence: WebsiteAuditDimension['confidence'], deficiencies: string[], evidence: string[]): WebsiteAuditDimension {
@@ -57,8 +60,8 @@ function auditDimension(max: number, score: number, status: WebsiteAuditDimensio
 
 /** Converts verified crawler observations into a transparent 100-point quality score. */
 export function buildWebsiteAuditScore(scraped: ScrapedSignals, scoredAt = new Date().toISOString()): WebsiteAuditScore {
-  const uncertain = scraped.websiteExistenceStatus === 'js_rendered_uncertain';
-  const unavailable = !scraped.fetchSucceeded || ['none', 'inaccessible', 'suspicious_domain'].includes(scraped.websiteExistenceStatus);
+  const uncertain = ['js_rendered_uncertain', 'inaccessible'].includes(scraped.websiteExistenceStatus);
+  const unavailable = ['none', 'suspicious_domain'].includes(scraped.websiteExistenceStatus);
   const unknown = (max: number, reason: string) => auditDimension(max, Math.round(max / 2), 'unknown', 'low', [reason], ['This dimension was not reliably measurable from the captured page']);
   const dimensions = {
     performance: unknown(10, 'Core Web Vitals and real-user performance were not measured'),
@@ -75,10 +78,15 @@ export function buildWebsiteAuditScore(scraped: ScrapedSignals, scoredAt = new D
     technicalHealth: unavailable ? auditDimension(6, 0, 'observed', 'high', ['Website is unreachable or technically unavailable'], ['Fetch did not complete successfully']) : uncertain ? unknown(6, 'Technical health could not be fully verified') : auditDimension(6, scraped.statusCode && scraped.statusCode < 400 ? 6 : 2, 'observed', 'high', scraped.statusCode && scraped.statusCode < 400 ? [] : [`HTTP status ${scraped.statusCode || 'unknown'}`], [`HTTP status ${scraped.statusCode || 'unknown'} and fetch success=${scraped.fetchSucceeded}`]),
   };
   const values = Object.values(dimensions);
-  const rawScore = values.reduce((sum, dimension) => sum + dimension.score, 0);
-  const maxScore = values.reduce((sum, dimension) => sum + dimension.max, 0);
-  const coverage = Math.round((values.filter((dimension) => dimension.status === 'observed').reduce((sum, dimension) => sum + dimension.max, 0) / maxScore) * 100);
-  return { score: Math.round((rawScore / maxScore) * 100), max: 100, coverage, dimensions, deficiencies: values.flatMap((dimension) => dimension.deficiencies).slice(0, 20), evidence: values.flatMap((dimension) => dimension.evidence).slice(0, 30), scoredAt };
+  const observed = values.filter((dimension) => dimension.status === 'observed');
+  const totalMax = values.reduce((sum, dimension) => sum + dimension.max, 0);
+  const observedMax = observed.reduce((sum, dimension) => sum + dimension.max, 0);
+  const rawScore = observed.reduce((sum, dimension) => sum + dimension.score, 0);
+  const coverage = totalMax > 0 ? Math.round((observedMax / totalMax) * 100) : 0;
+  // Unknown dimensions do not contribute a midpoint or penalty to the audit.
+  // Coverage tells consumers how much of the score is actually supported.
+  const score = observedMax > 0 ? Math.round((rawScore / observedMax) * 100) : 0;
+  return { score, max: 100, coverage, dimensions, deficiencies: values.flatMap((dimension) => dimension.deficiencies).slice(0, 20), evidence: values.flatMap((dimension) => dimension.evidence).slice(0, 30), scoredAt };
 }
 
 /** Detects concrete customer-conversion losses from corroborated business and website signals. */
@@ -86,8 +94,8 @@ export function detectConversionOpportunities(lead: RawLeadData, scraped: Scrape
   const opportunities: ConversionOpportunity[] = [];
   const category = `${lead.category || ''} ${lead.name || ''}`.toLowerCase();
   const highReviewBusiness = (lead.userRatingsTotal || 0) >= 50 || (lead.rating || 0) >= 4.2;
-  const activeSocial = Boolean(lead.socialProfile || lead.socialDiscovery?.instagramHandle || scraped.detectedSocials.length >= 2);
-  const uncertain = scraped.websiteExistenceStatus === 'js_rendered_uncertain';
+  const activeSocial = Boolean(lead.socialProfile || lead.socialLinks?.length || lead.socialDiscovery?.instagramHandle || scraped.detectedSocials.length >= 1);
+  const uncertain = ['js_rendered_uncertain', 'inaccessible'].includes(scraped.websiteExistenceStatus);
   const add = (opportunity: ConversionOpportunity) => opportunities.push(opportunity);
 
   if (!uncertain && scraped.hasWebsite && !scraped.hasBookingOrPayment && highReviewBusiness && (scraped.features.hasPhoneCta || Boolean(lead.phone))) {
@@ -504,6 +512,18 @@ export async function parseFeaturesAndSignals(
     .replace(/\s+/g, ' ')
     .trim();
   const lowerVisibleText = visibleText.toLowerCase();
+  const arabicChars = (visibleText.match(/[\u0600-\u06ff]/g) || []).length;
+  const nonAsciiLetters = (visibleText.match(/[^\x00-\x7f\d\s\p{P}]/gu) || []).length;
+  const latinWords = (visibleText.match(/\b(?:the|and|is|are|book|booking|appointment|contact|call|price|menu|order|schedule|about|services)\b/gi) || []).length;
+  const contentLanguage: ScrapedSignals['contentLanguage'] = arabicChars >= 8
+    ? (latinWords >= 3 ? 'mixed' : 'non_english_or_unknown')
+    : nonAsciiLetters > Math.max(8, visibleText.length * 0.04) && latinWords < 3
+      ? 'non_english_or_unknown'
+      : latinWords >= 3 ? 'english' : 'mixed';
+  const featureDetectionConfidence = contentLanguage === 'english' ? 0.9 : contentLanguage === 'mixed' ? 0.55 : 0.2;
+  const featureDetectionWarning = contentLanguage === 'english'
+    ? undefined
+    : 'Text-based feature detection has limited language coverage; missing booking/contact signals are not conclusive.';
 
   // 1. Check for Domain Parking / Suspicious placeholder
   const isParkingDomain =
@@ -590,6 +610,7 @@ export async function parseFeaturesAndSignals(
   ];
   const hasOnlineOrderingOrShop = shopPatterns.some((pattern) => lowerVisibleText.includes(pattern));
   const hasBookingOrPayment = hasBookingOrSchedule || hasOnlineOrderingOrShop;
+  const textDetectionUncertain = contentLanguage !== 'english' && !hasBookingOrPayment;
 
   // 6. Trust & Proof Signals
   const hasTestimonialsOrReviews =
@@ -696,8 +717,8 @@ export async function parseFeaturesAndSignals(
     if (hasFixedDesktopTable) heuristicFlags.push('Uses fixed-width desktop table layout (horizontal scrolling on phones)');
     if (hasFrameset) heuristicFlags.push('Uses legacy HTML <frameset> architecture from the early 2000s');
     if (staleYear) heuristicFlags.push(`Stale copyright footer from ${staleYear} indicates unmaintained website`);
-    if (!hasBookingOrPayment) heuristicFlags.push('No direct online appointment booking, scheduling, or ordering funnel detected');
-    if (!hasContactForm) heuristicFlags.push('No interactive contact or quote intake form on landing page');
+    if (!hasBookingOrPayment && !textDetectionUncertain) heuristicFlags.push('No direct online appointment booking, scheduling, or ordering funnel detected');
+    if (!hasContactForm && !textDetectionUncertain) heuristicFlags.push('No interactive contact or quote intake form on landing page');
     if (!hasPhoneCta && !hasWhatsAppCta) heuristicFlags.push('Missing direct one-tap mobile contact callouts');
     if (!hasTestimonialsOrReviews) heuristicFlags.push('Lacks verified client testimonials or social proof badges');
     if (!metaDescription) heuristicFlags.push('Missing search engine meta description tag (poor Google SERP snippet)');
@@ -764,7 +785,7 @@ export async function parseFeaturesAndSignals(
     mobileDetectionStatus: isUncertain ? 'uncertain' : isMobileResponsive ? 'responsive' : 'not_detected',
     staleYearDetected: staleYear,
     hasBookingOrPayment,
-    bookingDetectionStatus: isUncertain ? 'uncertain' : hasBookingOrPayment ? 'present' : 'not_detected',
+    bookingDetectionStatus: isUncertain || textDetectionUncertain ? 'uncertain' : hasBookingOrPayment ? 'present' : 'not_detected',
     detectedSocials: socials,
     detectedEmail,
     emailEvidence: detectedEmail ? ['Email extracted from the inspected homepage or contact page'] : [],
@@ -780,6 +801,9 @@ export async function parseFeaturesAndSignals(
     },
     promptInjectionDetected: injectionCheck.injectionDetected,
     securityWarnings: injectionCheck.warnings,
+    contentLanguage,
+    featureDetectionConfidence,
+    featureDetectionWarning,
     detectedAdSpend,
     detectedEcommercePlatform,
     hiringSignal,
@@ -914,6 +938,21 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
     // Do not follow an unvalidated redirect. Treat it as inconclusive rather
     // than allowing a scraped business URL to reach an internal service.
     if (response.status >= 300 && response.status < 400) {
+      // A normal HTTP→HTTPS or www/non-www redirect is evidence that a site
+      // exists, not evidence that it is broken. Use the validated Playwright
+      // path so redirects are followed without weakening remote-URL controls.
+      const renderedRedirect = await fetchWithHeadlessBrowser(normalizedUrl);
+      if (renderedRedirect && !shouldRenderWithHeadlessBrowser(renderedRedirect, 200)) {
+        return await parseFeaturesAndSignals(
+          renderedRedirect,
+          normalizedUrl,
+          normalizedUrl.toLowerCase().startsWith('https://'),
+          isFreeSubdomain,
+          isLegacyHosting,
+          200,
+          false
+        );
+      }
       return {
         hasWebsite: true,
         websiteExistenceStatus: 'inaccessible',
@@ -926,8 +965,8 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
         hasBookingOrPayment: false,
         detectedSocials: [],
         detectedEmail: null,
-        rawTextSample: 'Website returned a redirect; automated inspection stopped before following an unvalidated destination.',
-        heuristicFlags: ['Redirect target was not followed by the security boundary.'],
+        rawTextSample: 'Website returned a redirect, but the validated browser follow-up did not produce enough content for a reliable audit.',
+        heuristicFlags: ['Website existence is confirmed, but the redirect target could not be fully audited automatically.'],
         features: emptyFeatures,
         seoData: emptySeo,
         detectedAdSpend: false,
@@ -1049,6 +1088,11 @@ export async function runEnrichmentAgent(
   retryFeedback?: string
 ): Promise<EnrichmentOutput> {
   const scraped = await inspectWebsite(lead.website);
+  for (const socialLink of lead.socialLinks || []) {
+    const label = socialLink.platform === 'x' ? 'X' : socialLink.platform.charAt(0).toUpperCase() + socialLink.platform.slice(1);
+    if (!scraped.detectedSocials.includes(label)) scraped.detectedSocials.push(label);
+  }
+  scraped.socialPlatformCount = scraped.detectedSocials.length;
   const websiteAudit = buildWebsiteAuditScore(scraped);
   const conversionOpportunities = detectConversionOpportunities(lead, scraped);
 
@@ -1129,7 +1173,7 @@ export async function runEnrichmentAgent(
       ? `${lead.rating}★ (${lead.userRatingsTotal || 0} reviews)`
       : 'No directory rating listed';
 
-  const isUncertain = scraped.websiteExistenceStatus === 'js_rendered_uncertain';
+  const isUncertain = ['js_rendered_uncertain', 'inaccessible'].includes(scraped.websiteExistenceStatus);
   const safeRawTextSample = safePromptData('scraped_text', scraped.rawTextSample);
   const safeBusinessName = safePromptData('business_name', lead.name);
   const safeCategory = safePromptData('category', lead.category || 'Local Business');
@@ -1164,7 +1208,7 @@ ${
     ? `==================================================
 CRITICAL DIRECTIVE: UNVERIFIED / JS-RENDERED / BOT-PROTECTED SITE
 ==================================================
-- Website Existence Status is 'js_rendered_uncertain'. The website is live but could not be fully verified due to client-side JS rendering or bot protection.
+- Website Existence Status is '${scraped.websiteExistenceStatus}'. The domain appears to exist but could not be fully verified due to client-side JS rendering, bot protection, redirect handling, timeout, or HTTP failure.
 - All feature-detection fields (contact forms, booking, phone CTAs, schema.org, etc.) are UNVERIFIED, NOT confirmed absent.
 - You MUST NOT assert that features are missing or create commercialGaps, conversionGaps, trustGaps, technicalGaps, or seoGaps claiming missing features based on unverified detection.
 - Return empty arrays for commercialGaps, conversionGaps, trustGaps, technicalGaps, and seoGaps, or note that automated verification was inconclusive.
@@ -1179,6 +1223,8 @@ AUDIT CATEGORIES TO EVALUATE
 1. WEBSITE EXISTENCE & STABILITY
 - Status: ${scraped.websiteExistenceStatus} (Has Website: ${scraped.hasWebsite}, Fetch Succeeded: ${scraped.fetchSucceeded})
 - Deterministic Website Audit: ${websiteAudit.score}/100 (coverage ${websiteAudit.coverage}%). Deficiencies: ${websiteAudit.deficiencies.join('; ') || 'none observed'}
+- Content language coverage: ${scraped.contentLanguage || 'unknown'} (feature-detection confidence ${scraped.featureDetectionConfidence ?? 0})
+- Language warning: ${scraped.featureDetectionWarning || 'none'}
 - Conversion Opportunities: ${conversionOpportunities.map((item) => `${item.title} — ${item.evidence.join('; ')}`).join(' | ') || 'none detected'}
 2. TECHNICAL QUALITY
    - SSL: ${scraped.sslStatus}
@@ -1204,6 +1250,7 @@ AUDIT CATEGORIES TO EVALUATE
    - H1 Tag: ${safeH1 || 'Missing'}
    - Schema.org LocalBusiness: ${scraped.seoData.hasSchemaOrg ? 'Present' : 'Missing'}
    - Socials: ${scraped.detectedSocials.join(', ') || 'None found'}
+   - Directory social links: ${(lead.socialLinks || []).map((link) => `${link.platform}: ${link.url}`).join('; ') || 'None found'}
    - Contact Email: ${scraped.detectedEmail || 'None discovered'}
 7. COMMERCIAL INTENT & BUDGET PROXIES
    - Active Ad Spend: ${scraped.detectedAdSpend ? 'YES (GTM / Google Ads / Meta Pixel detected - actively paying for marketing)' : 'None detected'}
@@ -1370,14 +1417,15 @@ CLASSIFICATION CRITERIA (websiteQuality)
     : scraped.hasWebsite
     ? 'poor'
     : 'none';
-  const activeWebsite = scraped.hasWebsite && !['inaccessible', 'suspicious_domain'].includes(scraped.websiteExistenceStatus);
+  const activeWebsite = scraped.hasWebsite;
   const safeWebsiteQuality: WebsiteQuality = !activeWebsite
     ? 'none'
     : isUncertain
-    ? websiteQuality === 'none' ? 'decent' : websiteQuality
+    ? websiteQuality === 'none' ? 'poor' : websiteQuality
     : websiteQuality;
+  const featureUncertain = (scraped.featureDetectionConfidence ?? 1) < 0.7;
   const safeGaps = (values: string[] | undefined, fallback: string[]) =>
-    isUncertain ? [] : Array.isArray(values)
+    isUncertain ? [] : featureUncertain ? ['Automated text-based feature detection was inconclusive because page-language coverage is limited.'] : Array.isArray(values)
       ? values.map(String).filter((value) => !claimHasUnsupportedPromise(value)).slice(0, 8).length > 0
         ? values.map(String).filter((value) => !claimHasUnsupportedPromise(value)).slice(0, 8)
         : fallback
@@ -1387,16 +1435,19 @@ CLASSIFICATION CRITERIA (websiteQuality)
     : Array.isArray(rawResult.signals) && rawResult.signals.length > 0
     ? rawResult.signals.map(String).filter((value) => !claimHasUnsupportedPromise(value)).slice(0, 8)
     : scraped.heuristicFlags;
+  const socialOnlySignal = !activeWebsite && lead.socialLinks?.length
+    ? `Social-only presence detected via ${lead.socialLinks.map((link) => link.platform).join(', ')}; no independent owned domain was verified.`
+    : null;
 
   const defaultEvidence: EnrichmentEvidence[] = [
     {
       claim: scraped.hasWebsite
-        ? `Website evaluated with status ${scraped.websiteExistenceStatus}`
-        : 'No website URL discovered in public directory listing',
+      ? `Website evaluated with status ${scraped.websiteExistenceStatus}`
+      : lead.socialLinks?.length ? 'No owned website URL discovered; social-only presence was found in directory data' : 'No website URL discovered in public directory listing',
       category: 'technical',
       evidence: scraped.hasWebsite
         ? `HTTP status ${scraped.statusCode || 200}, SSL: ${scraped.sslStatus}`
-        : 'Stated website field is empty',
+        : lead.socialLinks?.length ? `Directory social links found: ${lead.socialLinks.map((link) => link.platform).join(', ')}` : 'Stated website field is empty',
       source: 'crawler_audit',
       sourceUrl: lead.website || null,
       observedAt: new Date().toISOString(),
@@ -1404,7 +1455,7 @@ CLASSIFICATION CRITERIA (websiteQuality)
       claimType: 'observed_fact',
       confidence: 'high',
     },
-    ...(scraped.hasBookingOrPayment || scraped.bookingDetectionStatus === 'not_detected'
+    ...(!isUncertain && (scraped.hasBookingOrPayment || scraped.bookingDetectionStatus === 'not_detected')
       ? [{
           claim: scraped.hasBookingOrPayment ? 'Booking or payment capability was detected' : 'No booking or payment capability was detected in the audited HTML',
           claimType: 'observed_fact' as const,
@@ -1424,18 +1475,22 @@ CLASSIFICATION CRITERIA (websiteQuality)
   const output: EnrichmentOutput = {
     hasWebsite: activeWebsite,
     websiteQuality: safeWebsiteQuality,
-    websiteExistenceStatus: rawResult.websiteExistenceStatus || scraped.websiteExistenceStatus,
+    // Website existence is a deterministic crawler observation; the model
+    // must not overwrite it with a guess based on the audit narrative.
+    websiteExistenceStatus: scraped.websiteExistenceStatus,
     websiteAudit,
     conversionOpportunities,
-    signals: safeSignals,
-    summary: rawResult.summary || 'Enrichment audit completed.',
+    signals: socialOnlySignal ? [socialOnlySignal, ...safeSignals].slice(0, 8) : safeSignals,
+    summary: socialOnlySignal
+      ? `No independent owned website was verified, but ${lead.socialLinks!.map((link) => link.platform).join(' and ')} presence was found in directory data. ${rawResult.summary || 'The social profile remains a customer-facing digital channel.'}`
+      : rawResult.summary || 'Enrichment audit completed.',
     detectedSocials: scraped.detectedSocials,
     detectedEmail: scraped.detectedEmail,
     sslStatus: scraped.sslStatus,
     mobileOptimizedHint: scraped.mobileOptimizedHint,
     staleYearDetected: scraped.staleYearDetected,
     hasBookingOrPayment: scraped.hasBookingOrPayment,
-    commercialGaps: safeGaps(rawResult.commercialGaps, activeWebsite ? ['No verified automated customer conversion funnel detected.'] : ['No owned digital footprint verified.']),
+    commercialGaps: safeGaps(rawResult.commercialGaps, activeWebsite ? ['No verified automated customer conversion funnel detected.'] : [lead.socialLinks?.length ? 'No independent owned website; social-only presence limits owned search and conversion control.' : 'No owned digital footprint verified.']),
     conversionGaps: safeGaps(rawResult.conversionGaps, ['No verified online booking or instant quote intake funnel detected.']),
     trustGaps: safeGaps(rawResult.trustGaps, ['No verified client testimonials or trust badges detected.']),
     technicalGaps: safeGaps(rawResult.technicalGaps, scraped.heuristicFlags.slice(0, 3)),
@@ -1471,6 +1526,9 @@ CLASSIFICATION CRITERIA (websiteQuality)
       ...(socialInjectionDetected ? ['Instruction-like text detected in social profile content and redacted'] : []),
       ...(modelOutputInjectionDetected ? ['Instruction-like text appeared in model-derived enrichment and was quarantined'] : []),
     ],
+    contentLanguage: scraped.contentLanguage,
+    featureDetectionConfidence: scraped.featureDetectionConfidence,
+    featureDetectionWarning: scraped.featureDetectionWarning,
   };
   output.customerIntentSignals = await collectCustomerIntentSignals(lead, output);
   output.reviewIntelligence = analyzeReviewIntelligence(lead);

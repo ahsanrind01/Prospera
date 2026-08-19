@@ -189,8 +189,11 @@ export default function App() {
   // Actions with Safety Gate & Undo Buffering
   // ----------------------------------------------------
   const handleStartRun = async (category: string, city: string, limit: number) => {
+    setUiError(null);
     setIsLoading(true);
     try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 15000);
       const response = await fetch('/api/runs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -199,10 +202,19 @@ export default function App() {
           city,
           limit,
         }),
+        signal: controller.signal,
       });
+      window.clearTimeout(timeout);
 
       if (!response.ok) {
-        throw new Error('Failed to launch run');
+        let detail = '';
+        try {
+          const body = await response.json();
+          detail = typeof body?.error === 'string' ? body.error : '';
+        } catch {
+          // Preserve the HTTP status when the server did not return JSON.
+        }
+        throw new Error(detail || `Failed to launch run (${response.status})`);
       }
 
       const newRun: RunRecord = await response.json();
@@ -211,8 +223,8 @@ export default function App() {
       setRuns((prev) => [newRun, ...prev]);
     } catch (err: any) {
       console.error('[App] Start run failed:', err);
+      setUiError(err?.name === 'AbortError' ? 'The server did not respond within 15 seconds. Check the server terminal and try again.' : err?.message || 'Could not start the search.');
       setIsLoading(false);
-      setUiError(err?.message || 'Could not start the search.');
     }
   };
 

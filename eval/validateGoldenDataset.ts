@@ -142,6 +142,13 @@ function validateLabels(entry: GoldenEntryLike, report: GoldenValidationReport, 
     report.errors.push(`${id}: at least one evidence item is required`);
   }
 
+  if (tier === 'synthetic' && !labels.scenarioGroupId) {
+    report.warnings.push(`${id}: synthetic record has no scenarioGroupId; repeated fictional businesses may contaminate evaluation metrics`);
+  }
+  if (labels.scenarioGroupId && !labels.scenarioVariant) {
+    report.errors.push(`${id}: scenarioGroupId requires scenarioVariant`);
+  }
+
   for (const evidence of labels.evidence || []) {
     if (!evidence.observed || INFERENCE_LEAKAGE.test(evidence.observed)) {
       if (strict) {

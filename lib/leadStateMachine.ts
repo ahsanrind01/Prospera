@@ -21,7 +21,7 @@ const terminalStatuses = new Set<LeadStatus>([
 // preventing sales outcomes from bypassing the qualification and contact
 // stages. Same-state writes are idempotent and therefore allowed.
 const transitions: Record<LeadStatus, readonly LeadStatus[]> = {
-  found: ['verification_required', 'enriching', 'rejected', 'failed'],
+  found: ['verification_required', 'enriching', 'enriched', 'rejected', 'failed'],
   verification_required: ['verification_required', 'enriching', 'rejected', 'failed'],
   enriching: ['enriching', 'enriched', 'verification_required', 'rejected', 'failed'],
   enriched: ['intelligence_gathered', 'verification_required', 'rejected', 'failed'],

@@ -21,6 +21,7 @@ import { canTransitionLead } from './lib/leadStateMachine';
 import { timingSafeEqual } from 'node:crypto';
 import { calculateFunnelMetrics, calculateRevenueMetrics } from './lib/funnelMetrics';
 import { runTemporalMonitoring } from './lib/temporalMonitoring';
+import { summarizeRejectionFeedback } from './lib/rejectionFeedback';
 
 function sortLeadsForSalesValue<T extends { raw: any; finalScore?: number; status: LeadStatus }>(leads: T[]): T[] {
   return [...leads].sort((a, b) => {
@@ -30,9 +31,22 @@ function sortLeadsForSalesValue<T extends { raw: any; finalScore?: number; statu
   });
 }
 
+function isConfiguredSecret(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return Boolean(normalized) && ![
+    'your_application_access_token_here',
+    'your_admin_token_here',
+    'your_database_url_here',
+    'your_application_token_here',
+    'change_me',
+    'changeme',
+  ].includes(normalized) && !normalized.startsWith('your_') && !normalized.startsWith('my_');
+}
+
 async function startServer() {
   if (process.env.NODE_ENV === 'production') {
-    const missing = ['ADMIN_TOKEN', 'APP_ACCESS_TOKEN', 'DATABASE_URL'].filter((key) => !process.env[key] || process.env[key]?.startsWith('YOUR_'));
+    const missing = ['ADMIN_TOKEN', 'APP_ACCESS_TOKEN', 'DATABASE_URL'].filter((key) => !isConfiguredSecret(process.env[key]));
     if (missing.length) throw new Error(`Production configuration missing: ${missing.join(', ')}`);
   }
   const app = express();
@@ -79,7 +93,7 @@ async function startServer() {
   // ----------------------------------------------------
   const requireAdminAuth = (req: Request, res: Response, next: NextFunction) => {
     // In local development, if ADMIN_TOKEN is not configured, permit requests freely
-    if (process.env.NODE_ENV !== 'production' && !process.env.ADMIN_TOKEN) {
+    if (process.env.NODE_ENV !== 'production' && !isConfiguredSecret(process.env.ADMIN_TOKEN)) {
       return next();
     }
 
@@ -109,7 +123,9 @@ async function startServer() {
   };
 
   const requireAppAccess = (req: Request, res: Response, next: NextFunction) => {
-    if (process.env.NODE_ENV !== 'production' && !process.env.APP_ACCESS_TOKEN) return next();
+    // The browser does not receive server secrets. In development, the
+    // documented placeholder must not accidentally turn on authentication.
+    if (process.env.NODE_ENV !== 'production' && !isConfiguredSecret(process.env.APP_ACCESS_TOKEN)) return next();
     const expectedToken = process.env.APP_ACCESS_TOKEN;
     if (!expectedToken) return res.status(503).json({ error: 'Application access authentication is not configured.' });
     const authHeader = req.headers.authorization;
@@ -232,10 +248,27 @@ async function startServer() {
     // Send initial connection packet
     res.write(`data: ${JSON.stringify({ type: 'connected', message: 'SSE Stream Active' })}\n\n`);
 
-    const listener = (event: any) => {
+    const sentIds = new Set<string>();
+    const sendEvent = (event: any) => {
+      if (event?.id && sentIds.has(event.id)) return;
+      if (event?.id) {
+        sentIds.add(event.id);
+        if (sentIds.size > 500) sentIds.delete(sentIds.values().next().value as string);
+      }
       res.write(`data: ${JSON.stringify(event)}\n\n`);
     };
+    void db.listEvents(undefined, 200).then((events) => {
+      for (const event of events) if (event.id) sentIds.add(event.id);
+    }).catch(() => undefined);
 
+    // Poll persisted events as well as listening to the local emitter. This
+    // allows an instance with no worker process to receive events produced by
+    // another instance without requiring a broker yet.
+    const persistedPoll = setInterval(() => {
+      void db.listEvents(undefined, 100).then((events) => events.forEach(sendEvent)).catch(() => undefined);
+    }, 2000);
+
+    const listener = (event: any) => sendEvent(event);
     orchestratorEvents.on('trace', listener);
 
     // Keep-alive heartbeat every 20 seconds
@@ -245,6 +278,7 @@ async function startServer() {
 
     req.on('close', () => {
       clearInterval(heartbeat);
+      clearInterval(persistedPoll);
       orchestratorEvents.removeListener('trace', listener);
       res.end();
     });
@@ -254,7 +288,9 @@ async function startServer() {
   // Runs Endpoints
   // ----------------------------------------------------
   app.post('/api/runs', runLimiter, requireAdminAuth, async (req: Request, res: Response) => {
+    const requestId = (req as any).requestId || 'unknown';
     try {
+      logger.info({ requestId, body: req.body }, '[API] Start search request received');
       const parsed = runRequestSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: 'Invalid run request', code: 'VALIDATION_ERROR', fields: parsed.error.flatten().fieldErrors });
       const { category, city, limit, minQualifyingScore } = parsed.data;
@@ -268,10 +304,12 @@ async function startServer() {
         idempotencyKey: String(req.header('Idempotency-Key') || '').trim() || undefined,
       });
 
+      logger.info({ requestId, runId: run.id, category, city, limit: run.limit }, '[API] Search run accepted');
       res.status(201).json(run);
     } catch (err: any) {
-      logger.error({ err: err.message }, 'Failed to start orchestration run');
-      res.status(500).json({ error: err.message || 'Failed to start run' });
+      const message = err?.message || String(err) || 'Failed to start run';
+      logger.error({ requestId, err: message, stack: err?.stack }, 'Failed to start orchestration run');
+      res.status(500).json({ error: message, requestId });
     }
   });
 
@@ -653,18 +691,17 @@ async function startServer() {
     }
 
     const idempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || `lead:${lead.id}:sequence`);
-    const claim = await db.claimOutreachAttempt(idempotencyKey, contactKey, lead.id, destination.channel);
-    if (!claim.claimed) {
-      return res.status(409).json({ error: 'This outreach attempt was already recorded.', attempt: claim.existing });
-    }
-
-    const transition = await db.transitionLeadStatus(lead.id, 'approved', 'sent', {
+    const deliveryExtra = {
       sentAt: new Date().toISOString(),
-      deliveryStatus: 'simulated',
+      deliveryStatus: 'simulated' as const,
       deliveryAttemptKey: idempotencyKey,
-    });
-    if (!transition.transitioned) return res.status(409).json({ error: 'Lead send state changed concurrently', code: 'STATE_CONFLICT' });
-    const updated = transition.updated;
+    };
+    const send = await db.claimAndMarkOutreachSent(idempotencyKey, contactKey, lead.id, destination.channel, deliveryExtra);
+    if (!send.claimed) {
+      return res.status(409).json({ error: send.existing ? 'This outreach attempt was already recorded.' : 'Lead send state changed concurrently', code: send.existing ? 'IDEMPOTENCY_CONFLICT' : 'STATE_CONFLICT', attempt: send.existing });
+    }
+    if (!send.transitioned) return res.status(409).json({ error: 'Lead send state changed concurrently', code: 'STATE_CONFLICT' });
+    const updated = send.updated;
 
     emitTrace({
       runId: lead.runId,
@@ -1026,6 +1063,11 @@ async function startServer() {
     });
   });
 
+  app.get('/api/evaluation/rejection-feedback', requireAdminAuth, async (_req: Request, res: Response) => {
+    const reviews = await db.listHumanReviews();
+    res.json({ generatedAt: new Date().toISOString(), feedback: summarizeRejectionFeedback(reviews), note: 'Use this reviewed feedback for golden-dataset labeling and rubric calibration; it is not silently injected into prompts.' });
+  });
+
   // Trace events endpoint
   app.get('/api/trace-events', async (req: Request, res: Response) => {
     const runId = req.query.runId as string | undefined;
@@ -1163,6 +1205,22 @@ async function startServer() {
     void db.pruneOperationalData().catch((err: any) => {
       logger.error({ err: err.message }, '[Database] Operational retention failed');
     });
+    const monitorIntervalHours = Math.max(1, Number(process.env.TEMPORAL_MONITOR_INTERVAL_HOURS || 6));
+    let temporalMonitorRunning = false;
+    const runScheduledTemporalMonitor = async () => {
+      if (temporalMonitorRunning) return;
+      temporalMonitorRunning = true;
+      try {
+        const result = await runTemporalMonitoring(Math.max(1, Number(process.env.TEMPORAL_MONITOR_BATCH_SIZE || 25)));
+        logger.info({ checked: result.checked, triggers: result.triggers.length, errors: result.errors.length }, '[TemporalMonitoring] Scheduled check completed');
+      } catch (err: any) {
+        logger.error({ err: err.message }, '[TemporalMonitoring] Scheduled check failed');
+      } finally {
+        temporalMonitorRunning = false;
+      }
+    };
+    const temporalMonitorTimer = setInterval(() => { void runScheduledTemporalMonitor(); }, monitorIntervalHours * 60 * 60 * 1000);
+    temporalMonitorTimer.unref?.();
   });
 
   // Graceful shutdown handling

@@ -14,7 +14,9 @@ import { beginAgentTelemetry, finishAgentTelemetry, getAgentTelemetryContext, ru
 import { logger } from '../lib/logger';
 import { LLMClient } from '../lib/llmClient';
 import { getIndustryProfile } from '../lib/industryProfiles';
-import { buildLeadTruthClaims } from '../lib/leadTruth';
+import { assessClaimCorroboration, buildLeadTruthClaims, hasStaleCriticalEvidence } from '../lib/leadTruth';
+import { validateScoringOutput } from '../lib/hallucinationGuard';
+import { assessContactVerification } from '../lib/contactVerification';
 import {
   AgentRole,
   ConversionTier,
@@ -32,6 +34,7 @@ import {
   ArbiterOutput,
   TraceEvent,
   WebsiteQuality,
+  LeadTruthClaim,
 } from '../src/types';
 
 // Global event bus for broadcasting SSE events in real-time
@@ -39,6 +42,11 @@ export const orchestratorEvents = new EventEmitter();
 orchestratorEvents.setMaxListeners(100);
 
 const activeExecutingRunIds = new Set<string>();
+const pendingTraceWrites = new Set<Promise<void>>();
+
+export async function flushTraceWrites(): Promise<void> {
+  await Promise.all(Array.from(pendingTraceWrites));
+}
 
 export function emitTrace(event: Omit<TraceEvent, 'id' | 'timestamp'>): TraceEvent {
   const telemetry = getAgentTelemetryContext();
@@ -55,9 +63,11 @@ export function emitTrace(event: Omit<TraceEvent, 'id' | 'timestamp'>): TraceEve
     timestamp: new Date().toISOString(),
   };
 
-  db.addTraceEvent(fullEvent).catch((err) => {
-    logger.warn({ err: err.message }, 'Failed to persist trace event in database');
+  const write = db.addTraceEvent(fullEvent).then(() => undefined).catch((err) => {
+    logger.error({ err: err.message, eventId: fullEvent.id }, 'Failed to persist trace event in database');
   });
+  pendingTraceWrites.add(write);
+  void write.then(() => pendingTraceWrites.delete(write));
   orchestratorEvents.emit('trace', fullEvent);
   return fullEvent;
 }
@@ -82,6 +92,8 @@ const TIER_S_MIN = Number(process.env.TIER_S_MIN ?? 85);
 const TIER_A_MIN = Number(process.env.TIER_A_MIN ?? 70);
 const TIER_B_MIN = Number(process.env.TIER_B_MIN ?? 60);
 const TIER_S_MIN_EVIDENCE = Number(process.env.TIER_S_MIN_EVIDENCE ?? 60);
+const LOW_CONFIDENCE_GATE = Number(process.env.LOW_CONFIDENCE_GATE ?? 45);
+const MIN_SALES_VALUE_SCORE = Number(process.env.MIN_SALES_VALUE_SCORE ?? 45);
 
 const pipelineCheckpointRank: Partial<Record<LeadStatus, number>> = {
   found: 0,
@@ -100,6 +112,19 @@ const pipelineCheckpointRank: Partial<Record<LeadStatus, number>> = {
 
 function checkpointRank(status?: LeadStatus): number {
   return status ? (pipelineCheckpointRank[status] ?? -1) : -1;
+}
+
+function evidenceIdsForDimension(claims: LeadTruthClaim[], dimension: keyof ScoringBreakdown): string[] {
+  const predicates: Record<keyof ScoringBreakdown, string[]> = {
+    websiteOpportunity: ['website_existence', 'website_quality', 'website_audit_score', 'booking_capability', 'mobile_optimization', 'ssl_status', 'conversion_opportunities'],
+    commercialValue: ['business_category', 'review_intelligence', 'customer_pain_opportunity', 'conversion_opportunities'],
+    abilityToPay: ['review_intelligence', 'marketing_instrumentation', 'hiring_signal', 'business_category'],
+    buyingIntentTiming: ['customer_intent_signals', 'customer_pain_opportunity', 'review_intelligence', 'detected_social_platforms'],
+    reachability: ['phone_number', 'email_address', 'official_website', 'detected_social_platforms'],
+    decisionMakerAccess: [],
+    serviceFit: ['business_category', 'commercial_eligibility'],
+  };
+  return claims.filter((claim) => predicates[dimension].includes(claim.predicate)).map((claim) => claim.id);
 }
 
 /**
@@ -288,8 +313,6 @@ export async function runOrchestration(request: OrchestratorRunRequest): Promise
  * existing database IDs are reused so recovery cannot create duplicates.
  */
 export async function resumeInterruptedRuns(): Promise<void> {
-  const staleAfterMs = Number(process.env.PIPELINE_RESUME_AFTER_MINUTES || 2) * 60 * 1000;
-  const now = Date.now();
   const runs = await db.listRuns();
   const terminalStatuses = new Set<LeadStatus>([
     'awaiting_approval',
@@ -310,7 +333,7 @@ export async function resumeInterruptedRuns(): Promise<void> {
   ]);
 
   for (const run of runs) {
-    if (run.status !== 'running' || now - new Date(run.startedAt).getTime() < staleAfterMs) continue;
+    if (run.status !== 'running' || !(await db.isRunLeaseExpired(run.id))) continue;
 
     const leads = await db.listLeads(run.id);
     const resumableLeads = leads.filter((lead) => !terminalStatuses.has(lead.status));
@@ -361,12 +384,27 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
   const runId = run.id;
   const owner = `worker_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
   const leaseMinutes = Number(process.env.PIPELINE_RUN_LEASE_MINUTES || 10);
-  if (!await db.claimRunLease(runId, owner, Math.max(1, leaseMinutes) * 60 * 1000)) {
+  const leaseTtlMs = Math.max(1, leaseMinutes) * 60 * 1000;
+  if (!await db.claimRunLease(runId, owner, leaseTtlMs)) {
     logger.warn({ runId }, 'Run already claimed by another worker; skipping duplicate execution');
     return;
   }
   activeExecutingRunIds.add(runId);
+  let leaseLost = false;
+  const leaseHeartbeat = setInterval(() => {
+    void db.renewRunLease(runId, owner, leaseTtlMs).then((renewed) => {
+      if (!renewed) {
+        leaseLost = true;
+        logger.error({ runId, owner }, 'Run lease renewal failed; stopping pipeline before another worker can recover it');
+      }
+    }).catch((err: any) => {
+      leaseLost = true;
+      logger.error({ runId, owner, err: err.message }, 'Run lease heartbeat errored');
+    });
+  }, Math.max(1000, Math.floor(leaseTtlMs / 3)));
+  leaseHeartbeat.unref?.();
   const ensureActive = async () => {
+    if (leaseLost) throw new Error('Run lease was lost; pipeline stopped to prevent concurrent recovery');
     if (await db.isRunCancelled(runId)) throw new Error('Run cancelled by operator');
   };
 
@@ -424,6 +462,8 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
     let uncertainDuplicateCount = 0;
 
     const freshCandidates: RawLeadData[] = [];
+    const cooldownDays = Math.max(1, Number(process.env.LEAD_RECONTACT_COOLDOWN_DAYS || 90));
+    const cooldownSince = new Date(Date.now() - cooldownDays * 86400000).toISOString();
     const resumableByPlaceId = new Map(
       (resumeLeads || []).map((lead) => [lead.placeId || lead.raw.placeId, lead])
     );
@@ -445,6 +485,14 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
       );
 
       if (match) {
+        if (match.matchType === 'uncertain_name_city') {
+          const recentActivity = await db.getRecentLeadActivity(lead.name, lead.city || request.city, cooldownSince);
+          if (recentActivity) {
+            skippedCount++;
+            logger.info({ name: lead.name, city: lead.city || request.city, status: recentActivity.status, cooldownDays }, '[Finder] Suppressed recently contacted or rejected uncertain duplicate');
+            continue;
+          }
+        }
         if (match.matchType === 'confident_place_id' || match.matchType === 'confident_geo' || match.matchType === 'confident_identity') {
           // Confident match: skip lead (already seen) and record new placeId
           skippedCount++;
@@ -740,13 +788,19 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         continue;
       }
 
-      // Ambiguous directory candidates get one lightweight eligibility pass.
-      // Web/social-only records remain review-only because their identity is
-      // not independently verified enough for even this classification.
+      // Any directory-sourced candidate whose deterministic eligibility pass
+      // is inconclusive gets one lightweight eligibility pass. The previous
+      // condition also required verificationStatus === 'needs_review', which
+      // accidentally skipped Geoapify records marked directory_verified and
+      // sent them straight to the human gate.
+      const isDirectoryCandidate =
+        raw.discoverySource === 'apify_google_maps' ||
+        raw.discoverySource === 'geoapify_fallback' ||
+        raw.socialDiscovery?.discoverySource === 'geoapify' ||
+        (raw.discoverySources || []).some((source) => source === 'apify_google_maps' || source === 'geoapify_fallback');
       const isAmbiguousDirectoryCandidate =
         raw.commercialEligibility === 'needs_review' &&
-        raw.verificationStatus === 'needs_review' &&
-        raw.socialDiscovery?.discoverySource === 'geoapify';
+        isDirectoryCandidate;
 
       if (isAmbiguousDirectoryCandidate) {
         emitTrace({
@@ -764,7 +818,22 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
           finishAgentTelemetry(eligibilityTelemetry, 'success');
         } catch (error) {
           finishAgentTelemetry(eligibilityTelemetry, 'failure', error);
-          throw error;
+          const reason = 'Commercial eligibility verification failed; manual review is required before expensive agents can run';
+          await db.updateLeadStatus(leadId, 'verification_required', {
+            errorMessage: reason,
+            verificationStatus: 'needs_review',
+            verificationReasons: [...(raw.verificationReasons || []), reason],
+          });
+          emitTrace({
+            runId,
+            leadId,
+            leadName: raw.name,
+            agent: 'human_gate',
+            status: 'info',
+            message: `Review required for "${raw.name}" because commercial eligibility could not be resolved.`,
+            data: { gateReason: 'eligibility_resolution_failed', error: error instanceof Error ? error.message : String(error) },
+          });
+          continue;
         }
         Object.assign(raw, {
           entityType: eligibility.entityType,
@@ -808,7 +877,20 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
       const eligibilityEvidenceInsufficient =
         raw.commercialEligibility === 'eligible' &&
         (raw.entityType === 'unknown' || (raw.eligibilityConfidence ?? 0) < 70 || !(raw.eligibilityEvidence || []).length);
-      if (raw.commercialEligibility === 'needs_review' || eligibilityEvidenceInsufficient || raw.categoryUnverified || raw.verificationStatus === 'web_unverified' || raw.verificationStatus === 'social_unverified') {
+      let gateReason:
+        | 'commercial_eligibility_unresolved'
+        | 'eligibility_evidence_insufficient'
+        | 'category_unverified'
+        | 'web_identity_unverified'
+        | 'social_identity_unverified'
+        | undefined;
+      if (raw.commercialEligibility === 'needs_review') gateReason = 'commercial_eligibility_unresolved';
+      else if (eligibilityEvidenceInsufficient) gateReason = 'eligibility_evidence_insufficient';
+      else if (raw.categoryUnverified) gateReason = 'category_unverified';
+      else if (raw.verificationStatus === 'web_unverified') gateReason = 'web_identity_unverified';
+      else if (raw.verificationStatus === 'social_unverified') gateReason = 'social_identity_unverified';
+
+      if (gateReason) {
         await db.updateLeadStatus(leadId, 'verification_required', {
           errorMessage: eligibilityEvidenceInsufficient
             ? 'Commercial eligibility lacks sufficient confidence or evidence for pipeline entry'
@@ -822,6 +904,7 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
           status: 'info',
           message: `Review required for "${raw.name}". Expensive agents were skipped until commercial eligibility is confirmed.`,
           data: {
+            gateReason,
             eligibility: raw.commercialEligibility,
             entityType: raw.entityType,
             reasons: raw.eligibilityReasons || raw.verificationReasons || [],
@@ -835,6 +918,11 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         // ----------------------------------------------------
         // 2. ENRICHMENT AGENT
         // ----------------------------------------------------
+        // Persist the stage transition before invoking enrichment. The state
+        // machine intentionally requires found -> enriching -> enriched.
+        if (recoveredRank < checkpointRank('enriching')) {
+          await db.updateLeadStatus(leadId, 'enriching', { errorMessage: null });
+        }
         emitTrace({
           runId,
           leadId,
@@ -957,6 +1045,9 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         // ----------------------------------------------------
         // 3. SCORING AGENT (Optimistic / Opportunity-focused)
         // ----------------------------------------------------
+        if (recoveredRank < checkpointRank('scoring')) {
+          await db.updateLeadStatus(leadId, 'scoring', { errorMessage: null });
+        }
         emitTrace({
           runId,
           leadId,
@@ -1007,6 +1098,44 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         scoring.serviceFitScore = srvFit;
         scoring.truthClaimIds = truthClaims.map((claim) => claim.id);
 
+        // Link each score dimension to the observations that can support it.
+        // A shared “all claims” list is not sufficient provenance: it allows a
+        // later agent to appear grounded while citing unrelated evidence.
+        if (scoring.breakdown) {
+          (Object.keys(scoring.breakdown) as Array<keyof ScoringBreakdown>).forEach((dimension) => {
+            scoring.breakdown![dimension].evidenceClaimIds = evidenceIdsForDimension(truthClaims, dimension);
+          });
+        }
+
+        const evidenceChecks = validateScoringOutput(raw, enrichment, scoring);
+        const corroborationWarnings = truthClaims
+          .filter((claim) => ['phone_number', 'official_website', 'business_name'].includes(claim.predicate))
+          .map((claim) => ({ claim, result: assessClaimCorroboration(claim, truthClaims) }))
+          .filter(({ result }) => result.required && !result.corroborated)
+          .map(({ claim }) => `${claim.predicate} is supported by only one independent source`);
+        const unsupportedDimensions = scoring.breakdown
+          ? (Object.entries(scoring.breakdown) as Array<[keyof ScoringBreakdown, ScoringBreakdown[keyof ScoringBreakdown]]>)
+            // Decision-maker access is intentionally an inferred archetype in
+            // this product; without paid firmographic sources it must remain
+            // a low-confidence hypothesis, not make every lead unprocessable.
+            .filter(([dimension, value]) => dimension !== 'decisionMakerAccess' && value.score >= Math.ceil((value.max * 3) / 4) && !value.evidenceClaimIds?.length)
+            .map(([dimension]) => dimension)
+          : [];
+        const evidenceWarnings = [
+          ...evidenceChecks.map((check) => check.claim),
+          ...corroborationWarnings,
+          ...(unsupportedDimensions.length ? [`High-impact dimensions lack linked observations: ${unsupportedDimensions.join(', ')}`] : []),
+        ];
+        if (evidenceWarnings.length) {
+          scoring.evidenceWarnings = evidenceWarnings;
+          // Do not silently reject a candidate, but prevent unsupported model
+          // confidence from reaching drafting. The existing verification gate
+          // then routes it to a human instead of spending drafting tokens.
+          if (evidenceChecks.some((check) => check.severity === 'critical') || unsupportedDimensions.length) {
+            scoring.evidenceConfidence = Math.min(scoring.evidenceConfidence ?? 0, 40);
+          }
+        }
+
         // Legacy mappings for backward compatibility
         scoring.needScore = Math.round((webOpp / 25) * 35);
         scoring.viabilityScore = Math.min(20, payAbil + Math.round((commVal / 20) * 5));
@@ -1033,6 +1162,9 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         // ----------------------------------------------------
         // 4. ARBITER AGENT (Selective skeptical / risk-focused pass)
         // ----------------------------------------------------
+        if (recoveredRank < checkpointRank('arbitrating')) {
+          await db.updateLeadStatus(leadId, 'arbitrating', { errorMessage: null });
+        }
         const profileForArbitration = getIndustryProfile(raw.category || '');
         const arbitrationFloor = requestedFloor ?? profileForArbitration?.minViableScore ?? REJECT_BELOW_SCORE;
         const shouldArbitrate =
@@ -1167,13 +1299,61 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
           continue; // do not call Drafting; move to the next raw lead
         }
 
-        const hasVerifiedContact = Boolean(raw.phone && raw.phone.replace(/[^0-9+]/g, '').length >= 7);
+        raw.contactVerification = assessContactVerification(raw, enrichment);
+        // Do not award the verified-contact bonus merely because a number is
+        // present. Discovery currently proves syntax/presence only.
+        const hasVerifiedContact = raw.contactVerification.hasActuallyVerifiedPath;
         raw.salesValueScore = computeSalesValueScore(
           finalScore,
           scoring.evidenceConfidence ?? 0,
           buyerIntelligence.decisionMakerConfidence ?? 0,
           hasVerifiedContact
         );
+
+        if (hasStaleCriticalEvidence(raw)) {
+          await db.updateLeadStatus(leadId, 'verification_required', {
+            arbiter,
+            finalScore,
+            tier,
+            priority: finalPriority,
+            raw,
+            errorMessage: 'Critical source evidence is older than 90 days; refresh contact and identity data before drafting',
+          });
+          emitTrace({
+            runId,
+            leadId,
+            leadName: raw.name,
+            agent: 'human_gate',
+            status: 'info',
+            message: `Lead "${raw.name}" requires fresh source verification before drafting because critical evidence is stale.`,
+            data: { verificationRequired: true, staleEvidence: true, maxAgeDays: 90 },
+          });
+          continue;
+        }
+
+        if ((scoring.evidenceConfidence ?? 0) < LOW_CONFIDENCE_GATE || raw.salesValueScore < MIN_SALES_VALUE_SCORE) {
+          const reason = (scoring.evidenceConfidence ?? 0) < LOW_CONFIDENCE_GATE
+            ? `Evidence confidence ${scoring.evidenceConfidence ?? 0}% is below the ${LOW_CONFIDENCE_GATE}% drafting gate`
+            : `Sales value ${raw.salesValueScore} is below the ${MIN_SALES_VALUE_SCORE} drafting gate`;
+          await db.updateLeadStatus(leadId, 'verification_required', {
+            arbiter,
+            finalScore,
+            tier,
+            priority: finalPriority,
+            raw,
+            errorMessage: reason,
+          });
+          emitTrace({
+            runId,
+            leadId,
+            leadName: raw.name,
+            agent: 'human_gate',
+            status: 'info',
+            message: `Lead "${raw.name}" requires verification before drafting: ${reason}.`,
+            data: { verificationRequired: true, evidenceConfidence: scoring.evidenceConfidence, salesValueScore: raw.salesValueScore },
+          });
+          continue;
+        }
 
         // Discovery quality and sales qualification are separate concerns.
         // Keep an unverified candidate visible for review, but never present it
@@ -1221,13 +1401,35 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         // ----------------------------------------------------
         // 5. CONTACT-VERIFIED CHANNEL SELECTION (B5)
         // ----------------------------------------------------
-        const hasPhone = Boolean(raw.phone && raw.phone.replace(/[^0-9+]/g, '').length >= 7);
+        const hasPhone = raw.contactVerification.phone !== 'missing';
+        const marketOutreachCount = await db.countRecentMarketOutreach(raw.city || raw.address, cooldownSince);
+        const marketOutreachLimit = Math.max(1, Number(process.env.MARKET_MAX_RECENT_OUTREACH || 10));
+        if (marketOutreachCount >= marketOutreachLimit) {
+          await db.updateLeadStatus(leadId, 'qualified_no_contact', {
+            finalScore,
+            raw,
+            errorMessage: `Market outreach cooldown active: ${marketOutreachCount} recent contacts in this city within ${cooldownDays} days`,
+          });
+          emitTrace({
+            runId,
+            leadId,
+            leadName: raw.name,
+            agent: 'human_gate',
+            status: 'info',
+            message: `Lead "${raw.name}" qualified but drafting was paused because this local market has reached its recent outreach limit.`,
+            data: { marketOutreachCount, marketOutreachLimit, cooldownDays },
+          });
+          continue;
+        }
         let targetChannel: OutreachChannel;
+        const hasEmail = raw.contactVerification.email !== 'missing';
 
         // Email delivery is intentionally out of scope. Until that channel is
         // configured, only a verified phone number can enter WhatsApp drafting.
         if (hasPhone) {
           targetChannel = 'whatsapp';
+        } else if (hasEmail) {
+          targetChannel = 'email';
         } else {
             await db.updateLeadStatus(leadId, 'qualified_no_contact', {
               finalScore,
@@ -1251,6 +1453,9 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         // ----------------------------------------------------
         // 5b. DRAFTING AGENT
         // ----------------------------------------------------
+        if (recoveredRank < checkpointRank('drafting')) {
+          await db.updateLeadStatus(leadId, 'drafting', { errorMessage: null });
+        }
         emitTrace({
           runId,
           leadId,
@@ -1378,6 +1583,8 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
       message: `Pipeline encountered unrecoverable error: ${err.message}`,
     });
   } finally {
+    clearInterval(leaseHeartbeat);
+    await flushTraceWrites();
     activeExecutingRunIds.delete(runId);
     await db.releaseRunLease(runId, owner);
   }

@@ -655,6 +655,24 @@ export function mapApifyResultToRawLead(
   const address = item.address || item.formattedAddress || city;
   const phone = item.phone || item.phoneUnformatted || '';
 
+  const socialLinks = [
+    item.website,
+    item.facebook,
+    item.facebookUrl,
+    item.instagram,
+    item.instagramUrl,
+    item.tiktok,
+    item.youtube,
+  ]
+    .filter((value): value is string => typeof value === 'string' && /^https?:\/\//i.test(value))
+    .map((url) => {
+      const lower = url.toLowerCase();
+      const platform = lower.includes('facebook.com') ? 'facebook' : lower.includes('instagram.com') ? 'instagram' : lower.includes('tiktok.com') ? 'tiktok' : lower.includes('youtube.com') ? 'youtube' : null;
+      return platform ? { platform: platform as 'facebook' | 'instagram' | 'tiktok' | 'youtube', url, source: 'directory' as const } : null;
+    })
+    .filter(Boolean) as NonNullable<RawLeadData['socialLinks']>;
+  const uniqueSocialLinks = Array.from(new Map(socialLinks.map((link) => [`${link.platform}:${link.url}`, link])).values());
+
   let website: string | null = null;
   if (item.website && typeof item.website === 'string' && /^https?:\/\//i.test(item.website)) {
     if (!/(instagram|facebook|linkedin|tiktok|youtube|twitter|x\.com)\.com/i.test(item.website)) {
@@ -680,6 +698,39 @@ export function mapApifyResultToRawLead(
 
   const userRatingsTotal =
     typeof item.reviewsCount === 'number' ? item.reviewsCount : item.userRatingsTotal;
+
+  const datedSignals = [item.openingDate, item.dateOpened, item.dateEstablished, item.firstReviewDate]
+    .map((value) => (value ? new Date(String(value)) : null))
+    .filter((value): value is Date => Boolean(value && !Number.isNaN(value.getTime())));
+  const datedReviews = [...(Array.isArray(item.reviews) ? item.reviews : []), ...(Array.isArray(item.latestReviews) ? item.latestReviews : [])]
+    .map((review: any) => review?.publishedAt || review?.publishedAtDate || review?.date || review?.datePublished)
+    .map((value) => (value ? new Date(String(value)) : null))
+    .filter((value): value is Date => Boolean(value && !Number.isNaN(value.getTime())));
+  const earliestObservedDate = [...datedSignals, ...datedReviews].sort((a, b) => a.getTime() - b.getTime())[0];
+  const freshnessAgeDays = earliestObservedDate ? Math.floor((Date.now() - earliestObservedDate.getTime()) / 86400000) : null;
+  const businessFreshness = earliestObservedDate && freshnessAgeDays !== null && freshnessAgeDays <= 180 && (userRatingsTotal || 0) <= 50
+    ? {
+        status: 'recently_opened' as const,
+        score: Math.max(0, Math.min(100, 100 - Math.round((freshnessAgeDays / 180) * 50))),
+        evidence: [`Earliest observed opening/review date: ${earliestObservedDate.toISOString().slice(0, 10)}`, `Only ${userRatingsTotal || 0} public reviews were observed at discovery`],
+        observedAt: new Date().toISOString(),
+        source: datedSignals.length ? 'apify_google_maps' as const : 'inferred_review_history' as const,
+      }
+    : earliestObservedDate
+    ? {
+        status: 'established' as const,
+        score: Math.max(0, Math.min(100, (freshnessAgeDays || 0) > 730 ? 15 : 35)),
+        evidence: [`Earliest observed opening/review date: ${earliestObservedDate.toISOString().slice(0, 10)}`],
+        observedAt: new Date().toISOString(),
+        source: datedSignals.length ? 'apify_google_maps' as const : 'inferred_review_history' as const,
+      }
+    : {
+        status: 'unknown' as const,
+        score: null,
+        evidence: ['No reliable opening date or review-history date was supplied by the directory source'],
+        observedAt: new Date().toISOString(),
+        source: 'unknown' as const,
+      };
 
   let openingHours: { day: string; hours: string }[] | undefined;
   if (Array.isArray(item.openingHours)) {
@@ -718,7 +769,7 @@ export function mapApifyResultToRawLead(
     rating,
     userRatingsTotal,
     types: Array.isArray(item.categories) && item.categories.length > 0 ? item.categories : [category.toLowerCase()],
-    isSynthetic: false,
+    isSynthetic: Boolean((item as any).isSynthetic) || provenance?.actorId === 'mock/google-maps',
     isEstimatedFromHeuristic: false,
     verificationStatus: 'directory_verified',
     openingHours,
@@ -728,9 +779,11 @@ export function mapApifyResultToRawLead(
     googleMapsUrl: item.url || item.googleMapsUrl,
     thumbnailUrl: item.imageUrl || item.thumbnailUrl || item.image,
     discoverySource: 'apify_google_maps',
+    socialLinks: uniqueSocialLinks,
+    businessFreshness,
     discoverySources: ['apify_google_maps'],
     geographyStatus: 'verified',
-    discoveryEvidence: [address, phone, website || '', item.url || item.googleMapsUrl || ''].filter(Boolean),
+    discoveryEvidence: [address, phone, website || '', item.url || item.googleMapsUrl || '', ...uniqueSocialLinks.map((link) => link.url)].filter(Boolean),
     sourceObservations: [{
       sourceKind: 'google_maps',
       provider: 'apify',
@@ -768,6 +821,30 @@ function isAddressInRequestedCity(address: string, requestedCity: string): boole
  * Uses Apify Google Maps Scraper as primary discovery source with query expansion and geographic coverage,
  * backed by budget guard and automatic Geoapify fallback.
  */
+function prepareWebFallbackLeads(candidates: RawLeadData[], category: string, city: string, geoCategories: string): RawLeadData[] {
+  const accepted: RawLeadData[] = [];
+  for (const candidate of candidates) {
+    if (candidate.address && candidate.address.trim() && candidate.address.trim().toLowerCase() !== city.trim().toLowerCase() && !isAddressInRequestedCity(candidate.address, city)) {
+      continue;
+    }
+    const lead = annotateLeadEligibility({
+      ...candidate,
+      categoryUnverified: true,
+      categoryMatchStatus: 'unverified',
+      verificationStatus: 'web_unverified',
+      geographyStatus: 'unverified',
+      discoverySource: 'web_search',
+      discoverySources: ['web_search'],
+    });
+    const categoryCheck = validateCategoryRelevance(lead.types || [], geoCategories, lead.name, category);
+    if (categoryCheck.isDisqualified || lead.commercialEligibility === 'excluded' || !lead.name || accepted.some((existing) => isDuplicateLead(existing, lead))) continue;
+    lead.categoryMatchStatus = categoryCheck.isMatch ? 'matched' : 'unverified';
+    lead.verificationReasons = [...(lead.verificationReasons || []), 'Category and business identity require manual verification'];
+    accepted.push(annotatePrequalification(lead));
+  }
+  return accepted.filter(Boolean) as RawLeadData[];
+}
+
 export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]> {
   const { category, city, limit = 4, runId } = input;
 
@@ -778,6 +855,7 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
     10
   );
   const perQueryCost = apifyBudgetTracker.estimateCost(maxResultsPerQuery);
+  let retainedApifyLeads: RawLeadData[] = [];
 
   // 1. Apify Google Maps Discovery (Primary Source)
   if (apifyToken) {
@@ -894,13 +972,14 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
           const configuredBuffer = Number(process.env.FINDER_MAX_PIPELINE_CANDIDATES || limit * 2);
           const candidateBuffer = apifyLeads.slice(0, Math.max(limit, Math.min(configuredBuffer, 10)));
 
-          const supplemental = await discoverSupplementalCandidates(category, city, Math.max(limit, 2));
-          const combined = mergeDiscoveryCandidates(candidateBuffer, supplemental);
-          const configuredFinalBuffer = Number(process.env.FINDER_MAX_PIPELINE_CANDIDATES || limit * 2);
-          return await enrichTopSocialCandidates(combined.slice(0, Math.max(limit, Math.min(configuredFinalBuffer, 10))), limit);
+          retainedApifyLeads = candidateBuffer;
+          if (apifyLeads.length >= limit) {
+            return await enrichTopSocialCandidates(candidateBuffer.slice(0, limit), limit);
+          }
+          logger.warn({ apifyLeads: apifyLeads.length, requested: limit }, '[Finder] Apify returned fewer valid leads than requested; trying web-search fallback before Geoapify');
         }
 
-        logger.warn('[Finder] All Apify queries completed but returned 0 valid leads, falling back to Geoapify');
+        logger.warn('[Finder] All Apify queries completed but returned 0 valid leads, trying web-search fallback before Geoapify');
       }
     } catch (apifyErr: any) {
       logger.warn(
@@ -909,24 +988,33 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
       );
     }
   } else {
-    logger.warn('Apify skipped: APIFY_API_TOKEN not set, falling back to Geoapify');
+    logger.warn('Apify skipped: APIFY_API_TOKEN not set, trying web-search fallback before Geoapify');
   }
 
-  // 2. Geoapify Fallback (Zero-Cost Secondary Source)
+  // 2. Web-search fallback. Firecrawl is used after the existing free/SerpAPI
+  // search attempts inside discoverWebSearchLeads; no result pages are
+  // crawled here, preserving Firecrawl credits for targeted enrichment.
+  const webFallbackLeads = await discoverWebSearchLeads(category, city, Math.max(limit * 2, 4));
+  const webFallbackPrepared = prepareWebFallbackLeads(webFallbackLeads, category, city, await mapCategoryToGeoapify(category));
+  const webAndApify = mergeDiscoveryCandidates(retainedApifyLeads, webFallbackPrepared);
+  if (webAndApify.length >= limit) {
+    return await enrichTopSocialCandidates(webAndApify.slice(0, limit), limit);
+  }
+
+  // 3. Geoapify fallback (geographic source of last resort)
   const placesSearchKey = process.env.GEOAPIFY_PLACES_KEY || process.env.GEOAPIFY_API_KEY;
   const placeDetailsKey = process.env.GEOAPIFY_DETAILS_KEY || placesSearchKey;
 
   if (!placesSearchKey || placesSearchKey === 'YOUR_GEOAPIFY_PLACES_KEY' || placesSearchKey === 'MY_GEOAPIFY_API_KEY') {
     logger.warn('GEOAPIFY_PLACES_KEY not configured, falling back to social & web search discovery modules');
-    const [socialLeads, webLeads] = await Promise.all([
+    const [socialLeads] = await Promise.all([
       discoverSocialFirstLeads(category, city, limit * 2),
-      discoverWebSearchLeads(category, city, limit * 2),
     ]);
 
     const geoCategories = await mapCategoryToGeoapify(category);
     const merged: RawLeadData[] = [];
 
-    for (const candidate of [...socialLeads, ...webLeads] as RawLeadData[]) {
+    for (const candidate of [...socialLeads, ...webAndApify] as RawLeadData[]) {
       if (candidate.address && candidate.address.trim() && candidate.address.trim().toLowerCase() !== city.trim().toLowerCase() && !isAddressInRequestedCity(candidate.address, city)) {
         candidate.geographyStatus = 'outside_requested_area';
         continue;
@@ -954,7 +1042,7 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
     return await enrichTopSocialCandidates(merged, limit);
   }
 
-  const geoapifyLeads = await searchGeoapifyPlaces(category, city, limit, placesSearchKey, placeDetailsKey || placesSearchKey);
+  const geoapifyLeads = await searchGeoapifyPlaces(category, city, Math.max(limit, limit - webFallbackPrepared.length), placesSearchKey, placeDetailsKey || placesSearchKey);
   const taggedGeoLeads = geoapifyLeads.map((l) => ({
     ...l,
     discoverySource: 'geoapify_fallback' as const,
@@ -962,7 +1050,8 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
     geographyStatus: l.geographyStatus || 'verified',
   }));
 
-  return await enrichTopSocialCandidates(taggedGeoLeads, limit);
+  const mergedFallbacks = mergeDiscoveryCandidates(webAndApify, taggedGeoLeads);
+  return await enrichTopSocialCandidates(mergedFallbacks.slice(0, limit), limit);
 }
 
 export interface CategoryValidationResult {
@@ -1097,8 +1186,16 @@ export function validateCategoryRelevance(
     // Clinic") instead of Geoapify taxonomy IDs. Use meaningful word overlap
     // as a positive match, while leaving generic labels unverified.
     const candidateText = normCandidateCats.join(' ').replace(/[^a-z0-9\s]/g, ' ');
-    const hasHumanLabelMatch = categoryWords.some((word) => candidateText.includes(word));
-    if (hasHumanLabelMatch) {
+    const singularize = (word: string) => word.length > 4 && word.endsWith('s') ? word.slice(0, -1) : word;
+    const normalizedTargetWords = categoryWords.map(singularize);
+    const hasHumanLabelMatch = normalizedTargetWords.some((word) =>
+      candidateText.split(/\s+/).some((candidateWord) => singularize(candidateWord) === word)
+    );
+    const isGeneralClinicSearch = /\bclinics?\b/.test(normCategory) &&
+      !/\b(dental|dentist|dermatology|aesthetic|fertility|veterinary|physiotherapy|physical therapy|chiropractic)\b/.test(normCategory);
+    const hasClinicEquivalentLabel = isGeneralClinicSearch &&
+      /\b(clinic|clinics|polyclinic|hospital|medical center|medical centre|health center|health centre)\b/.test(candidateText);
+    if (hasHumanLabelMatch || hasClinicEquivalentLabel) {
       return {
         isDisqualified: false,
         isMatch: true,

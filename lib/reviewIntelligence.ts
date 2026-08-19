@@ -17,10 +17,12 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
   const themes = new Map<ReviewTheme['theme'], ReviewTheme>();
   let injectionWarnings = 0;
   let analyzedReviewCount = 0;
+  let englishLikeCount = 0;
   for (const review of reviews.slice(0, 100)) {
     const safe = sanitizeUntrustedText(review.text, 700);
     if (!safe.text) continue;
     analyzedReviewCount++;
+    if (/\b(the|and|was|were|not|very|good|bad|service|website|booking|price)\b/i.test(safe.text)) englishLikeCount++;
     if (safe.injectionDetected) injectionWarnings++;
     const complaintLanguage = /can't|cannot|couldn't|could not|never|nobody|no\s+(?:one|way|online|booking|ordering|answer|information)|not\s+(?:available|working|clear|responding)|difficult|hard to|confusing|outdated|broken|slow|failed|wait(?:ed|ing)?|ignored/i.test(safe.text);
     if (!complaintLanguage) continue;
@@ -35,7 +37,28 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
     }
   }
   const source = reviews.find((review) => review.source)?.source || 'operator';
-  return { rating: typeof lead.rating === 'number' ? lead.rating : null, reviewCount: lead.userRatingsTotal || reviews.length, analyzedReviewCount, themes: Array.from(themes.values()).sort((a, b) => b.count - a.count), injectionWarnings, observedAt, source };
+  const languageCoverage = analyzedReviewCount === 0
+    ? 'non_english_or_unknown'
+    : englishLikeCount === analyzedReviewCount
+      ? 'english'
+      : englishLikeCount > 0
+        ? 'mixed'
+        : 'non_english_or_unknown';
+  const coverageConfidence = languageCoverage === 'english' ? 0.9 : languageCoverage === 'mixed' ? 0.55 : 0.2;
+  return {
+    rating: typeof lead.rating === 'number' ? lead.rating : null,
+    reviewCount: lead.userRatingsTotal || reviews.length,
+    analyzedReviewCount,
+    themes: Array.from(themes.values()).sort((a, b) => b.count - a.count),
+    injectionWarnings,
+    observedAt,
+    source,
+    languageCoverage,
+    coverageConfidence,
+    interpretationWarning: languageCoverage === 'english'
+      ? undefined
+      : 'Review pain absence is not conclusive because language coverage is incomplete for the configured keyword detector.',
+  };
 }
 
 export function buildDigitalPainOpportunity(reviewIntelligence: ReviewIntelligence | undefined, websiteAudit?: WebsiteAuditScore, opportunities: ConversionOpportunity[] = [], observedAt = new Date().toISOString()): DigitalPainOpportunity | undefined {

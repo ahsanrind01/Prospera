@@ -52,6 +52,51 @@ export const INDUSTRY_PROFILES: IndustryProfile[] = [
     weights: { need: 1.3, viability: 1.1, reachability: 1.0, fit: 1.0, timing: 1.2 },
     minViableScore: 55,
   },
+  {
+    categoryKeywords: ['photograph', 'photography', 'videograph', 'video studio', 'wedding studio', 'photo studio'],
+    avgDealSize: 'medium',
+    typicalSalesCycle: 'medium',
+    weights: { need: 1.2, viability: 1.0, reachability: 1.1, fit: 1.2, timing: 1.0 },
+    minViableScore: 55,
+    timingSeasonality: [3, 4, 5, 6, 9, 10, 11, 12],
+  },
+  {
+    categoryKeywords: ['gym', 'fitness', 'crossfit', 'yoga', 'pilates', 'wellness', 'personal training'],
+    avgDealSize: 'medium',
+    typicalSalesCycle: 'short',
+    weights: { need: 1.2, viability: 1.0, reachability: 1.2, fit: 1.1, timing: 1.1 },
+    minViableScore: 55,
+    timingSeasonality: [1, 2, 3, 9, 10],
+  },
+  {
+    categoryKeywords: ['tutor', 'tutoring', 'tuition', 'learning center', 'training center', 'academy', 'preschool'],
+    avgDealSize: 'medium',
+    typicalSalesCycle: 'medium',
+    weights: { need: 1.1, viability: 1.0, reachability: 1.1, fit: 1.1, timing: 1.3 },
+    minViableScore: 52,
+    timingSeasonality: [1, 2, 7, 8, 9],
+  },
+  {
+    categoryKeywords: ['salon', 'barber', 'beauty', 'spa', 'hair', 'nail'],
+    avgDealSize: 'low',
+    typicalSalesCycle: 'short',
+    weights: { need: 1.2, viability: 0.9, reachability: 1.2, fit: 1.1, timing: 1.0 },
+    minViableScore: 55,
+  },
+  {
+    categoryKeywords: ['auto repair', 'mechanic', 'car service', 'body shop', 'detailing', 'automotive'],
+    avgDealSize: 'medium',
+    typicalSalesCycle: 'short',
+    weights: { need: 1.1, viability: 1.1, reachability: 1.2, fit: 1.1, timing: 1.0 },
+    minViableScore: 55,
+  },
+  {
+    categoryKeywords: ['real estate', 'realtor', 'property management', 'estate agent'],
+    avgDealSize: 'high',
+    typicalSalesCycle: 'medium',
+    weights: { need: 1.1, viability: 1.2, reachability: 1.1, fit: 1.1, timing: 1.0 },
+    minViableScore: 55,
+  },
 ];
 
 /**

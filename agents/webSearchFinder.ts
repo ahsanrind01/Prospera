@@ -65,16 +65,18 @@ export function isSearchResponseBlocked(html: string, statusCode: number = 200):
 }
 
 /**
- * Executes fallback search query via secondary providers (SerpAPI or Bing Search API).
+ * Executes the existing secondary search through SerpAPI. DuckDuckGo remains
+ * the free first attempt. Metered providers are invoked separately and only
+ * once by discoverWebSearchLeads when the free/search tier is empty.
  */
 export async function fetchSecondarySearchFallback(query: string): Promise<SearchResultItem[]> {
   const serpApiKey = process.env.SERPAPI_KEY;
-  const bingKey = process.env.BING_SEARCH_KEY;
+  const engine = process.env.SERPAPI_ENGINE === 'bing' ? 'bing' : 'google';
 
   if (serpApiKey && serpApiKey !== 'YOUR_SERPAPI_KEY') {
     try {
       logger.info({ query }, '[WebSearchFinder] Attempting secondary search fallback via SerpAPI');
-      const res = await fetch(`https://serpapi.com/search.json?q=${encodeURIComponent(query)}&api_key=${serpApiKey}&engine=google`);
+      const res = await fetch(`https://serpapi.com/search.json?q=${encodeURIComponent(query)}&api_key=${serpApiKey}&engine=${engine}`);
       if (res.ok) {
         const data = await res.json() as any;
         const results: SearchResultItem[] = [];
@@ -92,34 +94,109 @@ export async function fetchSecondarySearchFallback(query: string): Promise<Searc
     } catch (err: any) {
       logger.warn({ err: err.message, query }, '[WebSearchFinder] SerpAPI fallback search failed');
     }
-  } else if (bingKey && bingKey !== 'YOUR_BING_SEARCH_KEY') {
-    try {
-      logger.info({ query }, '[WebSearchFinder] Attempting secondary search fallback via Bing API');
-      const res = await fetch(`https://api.bing.microsoft.com/v7.0/search?q=${encodeURIComponent(query)}`, {
-        headers: { 'Ocp-Apim-Subscription-Key': bingKey },
-      });
-      if (res.ok) {
-        const data = await res.json() as any;
-        const results: SearchResultItem[] = [];
-        if (data.webPages && Array.isArray(data.webPages.value)) {
-          for (const item of data.webPages.value) {
-            results.push({
-              title: item.name || '',
-              url: item.url || '',
-              snippet: item.snippet || '',
-            });
-          }
-        }
-        return results;
-      }
-    } catch (err: any) {
-      logger.warn({ err: err.message, query }, '[WebSearchFinder] Bing fallback search failed');
-    }
   } else {
-    logger.info('[WebSearchFinder] Secondary search provider (SERPAPI_KEY/BING_SEARCH_KEY) not configured; fallback search unavailable');
+    logger.info('[WebSearchFinder] SerpAPI fallback unavailable; SERPAPI_KEY is not configured');
   }
 
   return [];
+}
+
+/**
+ * Budget-bounded Firecrawl search fallback. This is discovery-only: we do not
+ * request page markdown here because website crawling belongs to enrichment
+ * and scraping every result would burn the free allowance unnecessarily.
+ */
+export async function fetchFirecrawlSearchResults(query: string): Promise<SearchResultItem[]> {
+  const apiKey = process.env.FIRECRAWL_API_KEY?.trim();
+  const enabled = process.env.FIRECRAWL_ENABLED !== 'false';
+  if (!enabled || !apiKey || /^YOUR_|^MY_|^your_|^my_/i.test(apiKey)) {
+    logger.info('[WebSearchFinder] Firecrawl fallback unavailable; FIRECRAWL_API_KEY is not configured');
+    return [];
+  }
+
+  try {
+    const limit = Math.max(1, Math.min(Number(process.env.FIRECRAWL_SEARCH_LIMIT || 10), 10));
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    logger.info({ query, limit }, '[WebSearchFinder] Attempting Firecrawl search fallback');
+    const response = await fetch('https://api.firecrawl.dev/v2/search', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, limit, sources: ['web'] }),
+    });
+    clearTimeout(timeout);
+    if (!response.ok) {
+      logger.warn({ query, status: response.status }, '[WebSearchFinder] Firecrawl search returned non-200');
+      return [];
+    }
+    const payload = await response.json() as any;
+    const results = Array.isArray(payload?.data?.web) ? payload.data.web : [];
+    logger.info({ query, resultCount: results.length, creditsUsed: payload?.creditsUsed }, '[WebSearchFinder] Firecrawl search completed');
+    return results.map((item: any) => ({
+      title: String(item.title || ''),
+      url: String(item.url || ''),
+      snippet: String(item.description || item.snippet || ''),
+    })).filter((item: SearchResultItem) => item.title && item.url);
+  } catch (err: any) {
+    logger.warn({ err: err.message, query }, '[WebSearchFinder] Firecrawl search failed gracefully');
+    return [];
+  }
+}
+
+/** Budget-bounded Tavily search. Keep this discovery-only; do not request an answer or raw page content. */
+export async function fetchTavilySearchResults(query: string): Promise<SearchResultItem[]> {
+  const apiKey = process.env.TAVILY_API_KEY?.trim();
+  const enabled = process.env.TAVILY_ENABLED !== 'false';
+  if (!enabled || !apiKey || /^YOUR_|^MY_|^your_|^my_/i.test(apiKey)) {
+    logger.info('[WebSearchFinder] Tavily fallback unavailable; TAVILY_API_KEY is not configured');
+    return [];
+  }
+
+  try {
+    const limit = Math.max(1, Math.min(Number(process.env.TAVILY_SEARCH_LIMIT || 10), 10));
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    logger.info({ query, limit }, '[WebSearchFinder] Attempting Tavily search fallback');
+    const response = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query,
+        search_depth: 'basic',
+        max_results: limit,
+        include_answer: false,
+        include_raw_content: false,
+        include_images: false,
+      }),
+    });
+    clearTimeout(timeout);
+    if (!response.ok) {
+      logger.warn({ query, status: response.status }, '[WebSearchFinder] Tavily search returned non-200');
+      return [];
+    }
+    const payload = await response.json() as any;
+    const results = Array.isArray(payload?.results) ? payload.results : [];
+    logger.info({ query, resultCount: results.length }, '[WebSearchFinder] Tavily search completed');
+    return results.map((item: any) => ({
+      title: String(item.title || ''),
+      url: String(item.url || ''),
+      snippet: String(item.content || item.snippet || ''),
+    })).filter((item: SearchResultItem) => item.title && item.url);
+  } catch (err: any) {
+    logger.warn({ err: err.message, query }, '[WebSearchFinder] Tavily search failed gracefully');
+    return [];
+  }
+}
+
+/** Runs at most one request per metered provider for a discovery pass. */
+export async function fetchMeteredSearchFallback(query: string): Promise<SearchResultItem[]> {
+  const [firecrawl, tavily] = await Promise.all([
+    fetchFirecrawlSearchResults(query),
+    fetchTavilySearchResults(query),
+  ]);
+  return [...firecrawl, ...tavily];
 }
 
 /**
@@ -207,7 +284,14 @@ export async function discoverWebSearchLeads(
   // 1. Run web searches in parallel
   const searchResultsPromises = queries.map((q) => fetchSearchResults(q));
   const resultsArrays = await Promise.all(searchResultsPromises);
-  const rawResults = resultsArrays.flat();
+  let rawResults = resultsArrays.flat();
+
+  // Only after all free/SerpAPI searches are empty do we fan out once to
+  // Tavily and Firecrawl. This increases coverage without multiplying paid
+  // requests by the number of query variants.
+  if (rawResults.length === 0) {
+    rawResults = await fetchMeteredSearchFallback(queries[0]);
+  }
 
   if (rawResults.length === 0) {
     logger.info({ category, city }, '[WebSearchFinder] 0 raw search results returned');

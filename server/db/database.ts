@@ -2,7 +2,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { eq, desc, and } from 'drizzle-orm';
 import pg from 'pg';
 import dotenv from 'dotenv';
-import { runs, leads, traceEvents, leadIdentities, leadStatusTransitions, leadTruthClaims } from './schema';
+import { runs, leads, traceEvents, leadIdentities, leadStatusTransitions, leadTruthClaims, outreachAttempts } from './schema';
 import { AgentTelemetryRecord, CostLedgerEntry, HumanReviewRecord, LeadRecord, RunRecord, TraceEvent, LeadStatus, LeadIdentity, LeadTruthClaim, TemporalSnapshot, TemporalTrigger } from '../../src/types';
 import { normalizeName, calculateHaversineDistance, isSyntheticPlaceId, normalizePhone, normalizeWebsiteHost, normalizeAddress } from '../../lib/dedupe';
 import { logger } from '../../lib/logger';
@@ -61,6 +61,12 @@ class DatabaseService {
     temporalTriggers: [] as TemporalTrigger[],
   };
   private useMemoryFallback = false;
+
+  private throwOnProductionPersistenceFailure(operation: string, err: any): never {
+    const message = err?.message || String(err);
+    logger.error({ operation, err: message }, 'Durable database write failed');
+    throw new Error(`${operation} failed because durable PostgreSQL persistence is unavailable: ${message}`);
+  }
 
   constructor() {
     this.init();
@@ -369,7 +375,7 @@ class DatabaseService {
         throw new Error(`Database connection failed in production: ${err.message}`);
       }
       logger.warn(
-        { err: err.message },
+        { err: err?.message || String(err) || 'Unknown PostgreSQL connection error', code: err?.code },
         'PostgreSQL connection not ready, using memory fallback (development mode only)'
       );
       this.useMemoryFallback = true;
@@ -413,6 +419,7 @@ class DatabaseService {
       return run;
     } catch (err: any) {
       logger.error({ err: err.message, runId: run.id }, 'Error creating run in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Run creation', err);
       this.memoryFallback.runs[run.id] = { ...run };
       return run;
     }
@@ -462,6 +469,33 @@ class DatabaseService {
       return;
     }
     await this.pool.query('DELETE FROM run_leases WHERE run_id = $1 AND owner = $2', [runId, owner]);
+  }
+
+  async renewRunLease(runId: string, owner: string, ttlMs: number): Promise<boolean> {
+    await this.init();
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      const lease = this.memoryFallback.runLeases[runId];
+      if (!lease || lease.owner !== owner || lease.expiresAt <= Date.now()) return false;
+      lease.expiresAt = Date.parse(expiresAt);
+      return true;
+    }
+    const result = await this.pool.query(
+      `UPDATE run_leases SET expires_at = $3 WHERE run_id = $1 AND owner = $2 AND expires_at > $4 RETURNING run_id`,
+      [runId, owner, expiresAt, new Date().toISOString()]
+    );
+    return Boolean(result.rowCount);
+  }
+
+  async isRunLeaseExpired(runId: string): Promise<boolean> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      const lease = this.memoryFallback.runLeases[runId];
+      return !lease || lease.expiresAt <= Date.now();
+    }
+    const result = await this.pool.query('SELECT expires_at FROM run_leases WHERE run_id = $1 LIMIT 1', [runId]);
+    if (!result.rowCount) return true;
+    return Date.parse(result.rows[0].expires_at) <= Date.now();
   }
 
   async cancelRun(runId: string): Promise<RunRecord | null> {
@@ -609,6 +643,67 @@ class DatabaseService {
         .map((l) => l.placeId || l.raw?.placeId)
         .filter(Boolean) as string[];
       return new Set(ids);
+    }
+  }
+
+  async getRecentLeadActivity(name: string, city: string, since: string): Promise<{ status: LeadStatus; createdAt: string } | null> {
+    await this.init();
+    const normalizedName = normalizeName(name);
+    const normalizedCity = city.trim().toLowerCase();
+    const isRelevant = (lead: LeadRecord) => {
+      const leadName = normalizeName(lead.raw?.name || '');
+      const leadCity = String(lead.raw?.city || lead.raw?.address || '').toLowerCase();
+      return leadName === normalizedName && leadCity.includes(normalizedCity.split(',')[0].trim()) && new Date(lead.createdAt).getTime() >= new Date(since).getTime();
+    };
+    const suppressStatuses = new Set<LeadStatus>(['approved', 'sent', 'contacted', 'replied', 'interested', 'meeting_booked', 'proposal_sent', 'won', 'rejected', 'not_interested']);
+
+    if (this.useMemoryFallback || !this.db) {
+      const match = Object.values(this.memoryFallback.leads)
+        .filter(isRelevant)
+        .filter((lead) => suppressStatuses.has(lead.status))
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
+      return match ? { status: match.status, createdAt: match.createdAt } : null;
+    }
+
+    try {
+      const rows = await this.pool!.query(
+        `SELECT status, created_at AS "createdAt" FROM leads
+         WHERE LOWER(COALESCE(raw->>'name', '')) = $1
+           AND LOWER(COALESCE(raw->>'city', raw->>'address', '')) LIKE $2
+           AND created_at >= $3
+           AND status = ANY($4::text[])
+         ORDER BY created_at DESC LIMIT 1`,
+        [normalizedName, `%${normalizedCity.split(',')[0].trim()}%`, since, Array.from(suppressStatuses)]
+      );
+      return rows.rows[0] ? { status: rows.rows[0].status as LeadStatus, createdAt: rows.rows[0].createdAt } : null;
+    } catch (err: any) {
+      logger.warn({ err: err.message, name, city }, 'Recent lead activity check failed; continuing with identity safeguards');
+      return null;
+    }
+  }
+
+  async countRecentMarketOutreach(city: string, since: string): Promise<number> {
+    await this.init();
+    const cityToken = city.trim().toLowerCase().split(',')[0].trim();
+    const statuses = ['sent', 'contacted', 'replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'];
+    if (this.useMemoryFallback || !this.db) {
+      return Object.values(this.memoryFallback.leads).filter((lead) => {
+        const location = String(lead.raw?.city || lead.raw?.address || '').toLowerCase();
+        return location.includes(cityToken) && new Date(lead.updatedAt).getTime() >= new Date(since).getTime() && statuses.includes(lead.status);
+      }).length;
+    }
+    try {
+      const result = await this.pool!.query(
+        `SELECT COUNT(*)::int AS count FROM leads
+         WHERE LOWER(COALESCE(raw->>'city', raw->>'address', '')) LIKE $1
+           AND updated_at >= $2
+           AND status = ANY($3::text[])`,
+        [`%${cityToken}%`, since, statuses]
+      );
+      return Number(result.rows[0]?.count || 0);
+    } catch (err: any) {
+      logger.warn({ err: err.message, city }, 'Market outreach count failed; continuing without saturation block');
+      return 0;
     }
   }
 
@@ -827,6 +922,7 @@ class DatabaseService {
       return null;
     } catch (err: any) {
       logger.error({ err: err.message, name, city }, 'Error finding lead identity in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Lead identity lookup', err);
       for (const ident of Object.values(this.memoryFallback.identities)) {
         const match = checkMatch(ident);
         if (match) return match;
@@ -904,6 +1000,7 @@ class DatabaseService {
         return updated;
       } catch (err: any) {
         logger.error({ err: err.message, id: ident.id }, 'Error updating lead identity in PostgreSQL');
+        if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Lead identity update', err);
         this.memoryFallback.identities[ident.id] = updated;
         return updated;
       }
@@ -956,6 +1053,7 @@ class DatabaseService {
       return newIdentity;
     } catch (err: any) {
       logger.error({ err: err.message, name, city }, 'Error creating lead identity in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Lead identity creation', err);
       this.memoryFallback.identities[newId] = newIdentity;
       return newIdentity;
     }
@@ -1086,6 +1184,7 @@ class DatabaseService {
       };
     } catch (err: any) {
       logger.error({ err: err.message, leadId }, 'Error getting lead from PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Lead lookup', err);
       return this.memoryFallback.leads[leadId] || null;
     }
   }
@@ -1155,8 +1254,8 @@ class DatabaseService {
     return transition.updated;
   }
 
-  /** Atomic state transition used by workflow commands to prevent two
-   * concurrent requests from both observing and changing the same state. */
+  /** Atomic state transition and audit write. The row status is part of the
+   * UPDATE predicate, so a concurrent actor can win only one transition. */
   async transitionLeadStatus(leadId: string, expected: LeadStatus | undefined, next: LeadStatus, extra?: Partial<LeadRecord>, source = 'system'): Promise<{ updated: LeadRecord | null; transitioned: boolean }> {
     await this.init();
     if (this.useMemoryFallback || !this.db || !this.pool) {
@@ -1178,29 +1277,32 @@ class DatabaseService {
       }
       return { updated, transitioned: true };
     }
-    const existing = await this.getLead(leadId);
-    if (!existing || (expected !== undefined && existing.status !== expected)) return { updated: existing, transitioned: false };
-    assertLeadTransition(existing.status, next);
-    const changedAt = new Date().toISOString();
-    const result = await this.db.update(leads)
-      .set({ status: next, updatedAt: changedAt, ...(extra || {}) as any })
-      .where(expected === undefined
-        ? eq(leads.id, leadId)
-        : and(eq(leads.id, leadId), eq(leads.status, expected)))
-      .returning({ id: leads.id });
-    if (!result.length) return { updated: await this.getLead(leadId), transitioned: false };
-    if (existing.status !== next) {
-      await this.db.insert(leadStatusTransitions).values({
-        id: `transition_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        leadId,
-        fromStatus: existing.status,
-        toStatus: next,
-        source,
-        metadata: { ...(extra || {}) as Record<string, unknown> },
-        changedAt,
-      });
-    }
-    return { updated: await this.getLead(leadId), transitioned: true };
+    const transitioned = await this.db.transaction(async (tx) => {
+      const rows = await tx.select().from(leads).where(eq(leads.id, leadId)).limit(1);
+      const existing = rows[0];
+      if (!existing || (expected !== undefined && existing.status !== expected)) return false;
+      const fromStatus = existing.status as LeadStatus;
+      assertLeadTransition(fromStatus, next);
+      const changedAt = new Date().toISOString();
+      const result = await tx.update(leads)
+        .set({ status: next, updatedAt: changedAt, ...(extra || {}) as any })
+        .where(and(eq(leads.id, leadId), eq(leads.status, fromStatus)))
+        .returning({ id: leads.id });
+      if (!result.length) return false;
+      if (fromStatus !== next) {
+        await tx.insert(leadStatusTransitions).values({
+          id: `transition_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          leadId,
+          fromStatus,
+          toStatus: next,
+          source,
+          metadata: { ...(extra || {}) as Record<string, unknown> },
+          changedAt,
+        });
+      }
+      return true;
+    });
+    return { updated: await this.getLead(leadId), transitioned };
   }
 
   async recordAgentTelemetry(record: AgentTelemetryRecord): Promise<void> {
@@ -1491,6 +1593,60 @@ class DatabaseService {
     return { claimed: false, existing: existing.rows[0] };
   }
 
+  /** Claims an outreach idempotency key and moves the lead to sent atomically. */
+  async claimAndMarkOutreachSent(idempotencyKey: string, contactKey: string, leadId: string, channel: string, extra: Partial<LeadRecord>): Promise<{ claimed: boolean; transitioned: boolean; existing?: any; updated?: LeadRecord | null }> {
+    await this.init();
+    const now = new Date().toISOString();
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      const existing = this.memoryFallback.outreachAttempts.find((attempt) => attempt.idempotencyKey === idempotencyKey);
+      if (existing) return { claimed: false, transitioned: false, existing };
+      const lead = this.memoryFallback.leads[leadId];
+      if (!lead || lead.status !== 'approved') return { claimed: false, transitioned: false };
+      const attempt = { idempotencyKey, contactKey, leadId, channel, status: 'simulated', createdAt: now };
+      this.memoryFallback.outreachAttempts.push(attempt);
+      const updated = { ...lead, ...extra, status: 'sent' as LeadStatus, updatedAt: now };
+      this.memoryFallback.leads[leadId] = updated;
+      this.memoryFallback.statusTransitions.push({ id: `transition_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, leadId, fromStatus: 'approved', toStatus: 'sent', source: 'outreach_send', metadata: extra as Record<string, unknown>, changedAt: now });
+      return { claimed: true, transitioned: true, existing: attempt, updated };
+    }
+
+    const result = await this.db.transaction(async (tx) => {
+      const claim = await tx.insert(outreachAttempts).values({
+        idempotencyKey,
+        contactKey,
+        leadId,
+        channel,
+        status: 'simulated',
+        createdAt: now,
+      }).onConflictDoNothing().returning();
+      if (!claim.length) {
+        const existing = await tx.select().from(outreachAttempts).where(eq(outreachAttempts.idempotencyKey, idempotencyKey)).limit(1);
+        return { claimed: false, transitioned: false, existing: existing[0] };
+      }
+      const leadRows = await tx.select().from(leads).where(and(eq(leads.id, leadId), eq(leads.status, 'approved'))).limit(1);
+      if (!leadRows.length) {
+        await tx.delete(outreachAttempts).where(eq(outreachAttempts.idempotencyKey, idempotencyKey));
+        return { claimed: false, transitioned: false };
+      }
+      const changed = await tx.update(leads).set({ status: 'sent', updatedAt: now, ...(extra || {}) as any }).where(and(eq(leads.id, leadId), eq(leads.status, 'approved'))).returning({ id: leads.id });
+      if (!changed.length) {
+        await tx.delete(outreachAttempts).where(eq(outreachAttempts.idempotencyKey, idempotencyKey));
+        return { claimed: false, transitioned: false };
+      }
+      await tx.insert(leadStatusTransitions).values({
+        id: `transition_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        leadId,
+        fromStatus: 'approved',
+        toStatus: 'sent',
+        source: 'outreach_send',
+        metadata: extra as Record<string, unknown>,
+        changedAt: now,
+      });
+      return { claimed: true, transitioned: true, existing: claim[0] };
+    });
+    return { ...result, updated: result.transitioned ? await this.getLead(leadId) : undefined };
+  }
+
   async listLeads(runId?: string): Promise<LeadRecord[]> {
     await this.init();
     if (this.useMemoryFallback || !this.db) {
@@ -1652,6 +1808,7 @@ class DatabaseService {
       return event;
     } catch (err: any) {
       logger.error({ err: err.message, eventId: event.id }, 'Error adding trace event to PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Trace event persistence', err);
       this.memoryFallback.events.push(event);
       return event;
     }
