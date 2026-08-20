@@ -6,6 +6,7 @@ import {
   RawLeadData,
 } from '../src/types';
 import { Type } from '@google/genai';
+import { calculateBuyingTriggerStrength } from '../lib/buyingTriggers';
 
 function clamp(val: any, min: number, max: number, fallback: number = min): number {
   const num = typeof val === 'number' && !isNaN(val) ? val : Number(val);
@@ -47,10 +48,10 @@ function deterministicRole(lead: RawLeadData): { role: string | null; confidence
     return { role: 'unknown', confidence: 0, evidence: 'Entity is excluded or non-commercial; no independent buyer role is assigned.' };
   }
   const category = categoryText(lead);
-  if (/dentist|dental/.test(category)) return { role: 'dentist/clinic owner', confidence: 60, evidence: 'Role inferred from the dental category; individual decision-maker name is not verified.' };
-  if (/doctor|clinic|medical|health|dermat|physio|surgery/.test(category)) return { role: 'doctor/clinic owner', confidence: 60, evidence: 'Role inferred from the healthcare category; individual decision-maker name is not verified.' };
-  if (/law|legal|attorney|accounting|tax/.test(category)) return { role: 'lawyer/partner', confidence: 60, evidence: 'Role inferred from the professional-services category; individual decision-maker name is not verified.' };
-  if (/enterprise|logistics|freight|manufactur|wholesale|distribution/.test(category)) return { role: 'managing director/manager', confidence: 50, evidence: 'Role inferred from the operating category; individual decision-maker name is not verified.' };
+  if (/dentist|dental/.test(category)) return { role: 'dentist/clinic owner', confidence: 45, evidence: 'Role inferred from the dental category; individual decision-maker name is not verified.' };
+  if (/doctor|clinic|medical|health|dermat|physio|surgery/.test(category)) return { role: 'doctor/clinic owner', confidence: 45, evidence: 'Role inferred from the healthcare category; individual decision-maker name is not verified.' };
+  if (/law|legal|attorney|accounting|tax/.test(category)) return { role: 'lawyer/partner', confidence: 45, evidence: 'Role inferred from the professional-services category; individual decision-maker name is not verified.' };
+  if (/enterprise|logistics|freight|manufactur|wholesale|distribution/.test(category)) return { role: 'managing director/manager', confidence: 40, evidence: 'Role inferred from the operating category; individual decision-maker name is not verified.' };
   if (lead.commercialEligibility !== 'excluded') return { role: 'owner/founder', confidence: 40, evidence: 'Owner/founder is a low-confidence archetype inferred from a local business listing; individual name is not verified.' };
   return { role: 'unknown', confidence: 0, evidence: 'Available category and entity evidence is insufficient to assign a buyer role.' };
 }
@@ -62,9 +63,23 @@ function deterministicTriggers(lead: RawLeadData, enrichment: EnrichmentOutput):
   if (enrichment.websiteQuality === 'poor' || enrichment.sslStatus === 'http_only' || enrichment.staleYearDetected) triggers.push('outdated_website');
   if (enrichment.mobileOptimizedHint === false && enrichment.mobileDetectionStatus !== 'uncertain') triggers.push('poor_mobile_experience');
   if (enrichment.hasBookingOrPayment === false && enrichment.bookingDetectionStatus !== 'uncertain') triggers.push('no_booking_or_ordering');
+  // Fitness and other high-consideration services can have a valid website
+  // without a booking flow. This is a deterministic conversion observation,
+  // not an LLM interpretation of the site's prose.
+  if (
+    enrichment.websiteExistenceStatus !== 'js_rendered_uncertain' &&
+    enrichment.websiteExistenceStatus !== 'inaccessible' &&
+    enrichment.hasWebsite &&
+    enrichment.detectedFeatures?.hasContactForm === false &&
+    enrichment.detectedFeatures?.hasQuoteRequest === false &&
+    /gym|fitness|athletic|crossfit|yoga|pilates|wellness/.test(categoryText(lead))
+  ) {
+    triggers.push('conversion_opportunity:lead_capture');
+  }
   if (enrichment.detectedSocials?.length || enrichment.socialAudit?.identityStatus === 'matched') triggers.push('active_social_media');
   if (/whatsapp|direct message|dm-based|wa\.me/.test(text) || enrichment.detectedFeatures?.hasWhatsAppCta) triggers.push('heavy_dependence_on_whatsapp');
-  const reputation = (lead.userRatingsTotal || 0) >= 25 || (lead.rating || 0) >= 4 || (lead.estimatedPopularity || 0) >= 65;
+  // Popularity estimates are discovery heuristics, not customer-review proof.
+  const reputation = (lead.userRatingsTotal || 0) >= 25 || (lead.rating || 0) >= 4;
   if (reputation && (!enrichment.hasWebsite || enrichment.websiteQuality === 'poor')) triggers.push('strong_reputation_weak_web');
   for (const opportunity of enrichment.conversionOpportunities || []) triggers.push(`conversion_opportunity:${opportunity.type}`);
   for (const theme of enrichment.reviewIntelligence?.themes || []) {
@@ -102,10 +117,10 @@ export async function runBuyerIntelligenceAgent(
     );
 
   const popInfo =
-    lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null
-      ? `Estimated directory popularity index: ${lead.estimatedPopularity}/100`
-      : lead.rating
+    lead.rating
       ? `${lead.rating}★ (${lead.userRatingsTotal || 0} reviews)`
+      : lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null
+      ? `Estimated directory popularity index: ${lead.estimatedPopularity}/100 (not verified review volume)`
       : 'No directory rating listed';
 
   let prompt = `
@@ -415,22 +430,24 @@ Provide a complete, rigorously validated BuyerIntelligenceOutput JSON object mat
     'heavy_dependence_on_whatsapp',
     'strong_reputation_weak_web',
     'high_value_service_category',
+    ...(enrichment.detectedFeatures?.hasContactForm === false && enrichment.detectedFeatures?.hasQuoteRequest === false && /gym|fitness|athletic|crossfit|yoga|pilates|wellness/.test(categoryText(lead)) ? ['conversion_opportunity:lead_capture'] : []),
     ...(enrichment.conversionOpportunities || []).map((opportunity) => `conversion_opportunity:${opportunity.type}`),
     ...(enrichment.reviewIntelligence?.themes || []).map((theme) => `review_complaint:${theme.theme}`),
     ...(enrichment.digitalPainOpportunity && enrichment.digitalPainOpportunity.score >= 60 ? ['high_customer_pain_opportunity'] : []),
   ]);
   const verifiedTriggers = deterministicTriggers(lead, enrichment);
+  const buyingTriggerStrength = calculateBuyingTriggerStrength(verifiedTriggers);
   const roleAssessment = deterministicRole(lead);
   const channelAssessment = deterministicChannels(lead, enrichment, isPakistan);
   const excluded = isExcludedEntity(lead);
-  const activeSignals = Number(Boolean(lead.phone && hasValidPhone(lead.phone))) + Number(Boolean(lead.rating || lead.userRatingsTotal || lead.estimatedPopularity)) + Number(Boolean(enrichment.detectedSocials?.length)) + Number(Boolean(enrichment.detectedAdSpend || enrichment.hiringSignal));
+  const activeSignals = Number(Boolean(lead.phone && hasValidPhone(lead.phone))) + Number(Boolean(lead.rating || lead.userRatingsTotal)) + Number(Boolean(enrichment.detectedSocials?.length)) + Number(Boolean(enrichment.detectedAdSpend || enrichment.hiringSignal));
   const verifiedActivity = (lead.userRatingsTotal || 0) >= 25 || (lead.rating || 0) >= 4 || Boolean(enrichment.detectedAdSpend || enrichment.hiringSignal);
   const hasMaterialGap = verifiedTriggers.some((trigger) => ['no_website', 'outdated_website', 'poor_mobile_experience', 'no_booking_or_ordering'].includes(trigger)) || (enrichment.conversionOpportunities || []).some((opportunity) => opportunity.severity === 'high');
   const deterministicPotential: BuyerIntelligenceOutput['estimatedCommercialPotential'] = excluded
     ? 'low'
     : activeSignals === 0
     ? 'low'
-    : hasMaterialGap && activeSignals >= 3 && verifiedActivity
+    : hasMaterialGap && buyingTriggerStrength.score >= 6 && activeSignals >= 3 && verifiedActivity
     ? 'high'
     : activeSignals >= 2
     ? 'medium'
@@ -439,9 +456,9 @@ Provide a complete, rigorously validated BuyerIntelligenceOutput JSON object mat
     ? 'low'
     : enrichment.websiteExistenceStatus === 'js_rendered_uncertain' || enrichment.mobileDetectionStatus === 'uncertain'
     ? 'unknown'
-    : (enrichment.detectedAdSpend || enrichment.hiringSignal) && hasMaterialGap
+    : buyingTriggerStrength.score >= 7 && (enrichment.detectedAdSpend || enrichment.hiringSignal) && hasMaterialGap
     ? 'high'
-    : hasMaterialGap && activeSignals >= 2
+    : buyingTriggerStrength.score >= 4 && hasMaterialGap && activeSignals >= 2
     ? 'medium'
     : hasMaterialGap
     ? 'unknown'
@@ -481,6 +498,7 @@ Provide a complete, rigorously validated BuyerIntelligenceOutput JSON object mat
     contactChannelConfidence: channelAssessment.confidence,
     businessMaturity: deterministicMaturity,
     buyingTriggers: verifiedTriggers.filter((trigger) => allowedTriggers.has(trigger)),
+    buyingTriggerStrength,
     commercialProblems: Array.isArray(rawResult.commercialProblems) && rawResult.commercialProblems.map(String).filter((item) => !unsupportedCommercialClaim(item)).length > 0
       ? rawResult.commercialProblems.map(String).filter((item) => !unsupportedCommercialClaim(item)).slice(0, 6)
       : ['Lacks a dedicated digital acquisition funnel to convert online visitors.'],

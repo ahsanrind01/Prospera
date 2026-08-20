@@ -22,6 +22,19 @@ import { timingSafeEqual } from 'node:crypto';
 import { calculateFunnelMetrics, calculateRevenueMetrics } from './lib/funnelMetrics';
 import { runTemporalMonitoring } from './lib/temporalMonitoring';
 import { summarizeRejectionFeedback } from './lib/rejectionFeedback';
+import { buildOutcomeCalibrationReport } from './lib/outcomeCalibration';
+import { cancelApifyRuns } from './lib/apifyClient';
+import { assessClaimCorroboration } from './lib/leadTruth';
+import { getProviderBudgetSnapshot } from './lib/providerBudgetTracker';
+
+let temporalMonitorRunning = false;
+let temporalMonitorState: {
+  running: boolean;
+  startedAt: string | null;
+  completedAt: string | null;
+  result: Awaited<ReturnType<typeof runTemporalMonitoring>> | null;
+  error: string | null;
+} = { running: false, startedAt: null, completedAt: null, result: null, error: null };
 
 function sortLeadsForSalesValue<T extends { raw: any; finalScore?: number; status: LeadStatus }>(leads: T[]): T[] {
   return [...leads].sort((a, b) => {
@@ -37,6 +50,7 @@ function isConfiguredSecret(value: unknown): value is string {
   return Boolean(normalized) && ![
     'your_application_access_token_here',
     'your_admin_token_here',
+    'your_admin_secret_token_here',
     'your_database_url_here',
     'your_application_token_here',
     'change_me',
@@ -92,8 +106,10 @@ async function startServer() {
   // Admin & Expensive Operation Authorization Middleware (A4 & A7)
   // ----------------------------------------------------
   const requireAdminAuth = (req: Request, res: Response, next: NextFunction) => {
-    // In local development, if ADMIN_TOKEN is not configured, permit requests freely
-    if (process.env.NODE_ENV !== 'production' && !isConfiguredSecret(process.env.ADMIN_TOKEN)) {
+    // Local development uses the browser directly. Do not require a secret
+    // header here because EventSource cannot attach custom headers; production
+    // deployments must use the admin token or a proper session gateway.
+    if (process.env.NODE_ENV !== 'production') {
       return next();
     }
 
@@ -123,9 +139,9 @@ async function startServer() {
   };
 
   const requireAppAccess = (req: Request, res: Response, next: NextFunction) => {
-    // The browser does not receive server secrets. In development, the
-    // documented placeholder must not accidentally turn on authentication.
-    if (process.env.NODE_ENV !== 'production' && !isConfiguredSecret(process.env.APP_ACCESS_TOKEN)) return next();
+    // Local development is intentionally open so browser fetches and SSE work
+    // without exposing an access token in frontend JavaScript.
+    if (process.env.NODE_ENV !== 'production') return next();
     const expectedToken = process.env.APP_ACCESS_TOKEN;
     if (!expectedToken) return res.status(503).json({ error: 'Application access authentication is not configured.' });
     const authHeader = req.headers.authorization;
@@ -192,6 +208,7 @@ async function startServer() {
   });
 
   app.get('/api/config-status', async (req: Request, res: Response) => {
+    const configured = (value?: string) => Boolean(value && !value.startsWith('YOUR_') && !value.startsWith('MY_'));
     const hasGeminiKey = Boolean(
       process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'YOUR_GEMINI_API_KEY' && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
     );
@@ -204,20 +221,42 @@ async function startServer() {
       process.env.DATABASE_URL && process.env.DATABASE_URL !== 'YOUR_DATABASE_URL' && process.env.DATABASE_URL !== 'MY_DATABASE_URL'
     );
 
-    const runs = await db.listRuns();
-    const leads = await db.listLeads();
+    let runs;
+    let leads;
+    try {
+      [runs, leads] = await Promise.all([db.listRuns(), db.listLeads()]);
+    } catch (err: any) {
+      logger.error({ err: err?.message || String(err) }, 'Config status could not read workspace data');
+      return res.status(503).json({ error: 'Workspace data is temporarily unavailable', persistenceMode: db.getPersistenceMode() });
+    }
 
     res.json({
       hasGeminiKey,
       hasPlacesKey,
       placesProvider: hasGeoapifyKey ? 'Geoapify (Places + Details APIs)' : 'Places API',
       hasDatabaseUrl,
+      persistenceMode: db.getPersistenceMode(),
+      hasApifyKey: configured(process.env.APIFY_API_TOKEN),
+      hasSerpApiKey: configured(process.env.SERPAPI_KEY),
+      hasFirecrawlKey: configured(process.env.FIRECRAWL_API_KEY),
+      hasTavilyKey: configured(process.env.TAVILY_API_KEY),
+      instaloaderEnabled: process.env.INSTALOADER_ENABLED === 'true',
+      apifySocialEnrichmentEnabled: process.env.APIFY_SOCIAL_ENRICHMENT_ENABLED === 'true',
       llmProvider: LLMClient.getProvider(),
       totalRuns: runs.length,
       totalLeads: leads.length,
       awaitingApprovalCount: leads.filter((l) => l.status === 'awaiting_approval').length,
       approvedCount: leads.filter((l) => l.status === 'approved' || l.status === 'sent').length,
     });
+  });
+
+  app.get('/api/outreach/control', requireAdminAuth, async (req: Request, res: Response) => {
+    const channel = req.query.channel === 'email' || req.query.channel === 'whatsapp' ? req.query.channel : null;
+    const rawContact = typeof req.query.contact === 'string' ? req.query.contact : '';
+    if (!channel || !rawContact) return res.status(400).json({ error: 'channel and contact are required' });
+    const contact = normalizeOutreachContact(rawContact, channel);
+    if (!contact) return res.status(400).json({ error: 'contact is not valid for the selected channel' });
+    res.json({ control: await db.getOutreachControl(`${channel}:${contact}`) });
   });
 
   // Read-only operational health for every agent. Cost is null until the
@@ -234,6 +273,10 @@ async function startServer() {
       },
       agents: summarizeAgentTelemetry(records),
     });
+  });
+
+  app.get('/api/provider-budgets', async (_req: Request, res: Response) => {
+    res.json({ generatedAt: new Date().toISOString(), providers: getProviderBudgetSnapshot() });
   });
 
   // ----------------------------------------------------
@@ -314,13 +357,18 @@ async function startServer() {
   });
 
   app.get('/api/runs', async (req: Request, res: Response) => {
-    const runs = await db.listRuns();
-    const paginated = req.query.page !== undefined || req.query.pageSize !== undefined;
-    if (!paginated) return res.json(runs);
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 50));
-    const items = runs.slice((page - 1) * pageSize, page * pageSize);
-    res.json({ items, page, pageSize, total: runs.length, hasMore: page * pageSize < runs.length });
+    try {
+      const runs = await db.listRuns();
+      const paginated = req.query.page !== undefined || req.query.pageSize !== undefined;
+      if (!paginated) return res.json(runs);
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 50));
+      const items = runs.slice((page - 1) * pageSize, page * pageSize);
+      res.json({ items, page, pageSize, total: runs.length, hasMore: page * pageSize < runs.length });
+    } catch (err: any) {
+      logger.error({ err: err?.message || String(err) }, 'Failed to list runs');
+      res.status(503).json({ error: 'Runs are temporarily unavailable', code: 'PERSISTENCE_READ_FAILED' });
+    }
   });
 
   app.get('/api/runs/:id', async (req: Request, res: Response) => {
@@ -334,8 +382,10 @@ async function startServer() {
   app.post('/api/runs/:id/cancel', requireAdminAuth, async (req: Request, res: Response) => {
     const run = await db.cancelRun(req.params.id);
     if (!run) return res.status(404).json({ error: 'Run not found' });
+    const apifyRunsAborted = run.status === 'cancelled' ? await cancelApifyRuns(run.id) : 0;
     emitTrace({ runId: run.id, agent: 'human_gate', status: 'info', message: 'Run cancellation requested by operator.' });
-    res.json(run);
+    emitTrace({ runId: run.id, agent: 'finder', status: 'info', message: apifyRunsAborted > 0 ? `Stopped ${apifyRunsAborted} Apify search run${apifyRunsAborted === 1 ? '' : 's'}.` : 'No active Apify search run was found; the pipeline will stop at its next checkpoint.', data: { apifyRunsAborted } });
+    res.json({ ...run, apifyRunsAborted });
   });
 
   // Read-only discovery benchmark. Supply an independent reference list
@@ -383,6 +433,7 @@ async function startServer() {
   // Leads & Human Gate Endpoints
   // ----------------------------------------------------
   app.get('/api/leads', async (req: Request, res: Response) => {
+    try {
     const runId = req.query.runId as string | undefined;
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || req.query.limit) || 50));
@@ -406,6 +457,10 @@ async function startServer() {
     const items = leads.slice((page - 1) * pageSize, page * pageSize);
     res.setHeader('x-total-count', String(total));
     res.json(paginated ? { items, page, pageSize, total, hasMore: page * pageSize < total } : items);
+    } catch (err: any) {
+      logger.error({ err: err?.message || String(err) }, 'Failed to list leads');
+      res.status(503).json({ error: 'Leads are temporarily unavailable', code: 'PERSISTENCE_READ_FAILED' });
+    }
   });
 
   app.get('/api/leads/:id', async (req: Request, res: Response) => {
@@ -426,17 +481,138 @@ async function startServer() {
     res.json({ leadId: req.params.id, claims: filtered, total: filtered.length, activeOnly });
   });
 
+  // Complete operator review packet. This keeps the modal from reconstructing
+  // an incomplete lead view from several unrelated endpoints.
+  app.get('/api/leads/:id/review-packet', requireAdminAuth, async (req: Request, res: Response) => {
+    const lead = await db.getLead(req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+
+    const [truthClaims, statusTransitions, humanReviews, traceEvents, outreachAttempts, latestSnapshot, temporalTriggers, identities] = await Promise.all([
+      db.listTruthClaims(lead.id),
+      db.listStatusTransitions(),
+      db.listHumanReviews(),
+      db.listEventsForLead(lead.id, 250),
+      db.listOutreachAttemptsForLead(lead.id),
+      db.getLatestTemporalSnapshot(lead.id),
+      db.listTemporalTriggers(lead.id),
+      db.listLeadIdentities(),
+    ]);
+
+    const normalizedName = normalizeName(lead.raw.name);
+    const normalizedCity = (lead.raw.city || '').trim().toLowerCase();
+    const placeId = lead.raw.placeId || lead.placeId;
+    const identityCandidates = identities.filter((identity) =>
+      (placeId && (identity.firstSeenPlaceId === placeId || identity.allKnownPlaceIds.includes(placeId))) ||
+      (identity.normalizedName === normalizedName && identity.city.trim().toLowerCase() === normalizedCity)
+    );
+    const phone = normalizeOutreachContact(lead.raw.phone, 'whatsapp');
+    const email = normalizeOutreachContact(lead.enrichment?.detectedEmail, 'email');
+    const [whatsappControl, emailControl] = await Promise.all([
+      phone ? db.getOutreachControl(`whatsapp:${phone}`) : null,
+      email ? db.getOutreachControl(`email:${email}`) : null,
+    ]);
+
+    const now = Date.now();
+    const claimSummary = {
+      total: truthClaims.length,
+      active: truthClaims.filter((claim) => claim.status === 'active' && (!claim.expiresAt || Date.parse(claim.expiresAt) >= now)).length,
+      expired: truthClaims.filter((claim) => Boolean(claim.expiresAt && Date.parse(claim.expiresAt) < now)).length,
+      superseded: truthClaims.filter((claim) => claim.status === 'superseded').length,
+      conflicted: truthClaims.filter((claim) => claim.polarity === 'contradicted').length,
+    };
+    const claimValidation = truthClaims.map((claim) => {
+      const assessment = assessClaimCorroboration(claim, truthClaims);
+      const expired = Boolean(claim.expiresAt && Date.parse(claim.expiresAt) < now);
+      return {
+        claimId: claim.id,
+        predicate: claim.predicate,
+        sourceKind: claim.source.kind,
+        sourceUrl: claim.source.url || null,
+        status: expired ? 'stale' : claim.polarity === 'contradicted' ? 'conflicted' : assessment.required && !assessment.corroborated ? 'single_source' : 'corroborated',
+        requiredIndependentSources: assessment.required ? 2 : 1,
+        independentSourceKinds: [claim.source.kind, ...assessment.supportingClaims.map((supporting) => supporting.source.kind)].filter((value, index, values) => values.indexOf(value) === index),
+        supportingClaimIds: assessment.supportingClaims.map((supporting) => supporting.id),
+        confidence: assessment.confidence,
+        expired,
+      };
+    });
+
+    res.json({
+      leadId: lead.id,
+      generatedAt: new Date().toISOString(),
+      lead,
+      sourceObservations: lead.raw.sourceObservations || [],
+      truthClaims,
+      claimValidation,
+      claimSummary,
+      identityCandidates,
+      statusTransitions: statusTransitions.filter((transition) => transition.leadId === lead.id),
+      humanReviews: humanReviews.filter((review) => review.leadId === lead.id),
+      traceEvents,
+      outreachAttempts,
+      outreachControls: { whatsapp: whatsappControl, email: emailControl },
+      temporal: { latestSnapshot, triggers: temporalTriggers },
+      reviewChecks: {
+        identity: lead.raw.identityReconciliation || null,
+        geography: lead.raw.geographyStatus || 'unknown',
+        category: lead.raw.categoryMatchStatus || 'unknown',
+        eligibility: {
+          status: lead.raw.commercialEligibility || 'unknown',
+          confidence: lead.raw.eligibilityConfidence ?? null,
+          reasons: lead.raw.eligibilityReasons || [],
+          evidence: lead.raw.eligibilityEvidence || [],
+        },
+        contact: {
+          phoneObserved: Boolean(lead.raw.phone),
+          phoneNormalized: phone,
+          emailObserved: Boolean(lead.enrichment?.detectedEmail),
+          emailNormalized: email,
+          phoneVerification: lead.raw.contactVerification?.phone || 'missing',
+          emailVerification: lead.raw.contactVerification?.email || 'missing',
+        },
+        website: {
+          listedUrl: lead.raw.website || null,
+          existence: lead.enrichment?.websiteExistenceStatus || (lead.enrichment?.hasWebsite ? 'exists' : 'none'),
+          quality: lead.enrichment?.websiteQuality || 'unknown',
+          auditScore: lead.enrichment?.websiteAudit?.score ?? null,
+          auditCoverage: lead.enrichment?.websiteAudit?.coverage ?? null,
+          booking: lead.enrichment?.bookingDetectionStatus || 'unknown',
+          mobile: lead.enrichment?.mobileDetectionStatus || 'unknown',
+          ssl: lead.enrichment?.sslStatus || 'unknown',
+          crawlerWarnings: lead.enrichment?.securityWarnings || [],
+        },
+      },
+    });
+  });
+
   // Monitoring is deliberately separate from discovery: it checks stored
   // leads that are due without rerunning the Apify Maps finder.
   app.post('/api/monitor/temporal', requireAdminAuth, async (req: Request, res: Response) => {
-    const limit = Math.min(Math.max(Number(req.body?.limit || 25), 1), 100);
-    try {
-      const result = await runTemporalMonitoring(limit);
-      res.json(result);
-    } catch (error: any) {
-      logger.error({ err: error.message }, '[TemporalMonitoring] Monitoring run failed');
-      res.status(500).json({ error: 'Temporal monitoring failed' });
+    const limit = Math.min(Math.max(Number(req.body?.limit || 10), 1), 10);
+    if (temporalMonitorRunning) {
+      return res.status(409).json({ error: 'An evidence refresh is already running', code: 'TEMPORAL_MONITOR_BUSY' });
     }
+
+    temporalMonitorRunning = true;
+    temporalMonitorState = { running: true, startedAt: new Date().toISOString(), completedAt: null, result: null, error: null };
+    void runTemporalMonitoring(limit)
+      .then((result) => {
+        temporalMonitorState = { ...temporalMonitorState, running: false, completedAt: new Date().toISOString(), result };
+        logger.info({ checked: result.checked, skipped: result.skipped, triggers: result.triggers.length, errors: result.errors.length }, '[TemporalMonitoring] Manual check completed');
+      })
+      .catch((error: any) => {
+        temporalMonitorState = { ...temporalMonitorState, running: false, completedAt: new Date().toISOString(), error: error?.message || String(error) };
+        logger.error({ err: error?.message || String(error) }, '[TemporalMonitoring] Manual check failed');
+      })
+      .finally(() => {
+        temporalMonitorRunning = false;
+      });
+
+    res.status(202).json({ accepted: true, limit, message: `Evidence refresh started for up to ${limit} leads.` });
+  });
+
+  app.get('/api/monitor/temporal/status', requireAdminAuth, (_req: Request, res: Response) => {
+    res.json(temporalMonitorState);
   });
 
   app.post('/api/leads/:id/review/start', requireAdminAuth, async (req: Request, res: Response) => {
@@ -806,6 +982,7 @@ async function startServer() {
 
   // Sales Intelligence Analytics & Metrics
   app.get('/api/sales/metrics', async (req: Request, res: Response) => {
+    try {
     const allLeads = await db.listLeads();
     const allRuns = await db.listRuns();
     const allIdentities = await db.listLeadIdentities();
@@ -859,6 +1036,10 @@ async function startServer() {
     const won = funnel.stages.won;
     const lost = allLeads.filter((l) => l.status === 'lost').length;
     const nurture = allLeads.filter((l) => l.status === 'nurture').length;
+    const rejected = allLeads.filter((l) => l.status === 'rejected').length;
+    const failed = allLeads.filter((l) => l.status === 'failed').length;
+    const verificationRequired = allLeads.filter((l) => l.status === 'verification_required').length;
+    const scoredLeads = allLeads.filter((l) => typeof l.finalScore === 'number').length;
     const revenue = calculateRevenueMetrics(allLeads, funnel.stages.discovered);
     const discoveredCandidates = allRuns.reduce((sum, run) => sum + (run.rawCandidatesDiscovered || 0), 0);
     const duplicatesSkipped = allRuns.reduce((sum, run) => sum + (run.duplicatesSkipped || 0), 0);
@@ -917,13 +1098,13 @@ async function startServer() {
       const cat = l.raw.category || 'Other';
       if (!categoryMap[cat]) categoryMap[cat] = { total: 0, qualified: 0, p1: 0 };
       categoryMap[cat].total++;
-      if ((l.finalScore ?? 0) >= 60 && !['rejected', 'failed'].includes(l.status)) categoryMap[cat].qualified++;
+      if ((l.finalScore ?? 0) >= 60 && !['rejected', 'failed', 'verification_required'].includes(l.status)) categoryMap[cat].qualified++;
       if (l.priority === 'P1' || l.scoring?.priority === 'P1') categoryMap[cat].p1++;
 
       const city = l.raw.city || 'Unknown';
       cityMap[city] = (cityMap[city] || 0) + 1;
 
-      if (l.salesOutcome?.lostReason) {
+      if (l.status === 'lost' && l.salesOutcome?.lostReason) {
         const r = l.salesOutcome.lostReason;
         lostReasonsMap[r] = (lostReasonsMap[r] || 0) + 1;
       }
@@ -987,6 +1168,9 @@ async function startServer() {
     );
 
     res.json({
+      generatedAt: new Date().toISOString(),
+      scope: 'All persisted leads and runs',
+      qualifiedDefinition: 'Final score ≥ 60, not excluded, rejected, failed, or awaiting verification.',
       totalLeads,
       qualifiedLeads,
       p1Leads,
@@ -998,6 +1182,10 @@ async function startServer() {
       won,
       lost,
       nurture,
+      rejected,
+      failed,
+      verificationRequired,
+      scoredLeads,
       funnel,
       revenue,
       replyRate: contacted > 0 ? Math.round((replies / contacted) * 100) : null,
@@ -1061,6 +1249,10 @@ async function startServer() {
       sourceBreakdown,
       discoveryQueries,
     });
+    } catch (err: any) {
+      logger.error({ err: err?.message || String(err) }, 'Failed to calculate sales metrics');
+      res.status(503).json({ error: 'Sales metrics are temporarily unavailable', code: 'METRICS_READ_FAILED' });
+    }
   });
 
   app.get('/api/evaluation/rejection-feedback', requireAdminAuth, async (_req: Request, res: Response) => {
@@ -1068,12 +1260,22 @@ async function startServer() {
     res.json({ generatedAt: new Date().toISOString(), feedback: summarizeRejectionFeedback(reviews), note: 'Use this reviewed feedback for golden-dataset labeling and rubric calibration; it is not silently injected into prompts.' });
   });
 
+  app.get('/api/evaluation/outcome-calibration', requireAdminAuth, async (_req: Request, res: Response) => {
+    const leads = await db.listLeads();
+    res.json(buildOutcomeCalibrationReport(leads));
+  });
+
   // Trace events endpoint
   app.get('/api/trace-events', async (req: Request, res: Response) => {
-    const runId = req.query.runId as string | undefined;
-    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
-    const events = await db.listEvents(runId, limit);
-    res.json(events);
+    try {
+      const runId = req.query.runId as string | undefined;
+      const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
+      const events = await db.listEvents(runId, limit);
+      res.json(events);
+    } catch (err: any) {
+      logger.error({ err: err?.message || String(err) }, 'Failed to list trace events');
+      res.status(503).json({ error: 'Activity is temporarily unavailable', code: 'PERSISTENCE_READ_FAILED' });
+    }
   });
 
   // ----------------------------------------------------
@@ -1206,7 +1408,6 @@ async function startServer() {
       logger.error({ err: err.message }, '[Database] Operational retention failed');
     });
     const monitorIntervalHours = Math.max(1, Number(process.env.TEMPORAL_MONITOR_INTERVAL_HOURS || 6));
-    let temporalMonitorRunning = false;
     const runScheduledTemporalMonitor = async () => {
       if (temporalMonitorRunning) return;
       temporalMonitorRunning = true;
@@ -1223,13 +1424,31 @@ async function startServer() {
     temporalMonitorTimer.unref?.();
   });
 
-  // Graceful shutdown handling
-  const shutdown = () => {
-    logger.info('Received termination signal. Closing server...');
+  // Graceful shutdown handling. Signal delivery is not guaranteed to be
+  // singular (Ctrl-C can arrive repeatedly while close waits on a socket),
+  // so make shutdown idempotent. Calling server.close() repeatedly registers
+  // repeated close listeners and caused the MaxListeners warning seen in dev.
+  let shuttingDown = false;
+  let shutdownTimer: NodeJS.Timeout | undefined;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) {
+      logger.warn({ signal }, 'Shutdown already in progress; ignoring repeated termination signal');
+      return;
+    }
+    shuttingDown = true;
+    logger.info({ signal }, 'Received termination signal. Closing server...');
+    // Stop accepting new connections immediately. Existing keep-alive
+    // sockets get a short grace period, then the process exits safely.
     server.close(() => {
+      if (shutdownTimer) clearTimeout(shutdownTimer);
       logger.info('HTTP server closed. Exiting process.');
       process.exit(0);
     });
+    shutdownTimer = setTimeout(() => {
+      logger.warn('Graceful shutdown timed out; forcing process exit');
+      process.exit(1);
+    }, 5000);
+    shutdownTimer.unref();
   };
 
   process.on('SIGTERM', shutdown);

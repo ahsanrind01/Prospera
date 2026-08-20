@@ -63,6 +63,51 @@ export interface ApifyRunResponse {
   };
 }
 
+type ApifyCancellationOptions = {
+  localRunId?: string;
+  shouldCancel?: () => Promise<boolean>;
+};
+
+// A Prospera run can execute more than one Apify query. Keep the provider run
+// IDs so the operator's Cancel action can stop every query belonging to it.
+const activeApifyRuns = new Map<string, Set<string>>();
+
+export async function cancelApifyRuns(localRunId: string): Promise<number> {
+  const runIds = activeApifyRuns.get(localRunId);
+  if (!runIds || runIds.size === 0) return 0;
+  const token = process.env.APIFY_API_TOKEN;
+  if (!token) return 0;
+  const client = new ApifyClient({ token });
+  let aborted = 0;
+  await Promise.all(Array.from(runIds).map(async (runId) => {
+    try {
+      await client.run(runId).abort();
+      aborted += 1;
+      logger.info({ localRunId, apifyRunId: runId }, '[Apify] Actor run aborted by operator');
+    } catch (err: any) {
+      // A provider run may have completed between the status check and abort.
+      // It is already safe to stop consuming its results, so do not fail the
+      // local cancellation request.
+      logger.warn({ localRunId, apifyRunId: runId, err: err?.message || String(err) }, '[Apify] Could not abort actor run');
+    }
+  }));
+  return aborted;
+}
+
+function registerApifyRun(localRunId: string | undefined, apifyRunId: string): void {
+  if (!localRunId) return;
+  const runs = activeApifyRuns.get(localRunId) || new Set<string>();
+  runs.add(apifyRunId);
+  activeApifyRuns.set(localRunId, runs);
+}
+
+function unregisterApifyRun(localRunId: string | undefined, apifyRunId: string): void {
+  if (!localRunId) return;
+  const runs = activeApifyRuns.get(localRunId);
+  runs?.delete(apifyRunId);
+  if (runs && runs.size === 0) activeApifyRuns.delete(localRunId);
+}
+
 import fs from 'fs';
 import path from 'path';
 
@@ -76,7 +121,9 @@ import path from 'path';
 export async function runGoogleMapsActor(
   searchQuery: string,
   city: string,
-  maxResults: number
+  maxResults: number,
+  onProgress?: (message: string, data?: Record<string, unknown>) => void,
+  options?: ApifyCancellationOptions
 ): Promise<ApifyRunResponse> {
   const token = process.env.APIFY_API_TOKEN;
   const hasUsableToken = Boolean(token && !/^YOUR_|^MY_|^your_|^my_/i.test(token.trim()));
@@ -160,34 +207,57 @@ export async function runGoogleMapsActor(
     throw new ApifyRunError('APIFY_API_TOKEN is not set in environment');
   }
 
+  let activeProviderRunId: string | undefined;
   try {
+    if (options?.shouldCancel && await options.shouldCancel()) {
+      throw new ApifyRunError('Apify search cancelled by operator before actor start');
+    }
     const client = new ApifyClient({ token });
     logger.info({ searchQuery, city, maxResults, actorId }, '[Apify] Starting Google Maps Scraper actor');
+    onProgress?.(`Searching Google Maps for "${searchQuery}" in ${city}. This can take up to a minute.`, { searchQuery, city, maxResults, actorId });
 
-    // Start actor run with input parameters
-    const run = await client.actor(actorId).call(
+    // Start the actor without blocking on the provider's internal wait. We
+    // poll explicitly below so the UI can receive progress while scraping.
+    const run = await client.actor(actorId).start(
       {
         searchStringsArray: [`${searchQuery} in ${city}`],
         maxCrawledPlacesPerSearch: maxResults,
         language: 'en',
-        exportPlaceUrls: false,
+        // The actor deprecated exportPlaceUrls. The replacement is inverted:
+        // true means scrape the detail page rather than export only URLs.
+        scrapePlaceDetailPage: true,
         scrapeReviewsPersonalData: false,
-      },
-      { waitSecs: 120 }
+      }
     );
 
     if (!run || !run.id) {
       throw new ApifyRunError('Failed to start Apify actor run or invalid run response received');
     }
 
+    activeProviderRunId = run.id;
+    registerApifyRun(options?.localRunId, activeProviderRunId);
+
     let finishedRun = run;
-    if (
-      run.status !== 'SUCCEEDED' &&
-      run.status !== 'FAILED' &&
-      run.status !== 'TIMED-OUT' &&
-      run.status !== 'ABORTED'
-    ) {
-      finishedRun = await client.run(run.id).waitForFinish({ waitSecs: 120 });
+    const startedAt = Date.now();
+    const progressTimer = setInterval(() => {
+      const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      onProgress?.(`Google Maps is still searching… ${elapsedSeconds}s elapsed.`, { elapsedSeconds, runId: run.id });
+    }, 10000);
+    try {
+      const terminalStatuses = new Set(['SUCCEEDED', 'FAILED', 'TIMED-OUT', 'ABORTED']);
+      while (!terminalStatuses.has(finishedRun.status)) {
+        if (options?.shouldCancel && await options.shouldCancel()) {
+          await cancelApifyRuns(options.localRunId || '');
+          throw new ApifyRunError(`Apify actor run ${run.id} cancelled by operator`);
+        }
+        if (Date.now() - startedAt > 150000) {
+          throw new ApifyRunError(`Apify actor run exceeded the 150 second polling limit (run ${run.id})`);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        finishedRun = await client.run(run.id).get();
+      }
+    } finally {
+      clearInterval(progressTimer);
     }
 
     if (finishedRun.status !== 'SUCCEEDED') {
@@ -206,6 +276,10 @@ export async function runGoogleMapsActor(
     const datasetClient = client.dataset(defaultDatasetId);
     const { items } = await datasetClient.listItems();
 
+    if (options?.shouldCancel && await options.shouldCancel()) {
+      throw new ApifyRunError(`Apify actor run ${run.id} cancelled by operator before results were accepted`);
+    }
+
     const costUsd =
       typeof finishedRun.usageTotalUsd === 'number'
         ? finishedRun.usageTotalUsd
@@ -215,6 +289,7 @@ export async function runGoogleMapsActor(
       { itemCount: items.length, costUsd, runId: finishedRun.id },
       '[Apify] Actor run completed successfully'
     );
+    onProgress?.(`Google Maps returned ${items.length} places. Checking location and category…`, { itemCount: items.length, runId: finishedRun.id });
 
     return {
       results: items as ApifyMapsResult[],
@@ -226,5 +301,9 @@ export async function runGoogleMapsActor(
       throw err;
     }
     throw new ApifyRunError(`Apify execution error: ${err.message || String(err)}`, err);
+  } finally {
+    // The provider run ID is registered after actor start; cleanup is safe
+    // when the request was cancelled before that point.
+    unregisterApifyRun(options?.localRunId, activeProviderRunId || '');
   }
 }

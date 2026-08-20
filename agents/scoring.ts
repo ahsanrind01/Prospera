@@ -33,7 +33,8 @@ export function calculateEvidenceConfidence(
   if (['js_rendered_uncertain', 'inaccessible'].includes(enrichment.websiteExistenceStatus || '')) {
     // Unverifiable site due to bot protection or JS rendering — do not award verified website confidence
   } else if (enrichment.hasWebsite && enrichment.websiteQuality !== 'none') {
-    confidence += 25;
+    const coverage = enrichment.websiteAudit?.coverage;
+    confidence += coverage === undefined || coverage >= 70 ? 25 : Math.round((Math.max(0, coverage) / 70) * 25);
   } else if (!enrichment.hasWebsite && enrichment.signals.length > 0) {
     confidence += 20; // verified lack of website
   }
@@ -89,7 +90,8 @@ export function calculateEvidenceConfidence(
   if (enrichment.detectedEmail) {
     confidence += 15;
   }
-  if (buyerIntelligence?.likelyDecisionMakerRole && buyerIntelligence.decisionMakerConfidence >= 60) {
+  // A category archetype is a routing hint, not independent decision-maker evidence.
+  if (buyerIntelligence?.likelyDecisionMakerRole && buyerIntelligence.decisionMakerConfidence >= 70) {
     confidence += 10;
   } else if (enrichment.detectedSocials && enrichment.detectedSocials.length > 0) {
     confidence += 5;
@@ -140,10 +142,10 @@ export async function runScoringAgent(
     typeof retryFeedbackOrIntelligence === 'string' ? retryFeedbackOrIntelligence : retryFeedback;
 
   const popSignal =
-    lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null
-      ? `Estimated popularity: ${lead.estimatedPopularity}/100 (directory ranking metadata, NOT a verified Google review count)`
-      : lead.rating
+    lead.rating
       ? `${lead.rating}★ (${lead.userRatingsTotal || 0} reviews)`
+      : lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null
+      ? `Estimated popularity: ${lead.estimatedPopularity}/100 (directory ranking metadata, NOT a verified Google review count)`
       : 'No directory rating';
 
   const buyerIntelText = buyerIntelligence
@@ -257,9 +259,9 @@ ENRICHMENT FINDINGS:
 - Customer Pain Opportunity: ${enrichment.digitalPainOpportunity ? `${enrichment.digitalPainOpportunity.score}/100 (${enrichment.digitalPainOpportunity.corroborated ? 'corroborated' : 'review evidence only'})` : 'not available'}
 - Customer Intent Signals: ${enrichment.customerIntentSignals?.map((item) => `${item.intent} (${item.confidence}) — ${item.capabilityGap}`).join(' | ') || 'none observed'}
 - Business Freshness: ${lead.businessFreshness ? `${lead.businessFreshness.status} (${lead.businessFreshness.score ?? 'unknown'}/100) — ${lead.businessFreshness.evidence.join('; ')}` : 'unknown'}
-- SSL: ${enrichment.sslStatus || 'none'}
-- Mobile Optimized: ${enrichment.mobileOptimizedHint ? 'Yes' : 'No'}
-- Booking/Payment Present: ${enrichment.hasBookingOrPayment ? 'Yes' : 'No'}
+- SSL: ${enrichment.sslStatus || 'Unknown — audit did not establish this'}
+- Mobile Optimized: ${enrichment.mobileDetectionStatus === 'responsive' ? 'Yes' : enrichment.mobileDetectionStatus === 'not_detected' ? 'No (observed absent)' : 'Unknown — audit did not establish this'}
+- Booking/Payment Present: ${enrichment.bookingDetectionStatus === 'present' ? 'Yes' : enrichment.bookingDetectionStatus === 'not_detected' ? 'No (observed absent)' : 'Unknown — audit did not establish this'}
 - Verified Contact Email: ${enrichment.detectedEmail || 'None'}
 - Commercial Gaps: ${enrichment.commercialGaps?.join('; ') || 'None'}
 - Key Signals:
@@ -341,7 +343,7 @@ TASK:
     reachability: directReach,
     decisionMakerAccess: dmAccess,
     serviceFit: srvFit,
-  }, profile);
+  }, profile, new Date(), buyerIntelligence?.buyingTriggerStrength?.score);
   const freshnessAdjustment = lead.businessFreshness?.status === 'recently_opened' ? 3 : 0;
 
   // Apply Dynamic Industry Rubric Weights
@@ -416,6 +418,17 @@ TASK:
     },
   };
 
+  const auditUncertain = ['js_rendered_uncertain', 'inaccessible'].includes(enrichment.websiteExistenceStatus || '') ||
+    enrichment.websiteAudit?.coverage !== undefined && enrichment.websiteAudit.coverage < 70;
+  const evidenceWarnings = auditUncertain
+    ? ['Website audit was inconclusive; missing HTTPS, mobile, booking, and conversion features must remain unknown unless directly observed.']
+    : undefined;
+  if (auditUncertain) {
+    breakdown.websiteOpportunity.reasoning = 'Website opportunity is bounded because the automated audit was inconclusive; specific deficiencies require manual verification.';
+    breakdown.websiteOpportunity.evidence = ['Automated website audit was incomplete or blocked.'];
+    breakdown.websiteOpportunity.confidence = 'low';
+  }
+
   return {
     // Legacy 5-dimension mappings for 100% backward compatibility
     needScore: Math.round((guarded.websiteOpportunity / 25) * 35),
@@ -449,5 +462,6 @@ TASK:
     } : undefined,
     freshnessAdjustment,
     reasoning: rawResult.overallReasoning || 'Evaluated 100-point sales opportunity model.',
+    evidenceWarnings,
   };
 }

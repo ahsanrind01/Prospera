@@ -308,6 +308,13 @@ export interface RawLeadData {
   discoverySources?: Array<'apify_google_maps' | 'geoapify_fallback' | 'geoapify' | 'social_first' | 'web_search' | 'google_maps' | 'directory' | string>;
   discoveryQuery?: string;
   discoveryEvidence?: string[];
+  /** Optional page evidence captured during web discovery and reusable by enrichment. */
+  discoveryWebsiteEvidence?: {
+    provider: 'firecrawl' | 'tavily';
+    sourceUrl: string;
+    content: string;
+    observedAt: string;
+  };
   geographyStatus?: 'verified' | 'unverified' | 'outside_requested_area';
   sourceOverlapCount?: number;
   socialLinks?: Array<{
@@ -356,7 +363,7 @@ export interface EnrichmentOutput {
   summary: string;
   detectedSocials?: string[];
   detectedEmail?: string | null;
-  sslStatus?: 'https' | 'http_only' | 'none';
+  sslStatus?: 'https' | 'http_only' | 'none' | 'unknown';
   mobileOptimizedHint?: boolean;
   staleYearDetected?: number | null;
   hasBookingOrPayment?: boolean;
@@ -410,6 +417,24 @@ export interface EnrichmentOutput {
   contentLanguage?: 'english' | 'mixed' | 'non_english_or_unknown';
   featureDetectionConfidence?: number;
   featureDetectionWarning?: string;
+  websiteCrawl?: {
+    provider: 'native' | 'playwright' | 'firecrawl' | 'none';
+    status: 'complete' | 'partial' | 'inconclusive' | 'not_attempted' | 'failed';
+    pagesInspected: number;
+    pageTypes: string[];
+    sourceUrls: string[];
+    pages: Array<{ url: string; title?: string; pageType: string; provider: 'native' | 'playwright' | 'firecrawl'; observedAt: string; contentLength?: number }>;
+    observedAt: string;
+    reason?: string;
+  };
+  externalWebsiteEvidence?: Array<{
+    provider: 'tavily';
+    title: string;
+    url: string;
+    snippet: string;
+    match: 'name_and_city' | 'official_domain' | 'related_result' | 'unverified';
+    observedAt: string;
+  }>;
 }
 
 export type ConversionOpportunityType =
@@ -546,6 +571,12 @@ export interface BuyerIntelligenceOutput {
   businessMaturity: 'new' | 'growing' | 'established' | 'unknown';
 
   buyingTriggers: string[];
+  buyingTriggerStrength?: {
+    score: number;
+    max: number;
+    level: 'low' | 'moderate' | 'strong';
+    weightedTriggers: Array<{ trigger: string; weight: number }>;
+  };
 
   commercialProblems: string[];
 
@@ -634,6 +665,15 @@ export interface ArbiterOutput {
   reasoning: string;
   flags?: string[];
   breakdown?: Partial<ScoringBreakdown>;
+  blindBreakdown?: {
+    websiteOpportunity: number;
+    commercialValue: number;
+    abilityToPay: number;
+    buyingIntentTiming: number;
+    reachability: number;
+    decisionMakerAccess: number;
+    serviceFit: number;
+  };
   needScore?: number;        // legacy sub-scores
   viabilityScore?: number;
   reachabilityScore?: number;

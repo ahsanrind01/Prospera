@@ -10,6 +10,7 @@ export interface TemporalMonitoringResult {
   skipped: number;
   triggers: TemporalTrigger[];
   errors: string[];
+  candidates: Array<{ leadId: string; name: string; status: string; priority: string | null }>;
 }
 
 function websiteFacts(lead: LeadRecord, inspected: Awaited<ReturnType<typeof inspectWebsite>>) {
@@ -59,7 +60,13 @@ function detectTriggers(leadId: string, previous: Record<string, unknown> | null
 
 export async function runTemporalMonitoring(limit = 25): Promise<TemporalMonitoringResult> {
   const leads = await db.listLeadsDueForTemporalMonitoring(limit);
-  const result: TemporalMonitoringResult = { checked: 0, skipped: 0, triggers: [], errors: [] };
+  const result: TemporalMonitoringResult = {
+    checked: 0,
+    skipped: 0,
+    triggers: [],
+    errors: [],
+    candidates: leads.map((lead) => ({ leadId: lead.id, name: lead.raw.name, status: lead.status, priority: lead.priority || null })),
+  };
   for (const lead of leads) {
     try {
       const previous = await db.getLatestTemporalSnapshot(lead.id);
@@ -83,6 +90,6 @@ export async function runTemporalMonitoring(limit = 25): Promise<TemporalMonitor
       logger.warn({ leadId: lead.id, err: error.message }, '[TemporalMonitoring] Lead check failed; continuing');
     }
   }
-  result.skipped = Math.max(0, limit - result.checked);
+  result.skipped = Math.max(0, leads.length - result.checked);
   return result;
 }

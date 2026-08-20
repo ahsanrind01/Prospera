@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* The theme toggle adds .dark to <html>; make Tailwind dark: utilities use
+   that class instead of relying on the operating-system preference. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 /*
   Design system — "Calm Ledger"
   ------------------------------------------------------------
@@ -100,6 +104,7 @@
     from {
       transform: translateX(100%);
     }
+
     to {
       transform: translateX(0);
     }
@@ -109,6 +114,7 @@
     from {
       opacity: 0;
     }
+
     to {
       opacity: 1;
     }
@@ -165,107 +171,356 @@
 }
 
 /* ============================================================
-   Dark Theme System Overrides
+   PROSPERA COMPLETE DARK THEME SYSTEM
    ============================================================ */
 html.dark {
-  background-color: #0d1117;
-  color: #f0f4f8;
+  --color-paper: #0b0f14;
+  --color-surface: #161b22;
+  --color-surface-2: #1e242c;
+  --color-surface-3: #262c36;
+  --color-border: #30363d;
+  --color-border-strong: #444c56;
+
+  --color-ink: #f0f6fc;
+  --color-ink-2: #c9d1d9;
+  --color-ink-3: #8b949e;
+  --color-ink-4: #6e7681;
+
+  --color-sage: #3fb950;
+  --color-sage-hover: #4ac263;
+  --color-sage-soft: rgba(46, 160, 67, 0.15);
+  --color-sage-border: rgba(46, 160, 67, 0.35);
+
+  --color-amber: #f0883e;
+  --color-amber-soft: rgba(210, 153, 34, 0.18);
+  --color-amber-border: rgba(210, 153, 34, 0.35);
+
+  --color-clay: #ff7b72;
+  --color-clay-soft: rgba(248, 81, 73, 0.15);
+  --color-clay-border: rgba(248, 81, 73, 0.35);
+
+  --color-slate: #79c0ff;
+  --color-slate-soft: rgba(88, 166, 255, 0.15);
+  --color-slate-border: rgba(88, 166, 255, 0.35);
+
+  --color-plum: #d2a8ff;
+  --color-plum-soft: rgba(187, 128, 247, 0.18);
+  --color-plum-border: rgba(187, 128, 247, 0.35);
+
+  background-color: #0b0f14;
+  color: #f0f6fc;
   color-scheme: dark;
 }
 
 html.dark body {
-  background-color: #0d1117;
-  color: #f0f4f8;
+  background-color: #0b0f14;
+  color: #f0f6fc;
 }
 
 html.dark #prospera-app-root {
-  background-color: #0d1117;
-  color: #f0f4f8;
+  background-color: #0b0f14;
+  color: #f0f6fc;
 }
 
+/* Header & Aside Navigation */
 html.dark header#header-root {
-  background-color: rgba(13, 17, 23, 0.92);
-  border-color: #21262d;
+  background-color: rgba(16, 21, 28, 0.9) !important;
+  border-color: #30363d !important;
 }
 
 html.dark aside {
-  background-color: #161b22;
-  border-color: #21262d;
+  background-color: #11161d !important;
+  border-color: #30363d !important;
 }
 
-html.dark div#search-form-card,
-html.dark div#disagreement-showcase-panel,
-html.dark div#live-trace-panel,
-html.dark div.bg-white {
-  background-color: #161b22;
-  border-color: #21262d;
-  color: #f0f4f8;
+/* Dialogs, Modals, Drawers & Popups */
+html.dark [role="dialog"],
+html.dark #settings-modal>div,
+html.dark #sales-dashboard-modal>div,
+html.dark .w-screen.max-w-xl {
+  background-color: #161b22 !important;
+  border-color: #30363d !important;
+  color: #f0f6fc !important;
 }
 
-html.dark input,
-html.dark select,
-html.dark textarea {
-  background-color: #0d1117;
-  border-color: #30363d;
-  color: #f0f4f8;
+/* Base Surfaces & Cards */
+html.dark .bg-white,
+html.dark .bg-\[\#FAF8F4\],
+html.dark .bg-\[\#FDFBF7\],
+html.dark .bg-\[\#FDFCFA\],
+html.dark .bg-\[\#F9FAF8\],
+html.dark .bg-\[\#F5F8FA\],
+html.dark .bg-\[\#F7F4EE\],
+html.dark .bg-\[\#FAF5FF\] {
+  background-color: #161b22 !important;
+  border-color: #30363d !important;
+  color: #f0f6fc !important;
 }
 
-html.dark input::placeholder,
-html.dark select::placeholder {
-  color: #8b949e;
+/* Sub-card, Inset & Tab Container Surfaces */
+html.dark .bg-\[\#F4F1EA\],
+html.dark .bg-\[\#F4EFDF\],
+html.dark .bg-\[\#F4EFE6\],
+html.dark .bg-\[\#F5F2EB\],
+html.dark .bg-\[\#F2EFE8\],
+html.dark .bg-\[\#F0ECE4\],
+html.dark .bg-\[\#EFECE6\],
+html.dark .bg-\[\#ECE7DD\],
+html.dark .bg-\[\#E6E0D4\] {
+  background-color: #1e242c !important;
+  border-color: #30363d !important;
 }
 
-/* Text overrides */
+/* Primary Headings & Bold Ink Text */
 html.dark h1,
 html.dark h2,
 html.dark h3,
 html.dark h4,
 html.dark h5,
 html.dark h6,
-html.dark .text-\[\#2C2924\] {
-  color: #f0f4f8 !important;
+html.dark .text-\[\#2C2924\],
+html.dark .text-ink {
+  color: #f0f6fc !important;
 }
 
-html.dark .text-\[\#58524A\] {
+/* Secondary Ink Text */
+html.dark .text-\[\#58524A\],
+html.dark .text-ink-2 {
   color: #c9d1d9 !important;
 }
 
-html.dark .text-\[\#8C8478\] {
+/* Muted Ink Text */
+html.dark .text-\[\#8C8478\],
+html.dark .text-ink-3 {
   color: #8b949e !important;
 }
 
-html.dark .text-\[\#B3AA9C\] {
+/* Subtle & Placeholder Ink Text */
+html.dark .text-\[\#B3AA9C\],
+html.dark .text-\[\#D8D0BF\],
+html.dark .text-\[\#D8D2C7\],
+html.dark .text-ink-4 {
   color: #6e7681 !important;
 }
 
-/* Borders */
+/* Neutral Borders & Dividers */
 html.dark .border-\[\#E6E0D4\],
 html.dark .border-\[\#F0EBE0\],
 html.dark .border-\[\#EFEBE4\],
 html.dark .border-\[\#EAE4D9\],
-html.dark .border-\[\#D9CADD\] {
+html.dark .border-\[\#D8D0BF\],
+html.dark .border-\[\#D9D1C3\],
+html.dark .border-border,
+html.dark .divide-\[\#E6E0D4\]> :not([hidden])~ :not([hidden]),
+html.dark .divide-\[\#F0EBE0\]> :not([hidden])~ :not([hidden]) {
   border-color: #30363d !important;
 }
 
-/* Surface backgrounds */
-html.dark .bg-\[\#FAF8F4\],
-html.dark .bg-\[\#FDFBF7\],
-html.dark .bg-\[\#F4F1EA\] {
-  background-color: #161b22 !important;
+html.dark .border-\[\#4A453E\] {
+  border-color: #484f58 !important;
 }
 
-html.dark .bg-\[\#F4EFDF\] {
+/* ------------------------------------------------------------
+   ACCENT PALETTES (Dark-tinted backgrounds & crisp high-contrast text)
+   ------------------------------------------------------------ */
+
+/* 1. SAGE / GREEN (Approved / Dispatched / High Quality / Verified) */
+html.dark .bg-\[\#E9F0E9\],
+html.dark .bg-\[\#DCE9DC\],
+html.dark .bg-\[\#E3EBE4\],
+html.dark .bg-\[\#F2F6F3\] {
+  background-color: rgba(46, 160, 67, 0.16) !important;
+}
+
+html.dark .border-\[\#CDDCC9\],
+html.dark .border-\[\#D5E5DB\],
+html.dark .border-\[\#5B7F63\] {
+  border-color: rgba(46, 160, 67, 0.38) !important;
+}
+
+html.dark .text-\[\#5B7F63\],
+html.dark .text-\[\#5b7f63\],
+html.dark .text-\[\#4B6B53\],
+html.dark .text-\[\#3F5A45\],
+html.dark .text-\[\#426149\],
+html.dark .text-\[\#3D6B4E\] {
+  color: #7ee787 !important;
+}
+
+/* 2. AMBER / WARM GOLD (Review Required / Warning / Needs Review) */
+html.dark .bg-\[\#F6ECDC\],
+html.dark .bg-\[\#FEF3C7\],
+html.dark .bg-\[\#F0E5D2\],
+html.dark .bg-\[\#FFF9F0\] {
+  background-color: rgba(210, 153, 34, 0.18) !important;
+}
+
+html.dark .border-\[\#E6D3B2\],
+html.dark .border-\[\#E6DCB8\],
+html.dark .border-\[\#F0E5D2\],
+html.dark .border-\[\#FDE68A\] {
+  border-color: rgba(210, 153, 34, 0.38) !important;
+}
+
+html.dark .text-\[\#A8763F\],
+html.dark .text-\[\#a8763f\],
+html.dark .text-\[\#8a6431\],
+html.dark .text-\[\#92400E\],
+html.dark .text-\[\#B45309\],
+html.dark .text-\[\#6E583B\],
+html.dark .text-\[\#F59E0B\] {
+  color: #e3b341 !important;
+}
+
+/* 3. SLATE / SKY BLUE (Finder / Technical / Discovery / Contact) */
+html.dark .bg-\[\#E9EEF2\],
+html.dark .bg-\[\#DDE6ED\],
+html.dark .bg-\[\#E6F3F7\] {
+  background-color: rgba(88, 166, 255, 0.15) !important;
+}
+
+html.dark .border-\[\#CAD8E2\],
+html.dark .border-\[\#DCE8EE\] {
+  border-color: rgba(88, 166, 255, 0.38) !important;
+}
+
+html.dark .text-\[\#5C7690\],
+html.dark .text-\[\#5c7690\],
+html.dark .text-\[\#3B7A8C\] {
+  color: #79c0ff !important;
+}
+
+/* 4. PLUM / VIOLET (Arbiter / Second Opinion / Skeptical Audits) */
+html.dark .bg-\[\#EFE9F0\],
+html.dark .bg-\[\#EAE7EE\],
+html.dark .bg-\[\#EDE9FE\],
+html.dark .bg-\[\#F3E8FF\] {
+  background-color: rgba(187, 128, 247, 0.18) !important;
+}
+
+html.dark .border-\[\#D9CADD\],
+html.dark .border-\[\#DDD6FE\],
+html.dark .border-\[\#E9D5FF\] {
+  border-color: rgba(187, 128, 247, 0.38) !important;
+}
+
+html.dark .text-\[\#7A6683\],
+html.dark .text-\[\#7a6683\],
+html.dark .text-\[\#5A4F6B\],
+html.dark .text-\[\#5c4a63\],
+html.dark .text-\[\#6B21A8\],
+html.dark .text-\[\#6D28D9\],
+html.dark .text-\[\#7E22CE\],
+html.dark .text-\[\#A855F7\],
+html.dark .text-\[\#581C87\] {
+  color: #d2a8ff !important;
+}
+
+/* 5. CLAY / SOFT RED (Reject / Disqualified / Excluded / Error) */
+html.dark .bg-\[\#FFF4F1\],
+html.dark .bg-\[\#F5E9E5\],
+html.dark .bg-\[\#F8EBE8\],
+html.dark .bg-\[\#F9DDD8\],
+html.dark .bg-\[\#FFF7F5\],
+html.dark .bg-\[\#efdcd6\],
+html.dark .bg-\[\#FCE7F3\] {
+  background-color: rgba(248, 81, 73, 0.15) !important;
+}
+
+html.dark .border-\[\#E7B8B0\],
+html.dark .border-\[\#E3C6BC\],
+html.dark .border-\[\#F0DCD6\],
+html.dark .border-\[\#FBCFE8\] {
+  border-color: rgba(248, 81, 73, 0.38) !important;
+}
+
+html.dark .text-\[\#A85F4F\],
+html.dark .text-\[\#a85f4f\],
+html.dark .text-\[\#9A493D\],
+html.dark .text-\[\#8C4638\],
+html.dark .text-\[\#C45D50\],
+html.dark .text-\[\#BE185D\],
+html.dark .text-\[\#E8BDB5\] {
+  color: #ff7b72 !important;
+}
+
+/* ------------------------------------------------------------
+   INTERACTIVE ELEMENTS & CONTROLS
+   ------------------------------------------------------------ */
+
+/* Form Inputs, Dropdowns, Textareas */
+html.dark input,
+html.dark select,
+html.dark textarea {
   background-color: #0d1117 !important;
+  border-color: #30363d !important;
+  color: #f0f6fc !important;
 }
 
-html.dark .bg-white {
+html.dark input:focus,
+html.dark select:focus,
+html.dark textarea:focus {
+  border-color: #58a6ff !important;
+  box-shadow: 0 0 0 1px #58a6ff !important;
+}
+
+html.dark select option {
   background-color: #161b22 !important;
+  color: #f0f6fc !important;
 }
 
-/* Scrollbars in dark mode */
+html.dark input::placeholder,
+html.dark select::placeholder,
+html.dark textarea::placeholder {
+  color: #6e7681 !important;
+}
+
+/* Hover States for Interactive Buttons & Table Rows */
+html.dark .hover\:bg-\[\#F4F1EA\]:hover,
+html.dark .hover\:bg-\[\#EFECE6\]:hover,
+html.dark .hover\:bg-\[\#FAF8F4\]:hover,
+html.dark .hover\:bg-\[\#FDFBF7\]:hover,
+html.dark .hover\:bg-\[\#F9DDD8\]:hover {
+  background-color: #262c36 !important;
+}
+
+html.dark .hover\:text-\[\#2C2924\]:hover {
+  color: #ffffff !important;
+}
+
+html.dark .hover\:text-\[\#58524A\]:hover {
+  color: #f0f6fc !important;
+}
+
+/* Tables & Grid Rows */
+html.dark table thead tr th {
+  background-color: #11161d !important;
+  color: #8b949e !important;
+  border-color: #30363d !important;
+}
+
+html.dark table tbody tr {
+  background-color: #161b22 !important;
+  border-color: #21262d !important;
+}
+
+html.dark table tbody tr:hover {
+  background-color: #1e242c !important;
+}
+
+/* Code & Pre Blocks */
+html.dark pre,
+html.dark code {
+  background-color: #0d1117 !important;
+  border-color: #30363d !important;
+  color: #e6edf3 !important;
+}
+
+/* Dark Mode Scrollbars */
 html.dark .custom-scrollbar::-webkit-scrollbar-thumb {
   background: #30363d;
 }
+
 html.dark .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background: #484f58;
 }

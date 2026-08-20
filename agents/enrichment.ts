@@ -17,11 +17,13 @@ import { assertSafeRemoteUrl, isSafeRemoteUrlSyntax } from '../lib/remoteUrlSecu
 import { safePromptData, sanitizeUntrustedText } from '../lib/untrustedContent';
 import { collectCustomerIntentSignals } from '../lib/customerIntent';
 import { analyzeReviewIntelligence, buildDigitalPainOpportunity } from '../lib/reviewIntelligence';
+import { crawlWebsiteWithFirecrawl, ExternalWebsiteEvidence, WebsitePageEvidence } from '../lib/websiteCrawl';
+import { fetchTavilySearchResults } from './webSearchFinder';
 
 export interface ScrapedSignals {
   hasWebsite: boolean;
   websiteExistenceStatus: WebsiteExistenceStatus;
-  sslStatus: 'https' | 'http_only' | 'none';
+  sslStatus: 'https' | 'http_only' | 'none' | 'unknown';
   sslVerified?: boolean;
   fetchSucceeded: boolean;
   statusCode?: number;
@@ -107,7 +109,7 @@ export function detectConversionOpportunities(lead: RawLeadData, scraped: Scrape
     add({ type: 'online_ordering', title: 'Online ordering funnel', severity: highReviewBusiness ? 'high' : 'medium', confidence: highReviewBusiness ? 0.88 : 0.72, evidence: ['Food-service business signals detected', activeSocial ? 'Active social presence detected' : 'Business has a public digital presence', 'No online ordering or checkout capability was detected'], recommendedSolution: 'Mobile-first online ordering and payment integration', outreachAngle: 'Turn social interest into direct orders instead of sending customers to phone-only ordering' });
   }
 
-  if (!uncertain && scraped.hasWebsite && !scraped.features.hasContactForm && !scraped.features.hasQuoteRequest && /dental|dentist|clinic|medical|law|legal|hvac|roof|contract|plumb|repair|agency|consult/.test(category)) {
+  if (!uncertain && scraped.hasWebsite && !scraped.features.hasContactForm && !scraped.features.hasQuoteRequest && /dental|dentist|clinic|medical|law|legal|hvac|roof|contract|plumb|repair|agency|consult|gym|fitness|athletic|crossfit|yoga|pilates|wellness/.test(category)) {
     add({ type: 'quote_intake', title: 'Quote or enquiry intake form', severity: highReviewBusiness ? 'high' : 'medium', confidence: highReviewBusiness ? 0.84 : 0.7, evidence: ['High-consideration service category detected', 'No verified quote request or enquiry form was detected', scraped.features.hasPhoneCta || lead.phone ? 'Primary conversion path is phone-based' : 'No direct conversion path was detected'], recommendedSolution: 'Short service-specific quote or consultation intake form', outreachAngle: 'Capture enquiries from visitors who are not ready to call immediately' });
   }
 
@@ -347,7 +349,12 @@ async function getHeadlessBrowser(): Promise<Browser> {
 /**
  * Executes a headless browser fetch with Playwright (max 8s timeout, networkidle or 5s cap).
  */
-export async function fetchWithHeadlessBrowser(url: string): Promise<string | null> {
+export interface HeadlessBrowserResult {
+  html: string;
+  finalUrl: string;
+}
+
+export async function fetchWithHeadlessBrowser(url: string): Promise<HeadlessBrowserResult | null> {
   const releasePageSlot = await browserPageLimiter.acquire();
   try {
     await assertSafeRemoteUrl(url);
@@ -387,7 +394,7 @@ export async function fetchWithHeadlessBrowser(url: string): Promise<string | nu
       if (Buffer.byteLength(content, 'utf8') > MAX_HTML_BYTES) {
         throw new Error(`Rendered HTML exceeded ${MAX_HTML_BYTES} bytes`);
       }
-      return content;
+      return { html: content, finalUrl: page.url() || url };
     } finally {
       await page.close().catch(() => {});
       await context.close().catch(() => {});
@@ -504,6 +511,10 @@ export async function parseFeaturesAndSignals(
   isUncertain: boolean = false
 ): Promise<ScrapedSignals> {
   const lowerHtml = html.toLowerCase();
+  // The URL passed by callers is the resolved browser/native URL whenever
+  // possible. Keep HTTPS detection defensive as a second line of protection
+  // against stale directory schemes such as http://example.com -> https://.
+  const effectiveIsHttps = isHttps || normalizedUrl.toLowerCase().startsWith('https://');
   const visibleText = html
     .replace(/<script\b[^<]*(?:(?!<\/script>)[\s\S])*<\/script>/gi, ' ')
     .replace(/<style\b[^<]*(?:(?!<\/style>)[\s\S])*<\/style>/gi, ' ')
@@ -679,23 +690,33 @@ export async function parseFeaturesAndSignals(
   let detectedEmail = extractEmailFromHtml(html, new URL(normalizedUrl).hostname);
   if (!detectedEmail && !isUncertain) {
     try {
-      const contactHrefMatch = html.match(/href=["'](\/(?:contact|about|reach-us|contact-us)[^"']*)["']/i);
-      if (contactHrefMatch && contactHrefMatch[1]) {
+      const contactHrefMatch = Array.from(html.matchAll(/href=["']([^"']*(?:contact|about|reach-us|contact-us)[^"']*)["']/gi))
+        .map((match) => match[1])
+        .find((href) => href && !/^javascript:|^mailto:|^tel:/i.test(href));
+      if (contactHrefMatch) {
         const parsedBase = new URL(normalizedUrl);
-        const subpageUrl = new URL(contactHrefMatch[1], parsedBase.origin).toString();
-        const subController = new AbortController();
-        const subTimeout = setTimeout(() => subController.abort(), 3500);
-        const subRes = await fetch(subpageUrl, {
-          signal: subController.signal,
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 ProsperaBot/2.0',
-          },
-        });
-        clearTimeout(subTimeout);
-        if (subRes.ok) {
-          const subHtml = await subRes.text();
-          detectedEmail = extractEmailFromHtml(subHtml, new URL(normalizedUrl).hostname);
+        const subpageUrl = new URL(contactHrefMatch, parsedBase.origin).toString();
+        if (new URL(subpageUrl).hostname === parsedBase.hostname) {
+          const subController = new AbortController();
+          const subTimeout = setTimeout(() => subController.abort(), 3500);
+          const subRes = await fetch(subpageUrl, {
+            signal: subController.signal,
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 ProsperaBot/2.0',
+            },
+          });
+          clearTimeout(subTimeout);
+          if (subRes.ok) {
+            const subHtml = await subRes.text();
+            detectedEmail = extractEmailFromHtml(subHtml, parsedBase.hostname);
+          }
+          if (!detectedEmail) {
+            const renderedContact = await fetchWithHeadlessBrowser(subpageUrl);
+            if (renderedContact && new URL(renderedContact.finalUrl).hostname === parsedBase.hostname) {
+              detectedEmail = extractEmailFromHtml(renderedContact.html, parsedBase.hostname);
+            }
+          }
         }
       }
     } catch {
@@ -710,9 +731,9 @@ export async function parseFeaturesAndSignals(
     heuristicFlags.push(
       'Site could not be fully verified due to bot protection or JS rendering — feature detection unreliable, do not treat absence of features as confirmed.'
     );
-    if (!isHttps) heuristicFlags.push('Lacks HTTPS encryption (HTTP only / insecure browser warning banner)');
+    // HTTPS could not be verified because the crawl was inconclusive.
   } else {
-    if (!isHttps) heuristicFlags.push('Lacks HTTPS encryption (HTTP only / insecure browser warning banner)');
+    if (!effectiveIsHttps) heuristicFlags.push('Lacks HTTPS encryption (HTTP only / insecure browser warning banner)');
     if (!hasViewport) heuristicFlags.push('Missing responsive meta viewport tag (broken mobile viewport scaling)');
     if (hasFixedDesktopTable) heuristicFlags.push('Uses fixed-width desktop table layout (horizontal scrolling on phones)');
     if (hasFrameset) heuristicFlags.push('Uses legacy HTML <frameset> architecture from the early 2000s');
@@ -758,7 +779,7 @@ export async function parseFeaturesAndSignals(
     hasH1: Boolean(h1),
     hasSchemaOrg,
     isFreeBuilder: isFreeSubdomain,
-    isHttpOnly: !isHttps,
+    isHttpOnly: !effectiveIsHttps && !isUncertain,
     isMobileResponsive,
   };
 
@@ -777,8 +798,8 @@ export async function parseFeaturesAndSignals(
   return {
     hasWebsite: true,
     websiteExistenceStatus: existenceStatus,
-    sslStatus: isHttps ? 'https' : 'http_only',
-    sslVerified: isHttps,
+    sslStatus: effectiveIsHttps ? 'https' : isUncertain ? 'unknown' : 'http_only',
+    sslVerified: effectiveIsHttps && !isUncertain,
     fetchSucceeded: true,
     statusCode,
     mobileOptimizedHint: isMobileResponsive,
@@ -895,8 +916,8 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
       return {
         hasWebsite: true,
         websiteExistenceStatus: 'js_rendered_uncertain',
-        sslStatus: isHttps ? 'https' : 'http_only',
-        sslVerified: isHttps,
+        sslStatus: 'unknown',
+        sslVerified: false,
         fetchSucceeded: false,
         statusCode: 0,
         mobileOptimizedHint: false,
@@ -942,11 +963,13 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
       // exists, not evidence that it is broken. Use the validated Playwright
       // path so redirects are followed without weakening remote-URL controls.
       const renderedRedirect = await fetchWithHeadlessBrowser(normalizedUrl);
-      if (renderedRedirect && !shouldRenderWithHeadlessBrowser(renderedRedirect, 200)) {
+      const redirectLocation = response.headers.get('location') || '';
+      const redirectIsHttps = effectiveIsHttps || redirectLocation.toLowerCase().startsWith('https://');
+      if (renderedRedirect && !shouldRenderWithHeadlessBrowser(renderedRedirect.html, 200)) {
         return await parseFeaturesAndSignals(
-          renderedRedirect,
-          normalizedUrl,
-          normalizedUrl.toLowerCase().startsWith('https://'),
+          renderedRedirect.html,
+          renderedRedirect.finalUrl,
+          redirectIsHttps || renderedRedirect.finalUrl.toLowerCase().startsWith('https://'),
           isFreeSubdomain,
           isLegacyHosting,
           200,
@@ -956,7 +979,7 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
       return {
         hasWebsite: true,
         websiteExistenceStatus: 'inaccessible',
-        sslStatus: effectiveIsHttps ? 'https' : 'http_only',
+        sslStatus: effectiveIsHttps ? 'https' : 'unknown',
         sslVerified: effectiveIsHttps,
         fetchSucceeded: false,
         statusCode: response.status,
@@ -980,16 +1003,16 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
     if (!response.ok && (response.status === 403 || response.status === 503 || response.status === 429)) {
       logger.info({ status: response.status, url: normalizedUrl }, 'Bot protection status encountered; attempting headless Playwright rendering');
       const renderedHtml = await fetchWithHeadlessBrowser(normalizedUrl);
-      if (renderedHtml && !shouldRenderWithHeadlessBrowser(renderedHtml, 200)) {
+      if (renderedHtml && !shouldRenderWithHeadlessBrowser(renderedHtml.html, 200)) {
         // Headless browser succeeded and bypassed protection
-        return await parseFeaturesAndSignals(renderedHtml, response.url || normalizedUrl, effectiveIsHttps, isFreeSubdomain, isLegacyHosting, response.status, false);
+        return await parseFeaturesAndSignals(renderedHtml.html, renderedHtml.finalUrl, renderedHtml.finalUrl.toLowerCase().startsWith('https://'), isFreeSubdomain, isLegacyHosting, response.status, false);
       }
 
       // Persistent bot challenge or thin content
       return {
         hasWebsite: true,
         websiteExistenceStatus: 'js_rendered_uncertain',
-        sslStatus: effectiveIsHttps ? 'https' : 'http_only',
+        sslStatus: effectiveIsHttps ? 'https' : 'unknown',
         sslVerified: effectiveIsHttps,
         fetchSucceeded: false,
         statusCode: response.status,
@@ -1015,7 +1038,7 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
       return {
         hasWebsite: true,
         websiteExistenceStatus: 'inaccessible',
-        sslStatus: effectiveIsHttps ? 'https' : 'http_only',
+        sslStatus: effectiveIsHttps ? 'https' : 'unknown',
         sslVerified: effectiveIsHttps,
         fetchSucceeded: false,
         statusCode: response.status,
@@ -1040,16 +1063,19 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
 
     const html = await readResponseTextBounded(response, controller, FETCH_BODY_TIMEOUT_MS, MAX_HTML_BYTES);
 
-    // Check if headless rendering is needed (SPA shell, minimal text, etc.)
-    if (shouldRenderWithHeadlessBrowser(html, response.status)) {
-      logger.info({ url: normalizedUrl }, 'SPA shell or thin HTML detected; attempting headless Playwright rendering');
+    // Prefer a real browser for every allowed site. Modern sites often contain
+    // enough server HTML to pass thin-page heuristics while hiding forms,
+    // booking widgets, emails, and trust content behind hydration.
+    const preferHeadless = process.env.WEBSITE_HEADLESS_FIRST !== 'false';
+    if (preferHeadless || shouldRenderWithHeadlessBrowser(html, response.status)) {
+      logger.info({ url: normalizedUrl, reason: preferHeadless ? 'headless-first' : 'thin-or-SPA-html' }, 'Attempting headless browser website audit');
       const renderedHtml = await fetchWithHeadlessBrowser(normalizedUrl);
-      if (renderedHtml && !shouldRenderWithHeadlessBrowser(renderedHtml, 200)) {
-        return await parseFeaturesAndSignals(renderedHtml, response.url || normalizedUrl, effectiveIsHttps, isFreeSubdomain, isLegacyHosting, response.status, false);
+      if (renderedHtml && !shouldRenderWithHeadlessBrowser(renderedHtml.html, 200)) {
+        return await parseFeaturesAndSignals(renderedHtml.html, renderedHtml.finalUrl, renderedHtml.finalUrl.toLowerCase().startsWith('https://'), isFreeSubdomain, isLegacyHosting, response.status, false);
       }
 
       // Headless render still thin or timed out
-      const fallbackHtml = renderedHtml || html;
+      const fallbackHtml = renderedHtml?.html || html;
       return await parseFeaturesAndSignals(fallbackHtml, response.url || normalizedUrl, effectiveIsHttps, isFreeSubdomain, isLegacyHosting, response.status, true);
     }
 
@@ -1058,7 +1084,7 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
     return {
       hasWebsite: true,
       websiteExistenceStatus: 'inaccessible',
-      sslStatus: isHttps ? 'https' : 'http_only',
+      sslStatus: 'unknown',
       fetchSucceeded: false,
       mobileOptimizedHint: false,
       staleYearDetected: null,
@@ -1085,9 +1111,87 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
  */
 export async function runEnrichmentAgent(
   lead: RawLeadData,
-  retryFeedback?: string
+  retryFeedback?: string,
+  onProgress?: (message: string, data?: Record<string, unknown>) => void
 ): Promise<EnrichmentOutput> {
-  const scraped = await inspectWebsite(lead.website);
+  onProgress?.(`Website audit started for "${lead.name}" using native fetch plus headless browser verification.`, { provider: 'native+playwright', website: lead.website || null });
+  const cachedDiscoveryEvidence = lead.discoveryWebsiteEvidence &&
+    Date.now() - Date.parse(lead.discoveryWebsiteEvidence.observedAt) < 7 * 86400000;
+  let scraped = cachedDiscoveryEvidence
+    ? await parseFeaturesAndSignals(
+      lead.discoveryWebsiteEvidence!.content,
+      lead.discoveryWebsiteEvidence!.sourceUrl,
+      lead.discoveryWebsiteEvidence!.sourceUrl.toLowerCase().startsWith('https://'),
+      false,
+      false,
+      200,
+      false,
+    )
+    : await inspectWebsite(lead.website);
+  if (cachedDiscoveryEvidence) {
+    onProgress?.(`Reusing Firecrawl evidence captured during discovery for "${lead.name}"; skipping a duplicate crawl.`, { provider: 'firecrawl', reused: true, sourceUrl: lead.discoveryWebsiteEvidence!.sourceUrl });
+  }
+  onProgress?.(`Initial website audit completed for "${lead.name}" (${scraped.websiteExistenceStatus}; SSL ${scraped.sslStatus}).`, { provider: 'native+playwright', status: scraped.websiteExistenceStatus, sslStatus: scraped.sslStatus, fetchSucceeded: scraped.fetchSucceeded });
+  let websitePages: WebsitePageEvidence[] = lead.website
+    ? [{ url: cachedDiscoveryEvidence ? lead.discoveryWebsiteEvidence!.sourceUrl : lead.website, pageType: 'home', provider: cachedDiscoveryEvidence ? 'firecrawl' : 'native', observedAt: new Date().toISOString(), contentLength: scraped.rawTextSample?.length }]
+    : [];
+  let websiteCrawl: EnrichmentOutput['websiteCrawl'] = lead.website
+    ? { provider: scraped.fetchSucceeded ? (cachedDiscoveryEvidence ? 'firecrawl' : 'native') : 'none', status: scraped.fetchSucceeded ? (cachedDiscoveryEvidence ? 'partial' : 'complete') : 'inconclusive', pagesInspected: scraped.fetchSucceeded ? 1 : 0, pageTypes: scraped.fetchSucceeded ? ['home'] : [], sourceUrls: scraped.fetchSucceeded ? [cachedDiscoveryEvidence ? lead.discoveryWebsiteEvidence!.sourceUrl : lead.website] : [], pages: websitePages, observedAt: new Date().toISOString(), reason: scraped.fetchSucceeded ? (cachedDiscoveryEvidence ? 'Reused recent Firecrawl discovery evidence.' : undefined) : 'Initial website inspection was inconclusive.' }
+    : { provider: 'none', status: 'not_attempted', pagesInspected: 0, pageTypes: [], sourceUrls: [], pages: [], observedAt: new Date().toISOString(), reason: 'No website URL was available.' };
+  let externalWebsiteEvidence: ExternalWebsiteEvidence[] = [];
+
+  // Firecrawl is reserved for inconclusive or low-coverage sites. Native
+  // fetch and Playwright remain the free first path for every lead.
+  const needsDeepFallback = Boolean(
+      lead.website && !cachedDiscoveryEvidence && (
+      ['js_rendered_uncertain', 'inaccessible'].includes(scraped.websiteExistenceStatus) ||
+      (scraped.featureDetectionConfidence !== undefined && scraped.featureDetectionConfidence < 0.7)
+    )
+  );
+  if (needsDeepFallback && lead.website) {
+    onProgress?.(`Native/browser audit was inconclusive for "${lead.name}"; starting targeted Firecrawl crawl.`, { provider: 'firecrawl', website: lead.website });
+    const firecrawl = await crawlWebsiteWithFirecrawl(lead.website);
+    if (firecrawl?.html) {
+      const firecrawlIsHttps = firecrawl.finalUrl.toLowerCase().startsWith('https://');
+      scraped = await parseFeaturesAndSignals(firecrawl.html, firecrawl.finalUrl, firecrawlIsHttps, false, false, 200, false);
+      websitePages = firecrawl.pages;
+      websiteCrawl = {
+        provider: 'firecrawl',
+        status: firecrawl.pages.length >= 2 ? 'complete' : 'partial',
+        pagesInspected: firecrawl.pages.length,
+        pageTypes: firecrawl.pages.map((page) => page.pageType),
+        sourceUrls: firecrawl.sourceUrls,
+        pages: firecrawl.pages,
+        observedAt: new Date().toISOString(),
+        reason: 'Firecrawl was used because the initial website audit was inconclusive or had limited coverage.',
+      };
+      onProgress?.(`Firecrawl inspected ${firecrawl.pages.length} page(s) for "${lead.name}".`, { provider: 'firecrawl', pages: firecrawl.pages.length, status: websiteCrawl.status });
+    } else {
+      websiteCrawl = { ...websiteCrawl, status: 'failed', reason: 'Firecrawl fallback was unavailable or could not retrieve the site.' };
+      onProgress?.(`Firecrawl could not complete the audit for "${lead.name}"; evidence remains limited.`, { provider: 'firecrawl', status: 'failed' });
+    }
+  }
+
+  // Tavily is external corroboration only; it never proves a website feature.
+  if (lead.website && (needsDeepFallback || websiteCrawl?.provider === 'firecrawl') && process.env.TAVILY_ENRICHMENT_ENABLED !== 'false') {
+    onProgress?.(`Tavily is checking external website identity corroboration for "${lead.name}".`, { provider: 'tavily' });
+    const tavilyResults = await fetchTavilySearchResults(`"${lead.name}" "${lead.city || lead.address || ''}" official website`);
+    let websiteHost = '';
+    try { websiteHost = new URL(lead.website).hostname.replace(/^www\./, '').toLowerCase(); } catch { /* remain unverified */ }
+    const normalizedName = lead.name.toLowerCase();
+    externalWebsiteEvidence = tavilyResults.slice(0, 5).map((result) => {
+      let resultHost = '';
+      try { resultHost = new URL(result.url).hostname.replace(/^www\./, '').toLowerCase(); } catch { /* remain unverified */ }
+      const text = `${result.title} ${result.snippet}`.toLowerCase();
+      const match: ExternalWebsiteEvidence['match'] = resultHost && websiteHost && resultHost === websiteHost
+        ? 'official_domain'
+        : text.includes(normalizedName) && text.includes((lead.city || '').split(',')[0].toLowerCase())
+        ? 'name_and_city'
+        : resultHost || result.url ? 'related_result' : 'unverified';
+      return { provider: 'tavily' as const, title: result.title, url: result.url, snippet: result.snippet, match, observedAt: new Date().toISOString() };
+    });
+    onProgress?.(`Tavily returned ${externalWebsiteEvidence.length} corroboration result(s) for "${lead.name}".`, { provider: 'tavily', results: externalWebsiteEvidence.length });
+  }
   for (const socialLink of lead.socialLinks || []) {
     const label = socialLink.platform === 'x' ? 'X' : socialLink.platform.charAt(0).toUpperCase() + socialLink.platform.slice(1);
     if (!scraped.detectedSocials.includes(label)) scraped.detectedSocials.push(label);
@@ -1174,6 +1278,10 @@ export async function runEnrichmentAgent(
       : 'No directory rating listed';
 
   const isUncertain = ['js_rendered_uncertain', 'inaccessible'].includes(scraped.websiteExistenceStatus);
+  const adSpendObserved = scraped.detectedAdSpend === true && !isUncertain;
+  const removeUnsupportedAdSpendClaim = (value: string) => adSpendObserved
+    ? value
+    : value.replace(/[^.!?]*(?:actively spending on digital ads|has budget for marketing|verified marketing budget|active digital ad spend)[^.!?]*[.!?]?/gi, '').replace(/\s{2,}/g, ' ').trim();
   const safeRawTextSample = safePromptData('scraped_text', scraped.rawTextSample);
   const safeBusinessName = safePromptData('business_name', lead.name);
   const safeCategory = safePromptData('category', lead.category || 'Local Business');
@@ -1223,6 +1331,9 @@ AUDIT CATEGORIES TO EVALUATE
 1. WEBSITE EXISTENCE & STABILITY
 - Status: ${scraped.websiteExistenceStatus} (Has Website: ${scraped.hasWebsite}, Fetch Succeeded: ${scraped.fetchSucceeded})
 - Deterministic Website Audit: ${websiteAudit.score}/100 (coverage ${websiteAudit.coverage}%). Deficiencies: ${websiteAudit.deficiencies.join('; ') || 'none observed'}
+- Crawl provider: ${websiteCrawl?.provider || 'none'} (${websiteCrawl?.status || 'unknown'}), pages inspected: ${websiteCrawl?.pagesInspected || 0}
+- Inspected page types: ${websiteCrawl?.pageTypes?.join(', ') || 'none'}
+- External corroboration: ${externalWebsiteEvidence.map((item) => `${item.match}: ${item.title} — ${item.snippet}`).join(' | ') || 'none'}
 - Content language coverage: ${scraped.contentLanguage || 'unknown'} (feature-detection confidence ${scraped.featureDetectionConfidence ?? 0})
 - Language warning: ${scraped.featureDetectionWarning || 'none'}
 - Conversion Opportunities: ${conversionOpportunities.map((item) => `${item.title} — ${item.evidence.join('; ')}`).join(' | ') || 'none detected'}
@@ -1288,7 +1399,7 @@ EVIDENCE GROUNDING & BUDGET RULES
 ==================================================
 - Distinguish between OBSERVED FACTS (e.g. "No online booking form found") and INFERENCES (e.g. "Clients must call during working hours to book").
 - Do NOT invent numbers or claims that lack evidence.
-- If detectedAdSpend is true: Explicitly note this in 'signals' as "Actively spending on digital ads — has budget for marketing".
+- If and only if the deterministic detector says detectedAdSpend is true, note observed marketing instrumentation in 'signals'. Never infer ad spend, budget, or ability to pay from a website, rating, or incomplete crawl.
 - If hiringSignal is true: Explicitly note "Currently hiring/growing — likely in expansion mode with budget".
 - If detectedEcommercePlatform exists: Factor it into websiteQuality (Shopify + custom domain = decent/good, Wix free subdomain = poor).
 
@@ -1426,14 +1537,14 @@ CLASSIFICATION CRITERIA (websiteQuality)
   const featureUncertain = (scraped.featureDetectionConfidence ?? 1) < 0.7;
   const safeGaps = (values: string[] | undefined, fallback: string[]) =>
     isUncertain ? [] : featureUncertain ? ['Automated text-based feature detection was inconclusive because page-language coverage is limited.'] : Array.isArray(values)
-      ? values.map(String).filter((value) => !claimHasUnsupportedPromise(value)).slice(0, 8).length > 0
-        ? values.map(String).filter((value) => !claimHasUnsupportedPromise(value)).slice(0, 8)
+      ? values.map(String).map(removeUnsupportedAdSpendClaim).filter((value) => value && !claimHasUnsupportedPromise(value)).slice(0, 8).length > 0
+        ? values.map(String).map(removeUnsupportedAdSpendClaim).filter((value) => value && !claimHasUnsupportedPromise(value)).slice(0, 8)
         : fallback
       : fallback;
   const safeSignals = isUncertain
     ? scraped.heuristicFlags
     : Array.isArray(rawResult.signals) && rawResult.signals.length > 0
-    ? rawResult.signals.map(String).filter((value) => !claimHasUnsupportedPromise(value)).slice(0, 8)
+    ? rawResult.signals.map(String).map(removeUnsupportedAdSpendClaim).filter((value) => value && !claimHasUnsupportedPromise(value)).slice(0, 8)
     : scraped.heuristicFlags;
   const socialOnlySignal = !activeWebsite && lead.socialLinks?.length
     ? `Social-only presence detected via ${lead.socialLinks.map((link) => link.platform).join(', ')}; no independent owned domain was verified.`
@@ -1482,8 +1593,8 @@ CLASSIFICATION CRITERIA (websiteQuality)
     conversionOpportunities,
     signals: socialOnlySignal ? [socialOnlySignal, ...safeSignals].slice(0, 8) : safeSignals,
     summary: socialOnlySignal
-      ? `No independent owned website was verified, but ${lead.socialLinks!.map((link) => link.platform).join(' and ')} presence was found in directory data. ${rawResult.summary || 'The social profile remains a customer-facing digital channel.'}`
-      : rawResult.summary || 'Enrichment audit completed.',
+      ? `No independent owned website was verified, but ${lead.socialLinks!.map((link) => link.platform).join(' and ')} presence was found in directory data. ${removeUnsupportedAdSpendClaim(rawResult.summary || 'The social profile remains a customer-facing digital channel.')}`
+      : removeUnsupportedAdSpendClaim(rawResult.summary || 'Enrichment audit completed.'),
     detectedSocials: scraped.detectedSocials,
     detectedEmail: scraped.detectedEmail,
     sslStatus: scraped.sslStatus,
@@ -1503,10 +1614,10 @@ CLASSIFICATION CRITERIA (websiteQuality)
           'Add customer testimonials and local SEO tags',
         ],
     websiteOpportunitySummary:
-      rawResult.websiteOpportunitySummary ||
+      removeUnsupportedAdSpendClaim(rawResult.websiteOpportunitySummary ||
       (scraped.hasWebsite
         ? 'High-leverage modernization opportunity to convert passive visitors into paying customers.'
-        : 'Prime greenfield opportunity to establish digital dominance in local search.'),
+        : 'Prime greenfield opportunity to establish digital dominance in local search.')),
     detectedFeatures: scraped.features,
     sslVerified: scraped.sslVerified,
     mobileDetectionStatus: scraped.mobileDetectionStatus,
@@ -1515,7 +1626,9 @@ CLASSIFICATION CRITERIA (websiteQuality)
     staleDetectionStatus: isUncertain ? 'uncertain' : scraped.staleYearDetected ? 'stale_signal' : 'no_stale_signal',
     seoDetectionStatus: isUncertain ? 'uncertain' : 'audited',
     evidence,
-    detectedAdSpend: Boolean(rawResult.detectedAdSpend ?? scraped.detectedAdSpend),
+    // Model output cannot promote an unobserved or inconclusive detector into
+    // a positive budget claim.
+    detectedAdSpend: adSpendObserved,
     detectedEcommercePlatform: rawResult.detectedEcommercePlatform || scraped.detectedEcommercePlatform || null,
     hiringSignal: Boolean(rawResult.hiringSignal ?? scraped.hiringSignal),
     socialPlatformCount: scraped.socialPlatformCount,
@@ -1529,6 +1642,8 @@ CLASSIFICATION CRITERIA (websiteQuality)
     contentLanguage: scraped.contentLanguage,
     featureDetectionConfidence: scraped.featureDetectionConfidence,
     featureDetectionWarning: scraped.featureDetectionWarning,
+    websiteCrawl: { ...websiteCrawl, pages: websitePages },
+    externalWebsiteEvidence,
   };
   output.customerIntentSignals = await collectCustomerIntentSignals(lead, output);
   output.reviewIntelligence = analyzeReviewIntelligence(lead);

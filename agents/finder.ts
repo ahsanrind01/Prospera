@@ -19,6 +19,8 @@ export interface FinderInput {
   city: string;
   limit?: number;
   runId?: string;
+  onProgress?: (message: string, data?: Record<string, unknown>) => void;
+  shouldCancel?: () => Promise<boolean>;
 }
 
 export interface CandidatePrequalification {
@@ -150,7 +152,7 @@ function annotatePrequalification(lead: RawLeadData): RawLeadData | null {
   };
 }
 
-async function enrichTopSocialCandidates(leads: RawLeadData[], limit: number): Promise<RawLeadData[]> {
+async function enrichTopSocialCandidates(leads: RawLeadData[], limit: number, onProgress?: FinderInput['onProgress']): Promise<RawLeadData[]> {
   const maxProfiles = Math.max(1, Math.min(Number(process.env.INSTALOADER_MAX_PROFILES_PER_RUN || 5), 10));
   const eligibleIndexes = leads
     .map((lead, index) => ({ lead, index }))
@@ -161,9 +163,14 @@ async function enrichTopSocialCandidates(leads: RawLeadData[], limit: number): P
     .slice(0, Math.max(maxProfiles, Math.min(limit * 2, maxProfiles)));
 
   const enriched = [...leads];
+  if (eligibleIndexes.length > 0) {
+    onProgress?.(`Checking social profiles for ${eligibleIndexes.length} candidate(s).`, { provider: 'apify_social', candidates: eligibleIndexes.length });
+  }
   for (const { lead, index } of eligibleIndexes) {
+    onProgress?.(`Checking social presence for "${lead.name}"…`, { provider: 'apify_social', leadName: lead.name });
     enriched[index] = await enrichLeadWithApifySocial(lead);
   }
+  if (eligibleIndexes.length > 0) onProgress?.('Social profile checks completed.', { provider: 'apify_social', candidates: eligibleIndexes.length });
   return enriched;
 }
 
@@ -198,14 +205,16 @@ function mergeDiscoveryCandidates(primary: RawLeadData[], supplemental: RawLeadD
   );
 }
 
-async function discoverSupplementalCandidates(category: string, city: string, limit: number): Promise<RawLeadData[]> {
+async function discoverSupplementalCandidates(category: string, city: string, limit: number, onProgress?: FinderInput['onProgress']): Promise<RawLeadData[]> {
   if (process.env.ENABLE_MULTI_SOURCE_DISCOVERY === 'false') return [];
 
   const supplemental: RawLeadData[] = [];
   const placesKey = process.env.GEOAPIFY_PLACES_KEY || process.env.GEOAPIFY_API_KEY;
   if (placesKey && placesKey !== 'YOUR_GEOAPIFY_PLACES_KEY' && placesKey !== 'MY_GEOAPIFY_API_KEY') {
     try {
+      onProgress?.('Geoapify is checking additional local businesses after primary discovery.', { provider: 'geoapify' });
       supplemental.push(...(await searchGeoapifyPlaces(category, city, Math.max(limit, 2), placesKey, process.env.GEOAPIFY_DETAILS_KEY || placesKey)));
+      onProgress?.(`Geoapify returned ${supplemental.length} supplemental candidate(s).`, { provider: 'geoapify', candidates: supplemental.length });
     } catch (err: any) {
       logger.warn({ err: err.message }, '[Finder] Supplemental Geoapify discovery failed; retaining primary source results');
     }
@@ -219,7 +228,7 @@ async function discoverSupplementalCandidates(category: string, city: string, li
   for (const candidate of [...social, ...web] as RawLeadData[]) {
     const source = candidate.socialDiscovery?.discoverySource || 'web_search';
     const explicitAddress = Boolean(candidate.address && candidate.address.trim() && candidate.address.trim().toLowerCase() !== city.trim().toLowerCase());
-    if (explicitAddress && !isAddressInRequestedCity(candidate.address, city)) {
+    if (explicitAddress && classifyAddressGeography(candidate.address, city) === 'mismatch') {
       candidate.geographyStatus = 'outside_requested_area';
       continue;
     }
@@ -628,6 +637,9 @@ export async function mapCategoryToGeoapify(category: string): Promise<string> {
   if (cat.includes('hotel') || cat.includes('motel') || cat.includes('stay')) {
     return 'accommodation.hotel,accommodation.motel,accommodation';
   }
+  if (cat.includes('gym') || cat.includes('fitness') || cat.includes('athletic') || cat.includes('crossfit') || cat.includes('yoga') || cat.includes('pilates') || cat.includes('wellness')) {
+    return 'leisure.fitness_centre,leisure.sport,commercial';
+  }
 
   // LLM classification fallback for categories not in the static keyword list
   const llmMapped = await classifyCategoryWithLLM(category);
@@ -809,11 +821,82 @@ export function mapApifyResultToRawLead(
   return annotateLeadEligibility(rawLead);
 }
 
-function isAddressInRequestedCity(address: string, requestedCity: string): boolean {
-  if (!address || !requestedCity) return true;
-  const cityName = requestedCity.split(',')[0].trim().toLowerCase();
-  if (!cityName) return true;
-  return address.toLowerCase().includes(cityName);
+type GeographyMatch = 'verified' | 'uncertain' | 'mismatch';
+
+const COUNTRY_ALIASES: Record<string, string[]> = {
+  'united states': ['united states', 'usa', 'us', 'u.s.', 'u.s.a.'],
+  canada: ['canada'],
+  'united kingdom': ['united kingdom', 'uk', 'great britain', 'england', 'scotland', 'wales'],
+  pakistan: ['pakistan'],
+  'united arab emirates': ['united arab emirates', 'uae'],
+  australia: ['australia'],
+  germany: ['germany'],
+};
+
+const US_STATE_ALIASES: Record<string, string[]> = {
+  alabama: ['alabama', 'al'], alaska: ['alaska', 'ak'], arizona: ['arizona', 'az'],
+  arkansas: ['arkansas', 'ar'], california: ['california', 'ca'], colorado: ['colorado', 'co'],
+  connecticut: ['connecticut', 'ct'], florida: ['florida', 'fl'], georgia: ['georgia', 'ga'],
+  illinois: ['illinois', 'il'], indiana: ['indiana', 'in'], maryland: ['maryland', 'md'],
+  massachusetts: ['massachusetts', 'ma'], michigan: ['michigan', 'mi'], minnesota: ['minnesota', 'mn'],
+  missouri: ['missouri', 'mo'], nevada: ['nevada', 'nv'], 'new jersey': ['new jersey', 'nj'],
+  'new york': ['new york', 'ny'], 'north carolina': ['north carolina', 'nc'], ohio: ['ohio', 'oh'],
+  oregon: ['oregon', 'or'], pennsylvania: ['pennsylvania', 'pa'], tennessee: ['tennessee', 'tn'],
+  texas: ['texas', 'tx'], utah: ['utah', 'ut'], virginia: ['virginia', 'va'], washington: ['washington', 'wa'],
+  'district of columbia': ['district of columbia', 'dc'], wisconsin: ['wisconsin', 'wi'],
+};
+
+function locationText(value: string): string {
+  return value
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function containsLocationTerm(text: string, term: string): boolean {
+  const normalizedTerm = locationText(term);
+  return Boolean(normalizedTerm && (` ${text} `).includes(` ${normalizedTerm} `));
+}
+
+/**
+ * Classifies an address without treating a formatted-address omission as a
+ * hard mismatch. Directory providers frequently return "Back Bay, MA 02116"
+ * instead of "Back Bay, Boston, MA". Such records remain unverified, while a
+ * confirmed country/state conflict is still rejected.
+ */
+function classifyAddressGeography(address: string, requestedCity: string): GeographyMatch {
+  if (!address || !requestedCity) return 'uncertain';
+  const addressText = locationText(address);
+  const requestedParts = requestedCity.split(',').map((part) => part.trim()).filter(Boolean);
+  const cityName = requestedParts[0] || '';
+  const stateOrRegion = requestedParts[1] || '';
+  const country = requestedParts.slice(2).join(' ');
+
+  if (containsLocationTerm(addressText, cityName)) return 'verified';
+
+  const requestedCountryAliases = COUNTRY_ALIASES[locationText(country)] || [locationText(country)];
+  const knownCountryConflict = Object.entries(COUNTRY_ALIASES).some(([countryName, aliases]) =>
+    locationText(countryName) !== locationText(country) && aliases.some((alias) => containsLocationTerm(addressText, alias))
+  );
+  if (knownCountryConflict && !requestedCountryAliases.some((alias) => containsLocationTerm(addressText, alias))) {
+    return 'mismatch';
+  }
+
+  const requestedStateAliases = US_STATE_ALIASES[locationText(stateOrRegion)] || [locationText(stateOrRegion)];
+  const hasRequestedState = requestedStateAliases.some((alias) => containsLocationTerm(addressText, alias));
+  const conflictingState = Object.entries(US_STATE_ALIASES).some(([stateName, aliases]) =>
+    locationText(stateName) !== locationText(stateOrRegion) && aliases.some((alias) => containsLocationTerm(addressText, alias))
+  );
+  if (conflictingState && !hasRequestedState) return 'mismatch';
+
+  // Matching state/country or an address with no explicit city is not proof of
+  // location, but it is also not enough evidence to discard the lead.
+  return hasRequestedState || requestedCountryAliases.some((alias) => containsLocationTerm(addressText, alias))
+    ? 'uncertain'
+    : 'uncertain';
 }
 
 /**
@@ -824,7 +907,7 @@ function isAddressInRequestedCity(address: string, requestedCity: string): boole
 function prepareWebFallbackLeads(candidates: RawLeadData[], category: string, city: string, geoCategories: string): RawLeadData[] {
   const accepted: RawLeadData[] = [];
   for (const candidate of candidates) {
-    if (candidate.address && candidate.address.trim() && candidate.address.trim().toLowerCase() !== city.trim().toLowerCase() && !isAddressInRequestedCity(candidate.address, city)) {
+    if (candidate.address && candidate.address.trim() && candidate.address.trim().toLowerCase() !== city.trim().toLowerCase() && classifyAddressGeography(candidate.address, city) === 'mismatch') {
       continue;
     }
     const lead = annotateLeadEligibility({
@@ -856,6 +939,7 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
   );
   const perQueryCost = apifyBudgetTracker.estimateCost(maxResultsPerQuery);
   let retainedApifyLeads: RawLeadData[] = [];
+  input.onProgress?.('Finder is preparing the source waterfall: Apify → web search → Geoapify fallback.', { providers: ['apify_google_maps', 'web_search', 'geoapify'] });
 
   // 1. Apify Google Maps Discovery (Primary Source)
   if (apifyToken) {
@@ -863,6 +947,7 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
       // Resolve the requested category once so Maps results are positively
       // matched, not merely accepted because they survived red-flag checks.
       const apifyTaxonomy = await mapCategoryToGeoapify(category);
+      input.onProgress?.('Apify Google Maps is the primary discovery source for this run.', { provider: 'apify_google_maps', category, city });
       // Spend the first paid query on the exact request. Only diversify after
       // that, so a small monthly budget is not consumed by overlapping areas.
       const categoryTerms = maxQueries > 1 ? await expandCategoryToQueries(category) : [category];
@@ -905,7 +990,10 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
 
           try {
             logger.info({ term, area, maxResultsPerQuery }, '[Finder] Executing Apify Google Maps query');
-            const { results, costUsd, provenance } = await runGoogleMapsActor(term, area, maxResultsPerQuery);
+            const { results, costUsd, provenance } = await runGoogleMapsActor(term, area, maxResultsPerQuery, input.onProgress, {
+              localRunId: runId,
+              shouldCancel: input.shouldCancel,
+            });
             apifyBudgetTracker.settleReservation(reservationId, costUsd);
             await db.recordCost({
               id: `cost_apify_${runId || 'standalone'}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -920,11 +1008,13 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
 
             for (const item of results) {
               const itemAddress = item.address || item.formattedAddress || '';
-              if (!isAddressInRequestedCity(itemAddress, city)) {
+              const geographyMatch = classifyAddressGeography(itemAddress, city);
+              if (geographyMatch === 'mismatch') {
                 logger.info({ name: item.title || item.name, address: itemAddress, city }, '[Finder] Rejected Apify result outside requested city');
                 continue;
               }
               const lead = mapApifyResultToRawLead(item, city, category, provenance);
+              if (geographyMatch === 'uncertain') lead.geographyStatus = 'unverified';
               lead.discoveryQuery = `${term} in ${area}`;
               const categoryCheck = validateCategoryRelevance(item.categories || [], apifyTaxonomy, lead.name, category);
               if (categoryCheck.isDisqualified || !categoryCheck.isMatch) {
@@ -945,7 +1035,11 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
                 apifyLeads.push(prequalified);
               }
             }
+            input.onProgress?.(`Validated ${apifyLeads.length} usable places from Google Maps.`, { validPlaces: apifyLeads.length, rawPlaces: results.length });
           } catch (queryErr: any) {
+            if (input.shouldCancel && await input.shouldCancel()) {
+              throw queryErr;
+            }
             // A failed actor may still incur provider-side usage; retain the
             // conservative estimate so failures cannot create free retries.
             apifyBudgetTracker.settleReservation(reservationId, perQueryCost);
@@ -974,7 +1068,7 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
 
           retainedApifyLeads = candidateBuffer;
           if (apifyLeads.length >= limit) {
-            return await enrichTopSocialCandidates(candidateBuffer.slice(0, limit), limit);
+            return await enrichTopSocialCandidates(candidateBuffer.slice(0, limit), limit, input.onProgress);
           }
           logger.warn({ apifyLeads: apifyLeads.length, requested: limit }, '[Finder] Apify returned fewer valid leads than requested; trying web-search fallback before Geoapify');
         }
@@ -982,6 +1076,9 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
         logger.warn('[Finder] All Apify queries completed but returned 0 valid leads, trying web-search fallback before Geoapify');
       }
     } catch (apifyErr: any) {
+      if (input.shouldCancel && await input.shouldCancel()) {
+        throw apifyErr;
+      }
       logger.warn(
         { err: apifyErr.message || String(apifyErr) },
         `Apify run failed: ${apifyErr.message || String(apifyErr)}, falling back to Geoapify`
@@ -994,11 +1091,13 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
   // 2. Web-search fallback. Firecrawl is used after the existing free/SerpAPI
   // search attempts inside discoverWebSearchLeads; no result pages are
   // crawled here, preserving Firecrawl credits for targeted enrichment.
-  const webFallbackLeads = await discoverWebSearchLeads(category, city, Math.max(limit * 2, 4));
+  input.onProgress?.('Primary discovery was below target; checking web-search sources (Tavily/Firecrawl/search fallback).', { provider: 'web_search' });
+  const webFallbackLeads = await discoverWebSearchLeads(category, city, Math.max(limit * 2, 4), input.onProgress);
+  input.onProgress?.(`Web-search discovery returned ${webFallbackLeads.length} candidate(s) before validation.`, { provider: 'web_search', candidates: webFallbackLeads.length });
   const webFallbackPrepared = prepareWebFallbackLeads(webFallbackLeads, category, city, await mapCategoryToGeoapify(category));
   const webAndApify = mergeDiscoveryCandidates(retainedApifyLeads, webFallbackPrepared);
   if (webAndApify.length >= limit) {
-    return await enrichTopSocialCandidates(webAndApify.slice(0, limit), limit);
+    return await enrichTopSocialCandidates(webAndApify.slice(0, limit), limit, input.onProgress);
   }
 
   // 3. Geoapify fallback (geographic source of last resort)
@@ -1007,6 +1106,7 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
 
   if (!placesSearchKey || placesSearchKey === 'YOUR_GEOAPIFY_PLACES_KEY' || placesSearchKey === 'MY_GEOAPIFY_API_KEY') {
     logger.warn('GEOAPIFY_PLACES_KEY not configured, falling back to social & web search discovery modules');
+    input.onProgress?.('Geoapify is unavailable; continuing with social and web-search candidates.', { provider: 'geoapify', status: 'unavailable' });
     const [socialLeads] = await Promise.all([
       discoverSocialFirstLeads(category, city, limit * 2),
     ]);
@@ -1015,7 +1115,7 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
     const merged: RawLeadData[] = [];
 
     for (const candidate of [...socialLeads, ...webAndApify] as RawLeadData[]) {
-      if (candidate.address && candidate.address.trim() && candidate.address.trim().toLowerCase() !== city.trim().toLowerCase() && !isAddressInRequestedCity(candidate.address, city)) {
+      if (candidate.address && candidate.address.trim() && candidate.address.trim().toLowerCase() !== city.trim().toLowerCase() && classifyAddressGeography(candidate.address, city) === 'mismatch') {
         candidate.geographyStatus = 'outside_requested_area';
         continue;
       }
@@ -1039,10 +1139,12 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
       }
     }
 
-    return await enrichTopSocialCandidates(merged, limit);
+    return await enrichTopSocialCandidates(merged, limit, input.onProgress);
   }
 
-  const geoapifyLeads = await searchGeoapifyPlaces(category, city, Math.max(limit, limit - webFallbackPrepared.length), placesSearchKey, placeDetailsKey || placesSearchKey);
+  input.onProgress?.('Geoapify is running the geographic fallback and place-detail checks.', { provider: 'geoapify', category, city });
+  const geoapifyLeads = await searchGeoapifyPlaces(category, city, Math.max(limit, limit - webFallbackPrepared.length), placesSearchKey, placeDetailsKey || placesSearchKey, input.onProgress);
+  input.onProgress?.(`Geoapify fallback produced ${geoapifyLeads.length} validated candidate(s).`, { provider: 'geoapify', candidates: geoapifyLeads.length });
   const taggedGeoLeads = geoapifyLeads.map((l) => ({
     ...l,
     discoverySource: 'geoapify_fallback' as const,
@@ -1051,7 +1153,7 @@ export async function runFinderAgent(input: FinderInput): Promise<RawLeadData[]>
   }));
 
   const mergedFallbacks = mergeDiscoveryCandidates(webAndApify, taggedGeoLeads);
-  return await enrichTopSocialCandidates(mergedFallbacks.slice(0, limit), limit);
+  return await enrichTopSocialCandidates(mergedFallbacks.slice(0, limit), limit, input.onProgress);
 }
 
 export interface CategoryValidationResult {
@@ -1195,7 +1297,28 @@ export function validateCategoryRelevance(
       !/\b(dental|dentist|dermatology|aesthetic|fertility|veterinary|physiotherapy|physical therapy|chiropractic)\b/.test(normCategory);
     const hasClinicEquivalentLabel = isGeneralClinicSearch &&
       /\b(clinic|clinics|polyclinic|hospital|medical center|medical centre|health center|health centre)\b/.test(candidateText);
-    if (hasHumanLabelMatch || hasClinicEquivalentLabel) {
+    const isHospitalitySearch = /\b(cafe|cafes|restaurant|restaurants|food|coffee|bakery|breakfast|brunch)\b/.test(normCategory);
+    const hasHospitalityEquivalentLabel = isHospitalitySearch &&
+      /\b(cafe|cafes|coffee|coffee shop|espresso|tea house|breakfast restaurant|brunch|restaurant|bakery|fast food)\b/.test(candidateText);
+    const isFitnessSearch = /\b(gym|gyms|fitness|athletic|crossfit|yoga|pilates|wellness)\b/.test(normCategory);
+    const hasFitnessEquivalentLabel = isFitnessSearch &&
+      /\b(gym|fitness|fitness center|fitness centre|athletic club|personal trainer|crossfit|yoga|pilates|wellness|physical fitness program)\b/.test(candidateText);
+    const isBeautySearch = /\b(salon|salons|spa|spas|beauty|hair|barber|esthetic|aesthetic)\b/.test(normCategory);
+    const hasBeautyEquivalentLabel = isBeautySearch &&
+      /\b(salon|spa|day spa|facial spa|massage spa|beauty salon|hair salon|barber|barbershop|hairdresser|esthetician|esthetic|skincare|skin care|wellness center|wellness centre|nail salon|eyebrow bar|waxing)\b/.test(candidateText);
+    const isAutomotiveSearch = /\b(auto|automotive|car|vehicle|mechanic|detailing)\b/.test(normCategory);
+    const hasAutomotiveEquivalentLabel = isAutomotiveSearch &&
+      /\b(auto|automotive|car|vehicle|mechanic|auto repair|car repair|body shop|detailing|ceramic coating|tire|tyre)\b/.test(candidateText);
+    const isHomeServiceSearch = /\b(plumb|hvac|roof|solar|contract|electric|landscap|remodel|restoration|tree care)\b/.test(normCategory);
+    const hasHomeServiceEquivalentLabel = isHomeServiceSearch &&
+      /\b(plumb|hvac|heating|air conditioning|roof|solar|contractor|electrician|landscap|remodel|restoration|tree service|tree care)\b/.test(candidateText);
+    const isRealEstateSearch = /\b(real estate|realtor|property|estate agent)\b/.test(normCategory);
+    const hasRealEstateEquivalentLabel = isRealEstateSearch &&
+      /\b(real estate|realtor|realty|property management|estate agent|broker|brokerage)\b/.test(candidateText);
+    const isHotelSearch = /\b(hotel|motel|guest house|lodging|accommodation)\b/.test(normCategory);
+    const hasHotelEquivalentLabel = isHotelSearch &&
+      /\b(hotel|motel|guest house|guesthouse|inn|resort|lodging|bed and breakfast|hostel)\b/.test(candidateText);
+    if (hasHumanLabelMatch || hasClinicEquivalentLabel || hasHospitalityEquivalentLabel || hasFitnessEquivalentLabel || hasBeautyEquivalentLabel || hasAutomotiveEquivalentLabel || hasHomeServiceEquivalentLabel || hasRealEstateEquivalentLabel || hasHotelEquivalentLabel) {
       return {
         isDisqualified: false,
         isMatch: true,
@@ -1251,10 +1374,12 @@ async function searchGeoapifyPlaces(
   city: string,
   limit: number,
   placesKey: string,
-  detailsKey: string
+  detailsKey: string,
+  onProgress?: FinderInput['onProgress']
 ): Promise<RawLeadData[]> {
   try {
     logger.info({ category, city, limit }, 'Querying Geoapify Geocoding & Places Search');
+    onProgress?.('Geoapify is geocoding the requested city and searching local place records.', { provider: 'geoapify', category, city, limit });
 
     // 1. Geocode target city to get center coordinates & bounding bias
     let lat: number | null = null;
@@ -1457,7 +1582,8 @@ async function searchGeoapifyPlaces(
         props.formatted ||
         `${props.address_line1 ? props.address_line1 + ', ' : ''}${city}`;
 
-      if (!isAddressInRequestedCity(formattedAddress, city)) {
+      const geographyMatch = classifyAddressGeography(formattedAddress, city);
+      if (geographyMatch === 'mismatch') {
         logger.info({ name: businessName, address: formattedAddress, city }, '[Finder] Rejected Geoapify result outside requested city');
         continue;
       }
@@ -1491,7 +1617,7 @@ async function searchGeoapifyPlaces(
         categoryUnverified: isUnverified,
         categoryMatchStatus: catCheck.isMatch ? 'matched' : 'unverified',
         discoverySources: ['geoapify_fallback'],
-        geographyStatus: 'verified',
+        geographyStatus: geographyMatch === 'uncertain' ? 'unverified' : 'verified',
         discoveryQuery: `${category} in ${city}`,
         verificationStatus: isUnverified ? 'needs_review' : 'directory_verified',
         verificationReasons: isUnverified ? ['Directory category did not provide a specific match'] : [],
@@ -1558,7 +1684,7 @@ async function searchGeoapifyPlaces(
       );
       const webCandidates = await discoverWebSearchLeads(category, city, Math.max(limit * 3 - leads.length, 3));
       for (const wc of webCandidates) {
-        if (wc.address && wc.address.trim() && !isAddressInRequestedCity(wc.address, city) && wc.address.trim().toLowerCase() !== city.trim().toLowerCase()) {
+        if (wc.address && wc.address.trim() && classifyAddressGeography(wc.address, city) === 'mismatch' && wc.address.trim().toLowerCase() !== city.trim().toLowerCase()) {
           wc.geographyStatus = 'outside_requested_area';
           continue;
         }
@@ -1585,6 +1711,7 @@ async function searchGeoapifyPlaces(
     }
 
     logger.info({ totalLeads: enrichedLeads.length }, 'Successfully returned real business leads with multi-source discovery');
+    onProgress?.(`Geoapify completed local place and detail checks: ${enrichedLeads.length} candidate(s).`, { provider: 'geoapify', candidates: enrichedLeads.length });
     return enrichedLeads;
   } catch (err: any) {
     logger.error({ err: err.message }, 'Geoapify search error');

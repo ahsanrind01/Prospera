@@ -5,6 +5,7 @@ import { computeWeightedTotal } from '../lib/scoringMath';
 import { applyScoreCap, applyScoringGuardrails, isGovOrEnterprise } from '../lib/scoringGuardrails';
 import {
   ArbiterOutput,
+  BuyerIntelligenceOutput,
   EnrichmentOutput,
   RawLeadData,
   ScoringOutput,
@@ -37,10 +38,10 @@ async function runBlindArbiterScoring(
   enrichment: EnrichmentOutput
 ): Promise<BlindScores> {
   const popSignal =
-    lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null
-      ? `Estimated popularity: ${lead.estimatedPopularity}/100 (directory ranking metadata, NOT verified review count)`
-      : lead.rating
+    lead.rating
       ? `${lead.rating}★ (${lead.userRatingsTotal || 0} reviews)`
+      : lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null
+      ? `Estimated popularity: ${lead.estimatedPopularity}/100 (directory ranking metadata, NOT verified review count)`
       : 'No directory rating';
 
   const prompt = `
@@ -71,7 +72,7 @@ LEAD DATA:
 - Quality & SSL: ${enrichment.websiteQuality || 'unknown'} (${enrichment.sslStatus || 'unknown'})
 - Deterministic Website Audit: ${enrichment.websiteAudit ? `${enrichment.websiteAudit.score}/100, coverage ${enrichment.websiteAudit.coverage}%` : 'not available'}
 - Audit deficiencies: ${enrichment.websiteAudit?.deficiencies.join('; ') || 'none recorded'}
-- Mobile Optimized: ${enrichment.mobileOptimizedHint ? 'YES' : 'NO'}
+- Mobile Optimized: ${enrichment.mobileDetectionStatus === 'responsive' ? 'YES' : enrichment.mobileDetectionStatus === 'not_detected' ? 'NO (observed absent)' : 'UNKNOWN — not established by the audit'}
 - Key Signals:
 ${enrichment.signals.map((s) => `  * ${s}`).join('\n')}
 - Social Profile Audit: ${enrichment.socialAudit ? `${enrichment.socialAudit.identityStatus} identity (${enrichment.socialAudit.identityConfidence}% confidence), ${enrichment.socialAudit.followerCount ?? 'unknown'} followers, last post age ${enrichment.socialAudit.lastPostAgeDays ?? 'unknown'} days, signals: ${enrichment.socialAudit.commercialSignals.join('; ') || 'none'}` : 'No scraped social profile'}
@@ -124,7 +125,8 @@ export async function runArbiterAgent(
   lead: RawLeadData,
   enrichment: EnrichmentOutput,
   scoring: ScoringOutput,
-  retryFeedback?: string
+  retryFeedback?: string,
+  buyerIntelligence?: BuyerIntelligenceOutput
 ): Promise<ArbiterOutput> {
   const profile = getIndustryProfile(lead.category || '');
 
@@ -139,7 +141,7 @@ export async function runArbiterAgent(
       reachability: blind.directReachabilityScore,
       decisionMakerAccess: blind.decisionMakerAccessScore,
       serviceFit: blind.serviceFitScore,
-    }, profile);
+    }, profile, new Date(), buyerIntelligence?.buyingTriggerStrength?.score);
   const blindTotal = applyScoreCap(computeWeightedTotal(blindGuarded, profile), lead, blindGuarded);
 
   // Deterministic non-LLM sanity check: verify Scoring agent's reported score matches computeWeightedTotal.
@@ -156,7 +158,10 @@ export async function runArbiterAgent(
     scoring.decisionMakerAccessScore !== undefined &&
     scoring.serviceFitScore !== undefined
   ) {
-    const scoringGuarded = applyScoringGuardrails(lead, enrichment, {
+    // Scoring has already applied the shared guardrails (including seasonality)
+    // before returning its dimension scores. Re-applying them here would apply
+    // seasonality and timing caps twice and create artificial score drift.
+    const scoringGuarded = {
         websiteOpportunity: scoring.websiteOpportunityScore,
         commercialValue: scoring.commercialValueScore,
         abilityToPay: scoring.abilityToPayScore,
@@ -164,7 +169,7 @@ export async function runArbiterAgent(
         reachability: scoring.directReachabilityScore,
         decisionMakerAccess: scoring.decisionMakerAccessScore,
         serviceFit: scoring.serviceFitScore,
-      }, profile);
+      };
     const expectedScoringTotal = applyScoreCap(computeWeightedTotal(scoringGuarded, profile), lead, scoringGuarded);
     arithmeticExpectedScore = expectedScoringTotal;
 
@@ -298,6 +303,15 @@ SKEPTICAL AUDIT CRITERIA:
     blindTotal,
     arithmeticMismatch,
     arithmeticExpectedScore,
+    blindBreakdown: {
+      websiteOpportunity: blindGuarded.websiteOpportunity,
+      commercialValue: blindGuarded.commercialValue,
+      abilityToPay: blindGuarded.abilityToPay,
+      buyingIntentTiming: blindGuarded.buyingIntentTiming,
+      reachability: blindGuarded.reachability,
+      decisionMakerAccess: blindGuarded.decisionMakerAccess,
+      serviceFit: blindGuarded.serviceFit,
+    },
     flags: [
       ...(arithmeticMismatch ? ['Deterministic arithmetic correction applied'] : []),
       ...(Array.isArray(result.flags) ? result.flags : []),

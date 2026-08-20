@@ -22,8 +22,11 @@ interface HeaderProps {
   onToggleTheme?: () => void;
   onOpenSettings: () => void;
   onOpenDashboard?: () => void;
+  onOpenReviewQueue?: () => void;
+  onOpenScoreChanges?: () => void;
   onNewSearch: () => void;
   onOpenActivityDrawer?: () => void;
+  onCancelRun?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -35,12 +38,16 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleTheme,
   onOpenSettings,
   onOpenDashboard,
+  onOpenReviewQueue,
+  onOpenScoreChanges,
   onNewSearch,
   onOpenActivityDrawer,
+  onCancelRun,
 }) => {
   const awaitingCount = leads.filter((l) => l.status === 'awaiting_approval').length;
   const approvedCount = leads.filter((l) => l.status === 'approved' || l.status === 'sent').length;
   const disagreementsCount = leads.filter((l) => l.arbiter && !l.arbiter.agrees).length;
+  const discoveredCount = runs.reduce((total, run) => total + (run.rawCandidatesDiscovered || run.totalLeadsFound || 0), 0) || leads.length;
 
   return (
     <header className="sticky top-0 z-40 bg-[#FAF8F4]/90 backdrop-blur-md border-b border-[#E6E0D4]" id="header-root">
@@ -57,7 +64,7 @@ export const Header: React.FC<HeaderProps> = ({
                   Prospera
                 </span>
                 <span className="hidden sm:inline text-[11px] text-[#8C8478] font-sans">
-                  sales intelligence &amp; prospecting
+                  lead research
                 </span>
               </div>
             </div>
@@ -74,19 +81,24 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[#58524A]" title="Arbiter adjustments">
+            <button type="button" onClick={onOpenScoreChanges} className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[#58524A] hover:bg-[#F4F1EA] transition-colors" title="Open leads with score changes">
               <Scale className="h-3.5 w-3.5 text-[#7A6683]" strokeWidth={1.75} />
-              <span><strong className="font-semibold text-[#2C2924]">{disagreementsCount}</strong> reviewed</span>
-            </div>
+              <span><strong className="font-semibold text-[#2C2924]">{disagreementsCount}</strong> score changes</span>
+            </button>
 
-            <div className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[#58524A]" title="Leads awaiting your approval">
+            <button type="button" onClick={onOpenReviewQueue} className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[#58524A] hover:bg-[#F4F1EA] transition-colors" title="Open leads awaiting your approval">
               <Inbox className="h-3.5 w-3.5 text-[#A8763F]" strokeWidth={1.75} />
-              <span><strong className="font-semibold text-[#2C2924]">{awaitingCount}</strong> waiting</span>
-            </div>
+              <span><strong className="font-semibold text-[#2C2924]">{awaitingCount}</strong> to review</span>
+            </button>
 
             <div className="flex items-center gap-1.5 pl-3 pr-3.5 py-1.5 text-[12px] text-[#58524A]" title="Approved and sent">
               <CheckCircle2 className="h-3.5 w-3.5 text-[#5B7F63]" strokeWidth={1.75} />
-              <span><strong className="font-semibold text-[#2C2924]">{approvedCount}</strong> cleared</span>
+              <span><strong className="font-semibold text-[#2C2924]">{approvedCount}</strong> approved</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[#58524A]" title="Saved searches and candidates discovered">
+              <span className="text-[#5C7690]">⌕</span>
+              <span><strong className="font-semibold text-[#2C2924]">{runs.length}</strong> searches · <strong className="font-semibold text-[#2C2924]">{discoveredCount}</strong> found</span>
             </div>
           </div>
 
@@ -97,10 +109,20 @@ export const Header: React.FC<HeaderProps> = ({
                 id="header-activity-drawer-btn"
                 onClick={onOpenActivityDrawer}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium bg-[#E9EEF2] border border-[#CAD8E2] text-[#5C7690] hover:bg-[#DDE6ED] transition-colors"
-                title="Live Agent Activity Drawer"
+                title="Activity"
               >
                 <Activity className="h-3.5 w-3.5 text-[#5C7690]" />
-                <span className="hidden sm:inline">Agent Activity</span>
+                <span className="hidden sm:inline">Activity</span>
+              </button>
+            )}
+
+            {activeRun?.status === 'running' && onCancelRun && (
+              <button
+                onClick={onCancelRun}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium bg-[#FFF4F1] border border-[#E7B8B0] text-[#9A493D] hover:bg-[#F9DDD8] transition-colors"
+                title="Cancel the active search run"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[#C45D50]" /> Cancel run
               </button>
             )}
 

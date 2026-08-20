@@ -62,6 +62,11 @@ class DatabaseService {
   };
   private useMemoryFallback = false;
 
+  /** Exposes persistence health to the operator UI without exposing the pool. */
+  getPersistenceMode(): 'postgresql' | 'memory_fallback' {
+    return this.useMemoryFallback || !this.db ? 'memory_fallback' : 'postgresql';
+  }
+
   private throwOnProductionPersistenceFailure(operation: string, err: any): never {
     const message = err?.message || String(err);
     logger.error({ operation, err: message }, 'Durable database write failed');
@@ -1392,6 +1397,14 @@ class DatabaseService {
 
   async startHumanReview(leadId: string, runId: string, reviewerId = 'operator'): Promise<HumanReviewRecord> {
     await this.init();
+    const existingOpenReview = this.useMemoryFallback || !this.pool
+      ? this.memoryFallback.humanReviews.find((item) => item.leadId === leadId && !item.completedAt && item.reviewerId === reviewerId)
+      : (await this.pool.query(
+          `SELECT id, lead_id AS "leadId", run_id AS "runId", reviewer_id AS "reviewerId", started_at AS "startedAt", completed_at AS "completedAt", duration_ms AS "durationMs", action, reason, before_state AS "beforeState", after_state AS "afterState"
+           FROM human_reviews WHERE lead_id = $1 AND reviewer_id = $2 AND completed_at IS NULL ORDER BY started_at DESC LIMIT 1`,
+          [leadId, reviewerId]
+        )).rows[0];
+    if (existingOpenReview) return existingOpenReview;
     const review: HumanReviewRecord = { id: `review_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, leadId, runId, reviewerId, startedAt: new Date().toISOString() };
     if (this.useMemoryFallback || !this.db || !this.pool) {
       this.memoryFallback.humanReviews.push(review);
@@ -1430,6 +1443,31 @@ class DatabaseService {
     await this.init();
     if (this.useMemoryFallback || !this.db || !this.pool) return this.memoryFallback.humanReviews;
     const result = await this.pool.query('SELECT id, lead_id AS "leadId", run_id AS "runId", reviewer_id AS "reviewerId", started_at AS "startedAt", completed_at AS "completedAt", duration_ms AS "durationMs", action, reason, before_state AS "beforeState", after_state AS "afterState" FROM human_reviews ORDER BY started_at ASC');
+    return result.rows;
+  }
+
+  async listEventsForLead(leadId: string, limit = 200): Promise<TraceEvent[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      return this.memoryFallback.events.filter((event) => event.leadId === leadId).slice(-limit);
+    }
+    const rows = await this.db.select().from(traceEvents).where(eq(traceEvents.leadId, leadId)).orderBy(desc(traceEvents.timestamp)).limit(limit);
+    return rows.map((event) => ({
+      id: event.id, runId: event.runId, leadId: event.leadId || undefined, leadName: event.leadName || undefined,
+      agent: event.agent as any, status: event.status as any, message: event.message, data: event.data || undefined,
+      executionId: event.executionId || undefined, latencyMs: event.latencyMs ?? undefined, inputTokens: event.inputTokens ?? undefined,
+      outputTokens: event.outputTokens ?? undefined, costUsd: event.costUsd ?? undefined, provider: event.provider || undefined,
+      model: event.model || undefined, timestamp: event.timestamp,
+    })).reverse();
+  }
+
+  async listOutreachAttemptsForLead(leadId: string): Promise<Array<Record<string, unknown>>> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) return this.memoryFallback.outreachAttempts.filter((attempt) => attempt.leadId === leadId);
+    const result = await this.pool.query(
+      `SELECT idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt"
+       FROM outreach_attempts WHERE lead_id = $1 ORDER BY created_at DESC`, [leadId]
+    );
     return result.rows;
   }
 
@@ -1759,7 +1797,14 @@ class DatabaseService {
     const leads = await this.listLeads();
     const now = Date.now();
     const due: LeadRecord[] = [];
+    const excludedStatuses = new Set<LeadStatus>(['found', 'enriching', 'failed', 'rejected']);
     for (const lead of leads) {
+      // Monitoring is for real, sufficiently processed prospects. A synthetic
+      // fixture, an incomplete lead, or a lead with no refreshable web/social
+      // source would only create a misleading snapshot without checking
+      // anything new.
+      const hasRefreshableSource = Boolean(lead.raw.website || lead.raw.socialProfile || lead.raw.socialDiscovery?.instagramHandle);
+      if (lead.isSynthetic || excludedStatuses.has(lead.status) || !hasRefreshableSource) continue;
       const latest = await this.getLatestTemporalSnapshot(lead.id);
       const p1Days = Math.max(1, Number(process.env.TEMPORAL_MONITOR_P1_INTERVAL_DAYS || 7));
       const p2Days = Math.max(p1Days, Number(process.env.TEMPORAL_MONITOR_P2_INTERVAL_DAYS || 30));

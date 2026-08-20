@@ -4,11 +4,67 @@ import { LLMClient } from '../lib/llmClient';
 import { normalizeName } from '../lib/dedupe';
 import { Type } from '@google/genai';
 import { safePromptData } from '../lib/untrustedContent';
+import { crawlWebsiteWithFirecrawl } from '../lib/websiteCrawl';
+import { settleReservation, tryReserve } from '../lib/providerBudgetTracker';
 
 interface SearchResultItem {
   title: string;
   url: string;
   snippet: string;
+  pageContent?: string;
+  contentProvider?: 'tavily' | 'firecrawl' | 'search_snippet';
+}
+
+const DIRECTORY_HOSTS = new Set([
+  'yelp.com', 'yellowpages.com', 'angi.com', 'houzz.com', 'thumbtack.com',
+  'tripadvisor.com', 'facebook.com', 'instagram.com', 'linkedin.com',
+  'mapquest.com', 'foursquare.com', 'bbb.org', 'chamberofcommerce.com',
+]);
+
+function isLikelyDirectBusinessWebsite(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    return ['http:', 'https:'].includes(parsed.protocol) &&
+      !Array.from(DIRECTORY_HOSTS).some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
+  } catch {
+    return false;
+  }
+}
+
+function htmlToEvidenceText(html: string): string {
+  return html
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 12000);
+}
+
+async function verifyTopSearchResults(
+  results: SearchResultItem[],
+  onProgress?: (message: string, data?: Record<string, unknown>) => void
+): Promise<SearchResultItem[]> {
+  const maxVerify = Math.max(0, Math.min(Number(process.env.WEB_DISCOVERY_FIRECRAWL_LIMIT || 3), 5));
+  const candidates = results.filter((result) => isLikelyDirectBusinessWebsite(result.url)).slice(0, maxVerify);
+  if (!candidates.length || process.env.FIRECRAWL_ENRICHMENT_ENABLED === 'false' || !process.env.FIRECRAWL_API_KEY) return results;
+
+  onProgress?.(`Verifying ${candidates.length} promising web result(s) with Firecrawl before extraction.`, { provider: 'firecrawl', candidates: candidates.length });
+  const verified = await Promise.all(candidates.map(async (result) => {
+    try {
+      const crawl = await crawlWebsiteWithFirecrawl(result.url);
+      const pageContent = crawl?.html ? htmlToEvidenceText(crawl.html) : '';
+      return pageContent ? { ...result, pageContent, contentProvider: 'firecrawl' as const } : result;
+    } catch {
+      return result;
+    }
+  }));
+  const byUrl = new Map(verified.map((result) => [result.url, result]));
+  const output = results.map((result) => byUrl.get(result.url) || result);
+  onProgress?.(`Firecrawl verified ${verified.filter((result) => result.contentProvider === 'firecrawl').length} web result(s) with page content.`, { provider: 'firecrawl', verified: verified.filter((result) => result.contentProvider === 'firecrawl').length });
+  return output;
 }
 
 /**
@@ -74,6 +130,11 @@ export async function fetchSecondarySearchFallback(query: string): Promise<Searc
   const engine = process.env.SERPAPI_ENGINE === 'bing' ? 'bing' : 'google';
 
   if (serpApiKey && serpApiKey !== 'YOUR_SERPAPI_KEY') {
+    const reservation = tryReserve('serpapi', 1);
+    if (!reservation) {
+      logger.warn({ query }, '[WebSearchFinder] SerpAPI budget exhausted; skipping fallback');
+      return [];
+    }
     try {
       logger.info({ query }, '[WebSearchFinder] Attempting secondary search fallback via SerpAPI');
       const res = await fetch(`https://serpapi.com/search.json?q=${encodeURIComponent(query)}&api_key=${serpApiKey}&engine=${engine}`);
@@ -89,10 +150,13 @@ export async function fetchSecondarySearchFallback(query: string): Promise<Searc
             });
           }
         }
+        settleReservation(reservation, 1);
         return results;
       }
     } catch (err: any) {
       logger.warn({ err: err.message, query }, '[WebSearchFinder] SerpAPI fallback search failed');
+    } finally {
+      settleReservation(reservation, 0);
     }
   } else {
     logger.info('[WebSearchFinder] SerpAPI fallback unavailable; SERPAPI_KEY is not configured');
@@ -114,7 +178,13 @@ export async function fetchFirecrawlSearchResults(query: string): Promise<Search
     return [];
   }
 
+  let reservation: string | null = null;
   try {
+    reservation = tryReserve('firecrawl', 1);
+    if (!reservation) {
+      logger.warn({ query }, '[WebSearchFinder] Firecrawl budget exhausted; skipping search fallback');
+      return [];
+    }
     const limit = Math.max(1, Math.min(Number(process.env.FIRECRAWL_SEARCH_LIMIT || 10), 10));
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
@@ -127,12 +197,14 @@ export async function fetchFirecrawlSearchResults(query: string): Promise<Search
     });
     clearTimeout(timeout);
     if (!response.ok) {
+      settleReservation(reservation, 0);
       logger.warn({ query, status: response.status }, '[WebSearchFinder] Firecrawl search returned non-200');
       return [];
     }
     const payload = await response.json() as any;
     const results = Array.isArray(payload?.data?.web) ? payload.data.web : [];
     logger.info({ query, resultCount: results.length, creditsUsed: payload?.creditsUsed }, '[WebSearchFinder] Firecrawl search completed');
+    settleReservation(reservation, Number(payload?.creditsUsed) || 1);
     return results.map((item: any) => ({
       title: String(item.title || ''),
       url: String(item.url || ''),
@@ -140,6 +212,7 @@ export async function fetchFirecrawlSearchResults(query: string): Promise<Search
     })).filter((item: SearchResultItem) => item.title && item.url);
   } catch (err: any) {
     logger.warn({ err: err.message, query }, '[WebSearchFinder] Firecrawl search failed gracefully');
+    settleReservation(reservation, 0);
     return [];
   }
 }
@@ -153,7 +226,13 @@ export async function fetchTavilySearchResults(query: string): Promise<SearchRes
     return [];
   }
 
+  let reservation: string | null = null;
   try {
+    reservation = tryReserve('tavily', 1);
+    if (!reservation) {
+      logger.warn({ query }, '[WebSearchFinder] Tavily budget exhausted; skipping search');
+      return [];
+    }
     const limit = Math.max(1, Math.min(Number(process.env.TAVILY_SEARCH_LIMIT || 10), 10));
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20000);
@@ -173,29 +252,44 @@ export async function fetchTavilySearchResults(query: string): Promise<SearchRes
     });
     clearTimeout(timeout);
     if (!response.ok) {
+      settleReservation(reservation, 0);
       logger.warn({ query, status: response.status }, '[WebSearchFinder] Tavily search returned non-200');
       return [];
     }
     const payload = await response.json() as any;
     const results = Array.isArray(payload?.results) ? payload.results : [];
     logger.info({ query, resultCount: results.length }, '[WebSearchFinder] Tavily search completed');
+    settleReservation(reservation, Number(payload?.creditsUsed) || 1);
     return results.map((item: any) => ({
       title: String(item.title || ''),
       url: String(item.url || ''),
       snippet: String(item.content || item.snippet || ''),
+      contentProvider: 'tavily' as const,
     })).filter((item: SearchResultItem) => item.title && item.url);
   } catch (err: any) {
     logger.warn({ err: err.message, query }, '[WebSearchFinder] Tavily search failed gracefully');
+    settleReservation(reservation, 0);
     return [];
   }
 }
 
 /** Runs at most one request per metered provider for a discovery pass. */
-export async function fetchMeteredSearchFallback(query: string): Promise<SearchResultItem[]> {
+export async function fetchMeteredSearchFallback(query: string, onProgress?: (message: string, data?: Record<string, unknown>) => void): Promise<SearchResultItem[]> {
+  onProgress?.('Running metered web-search fallbacks in parallel.', {
+    providers: [
+      ...(process.env.FIRECRAWL_API_KEY ? ['firecrawl'] : []),
+      ...(process.env.TAVILY_API_KEY ? ['tavily'] : []),
+    ],
+  });
   const [firecrawl, tavily] = await Promise.all([
     fetchFirecrawlSearchResults(query),
     fetchTavilySearchResults(query),
   ]);
+  onProgress?.(`Web-search fallbacks completed: Firecrawl ${firecrawl.length}, Tavily ${tavily.length}.`, {
+    provider: 'web_search',
+    firecrawlResults: firecrawl.length,
+    tavilyResults: tavily.length,
+  });
   return [...firecrawl, ...tavily];
 }
 
@@ -224,28 +318,28 @@ export async function fetchSearchResults(query: string): Promise<SearchResultIte
     if (!response.ok) {
       if (isSearchResponseBlocked('', response.status)) {
         logger.error({ status: response.status, query }, '[WebSearchFinder] DuckDuckGo appears to be blocking requests (HTTP ' + response.status + ')');
-        return await fetchSecondarySearchFallback(query);
+        return [];
       }
       logger.warn({ status: response.status, query }, '[WebSearchFinder] Search query returned non-200');
-      return await fetchSecondarySearchFallback(query);
+      return [];
     }
 
     const html = await response.text();
 
     if (isSearchResponseBlocked(html, response.status)) {
       logger.error({ query, bodyLength: html.length }, '[WebSearchFinder] DuckDuckGo appears to be blocking requests (CAPTCHA/rate limit detected)');
-      return await fetchSecondarySearchFallback(query);
+      return [];
     }
 
     const parsed = parseOrganicSearchResults(html);
     if (parsed.length === 0) {
-      return await fetchSecondarySearchFallback(query);
+      return [];
     }
 
     return parsed;
   } catch (err: any) {
     logger.warn({ err: err.message, query }, '[WebSearchFinder] Search query fetch failed gracefully');
-    return await fetchSecondarySearchFallback(query);
+    return [];
   }
 }
 
@@ -271,9 +365,11 @@ interface LLMExtractionResponse {
 export async function discoverWebSearchLeads(
   category: string,
   city: string,
-  limit: number = 4
+  limit: number = 4,
+  onProgress?: (message: string, data?: Record<string, unknown>) => void
 ): Promise<RawLeadData[]> {
   logger.info({ category, city, limit }, 'Executing Web Search Discovery pass for local businesses');
+  onProgress?.('Running free/organic web-search queries.', { provider: 'web_search', queries: 3 });
 
   const queries = [
     `"${category}" "${city}"`,
@@ -281,22 +377,42 @@ export async function discoverWebSearchLeads(
     `best "${category}" "${city}"`,
   ];
 
-  // 1. Run web searches in parallel
-  const searchResultsPromises = queries.map((q) => fetchSearchResults(q));
-  const resultsArrays = await Promise.all(searchResultsPromises);
-  let rawResults = resultsArrays.flat();
+  // 1. Prefer one structured Tavily search. It gives better source URLs and
+  // snippets than scraping search-result HTML. Keep the free search waterfall
+  // as a fallback when Tavily is unavailable or returns too little.
+  let rawResults: SearchResultItem[] = [];
+  const tavilyConfigured = process.env.TAVILY_ENABLED !== 'false' && Boolean(process.env.TAVILY_API_KEY);
+  if (tavilyConfigured) {
+    onProgress?.('Tavily is the primary web-discovery source for this search.', { provider: 'tavily', query: queries[0] });
+    rawResults = await fetchTavilySearchResults(queries[0]);
+    onProgress?.(`Tavily returned ${rawResults.length} web result(s).`, { provider: 'tavily', results: rawResults.length });
+  }
 
-  // Only after all free/SerpAPI searches are empty do we fan out once to
-  // Tavily and Firecrawl. This increases coverage without multiplying paid
-  // requests by the number of query variants.
-  if (rawResults.length === 0) {
-    rawResults = await fetchMeteredSearchFallback(queries[0]);
+  if (rawResults.length < Math.max(3, Math.min(limit, 5))) {
+    onProgress?.('Tavily returned too few results; running free/secondary web-search fallbacks.', { provider: 'web_search', tavilyResults: rawResults.length });
+    const searchResultsPromises = queries.map((q) => fetchSearchResults(q));
+    const resultsArrays = await Promise.all(searchResultsPromises);
+    rawResults = [...rawResults, ...resultsArrays.flat()];
+  }
+
+  // SerpAPI is a single deliberate fallback for the whole pass. It must not
+  // be called once for each free-search query variant.
+  if (rawResults.length < Math.max(3, Math.min(limit, 5))) {
+    const serpResults = await fetchSecondarySearchFallback(queries[0]);
+    rawResults = [...rawResults, ...serpResults];
+  }
+
+  // Tavily has already been attempted above. Firecrawl search is reserved for
+  // the true zero-result case, preventing duplicate metered requests.
+  if (rawResults.length === 0 && process.env.FIRECRAWL_API_KEY) {
+    rawResults = await fetchFirecrawlSearchResults(queries[0]);
   }
 
   if (rawResults.length === 0) {
     logger.info({ category, city }, '[WebSearchFinder] 0 raw search results returned');
     return [];
   }
+  onProgress?.(`Web search collected ${rawResults.length} raw result(s) before business extraction.`, { provider: 'web_search', results: rawResults.length });
 
   // Deduplicate raw result snippets by URL/title
   const seenUrls = new Set<string>();
@@ -309,6 +425,8 @@ export async function discoverWebSearchLeads(
     }
   }
 
+  const verifiedResults = await verifyTopSearchResults(uniqueResults, onProgress);
+
   // 2. Structured LLM Extraction with strict local business grounding
   const prompt = `
 You are the WEB SEARCH DISCOVERY agent for Prospera.
@@ -317,10 +435,11 @@ Your task is to analyze organic web search results for "${category}" in "${city}
 ==================================================
 ORGANIC SEARCH RESULTS SNIPPETS:
 ==================================================
-${uniqueResults.slice(0, 15).map((r, i) => `[Result ${i + 1}]
+${verifiedResults.slice(0, 15).map((r, i) => `[Result ${i + 1}]
 Title: ${safePromptData('search_title', r.title)}
 URL: ${safePromptData('search_url', r.url)}
-Snippet: ${safePromptData('search_snippet', r.snippet)}`).join('\n\n')}
+Snippet: ${safePromptData('search_snippet', r.snippet)}
+${r.pageContent ? `Verified page content (${r.contentProvider}): ${safePromptData('verified_page_content', r.pageContent)}` : 'Verified page content: not available; use the snippet only as discovery evidence.'}`).join('\n\n')}
 
 ==================================================
 DISCIPLINE & EXTRACTION RULES
@@ -331,8 +450,8 @@ DISCIPLINE & EXTRACTION RULES
 3. For each real business:
    - Extract the clean business name.
    - Extract their direct website URL if mentioned or if the link is their primary homepage (NOT a directory listing link).
-   - Extract their street address or local neighborhood if mentioned in snippet.
-   - Extract their phone number if visible.
+   - Extract their street address or local neighborhood only when present in the supplied evidence.
+   - Extract their phone number only when visible in the supplied page content or snippet. Never infer one.
    - Assign an estimatedPopularityScore (0-100) based on social proof / reviews mentioned in the snippet.
 4. Set "isRealLocalBusiness" = true ONLY for bona fide single operating business entities.
 
@@ -393,6 +512,11 @@ Return valid JSON matching schema.`;
           continue;
         }
         seenNames.add(norm);
+        const matchedEvidence = b.directWebsite
+          ? verifiedResults.find((result) => {
+            try { return new URL(result.url).hostname.replace(/^www\./, '') === new URL(b.directWebsite!).hostname.replace(/^www\./, ''); } catch { return result.url === b.directWebsite; }
+          })
+          : verifiedResults.find((result) => normalizeName(result.title).includes(norm) || norm.includes(normalizeName(result.title)));
 
         leads.push({
           placeId: `web_search_${city.toLowerCase().replace(/\s+/g, '_')}_${norm}`,
@@ -404,7 +528,7 @@ Return valid JSON matching schema.`;
           category,
           categoryUnverified: true,
           verificationStatus: 'web_unverified',
-          verificationReasons: ['Extracted from organic search snippets; official business identity is not independently verified'],
+          verificationReasons: [b.evidence ? 'Extracted from web-search evidence; identity requires verification.' : 'Web candidate lacks supporting page evidence.'],
           isSynthetic: false,
           isEstimatedFromHeuristic: true,
           estimatedPopularity: b.estimatedPopularityScore || 55,
@@ -417,6 +541,14 @@ Return valid JSON matching schema.`;
           discoverySources: ['web_search'],
           discoveryEvidence: [b.evidence, b.statedAddress, b.directWebsite].filter(Boolean),
           discoveryQuery: `"${category}" "${city}" organic web search`,
+          ...(matchedEvidence?.pageContent && matchedEvidence.contentProvider === 'firecrawl' ? {
+            discoveryWebsiteEvidence: {
+              provider: 'firecrawl' as const,
+              sourceUrl: matchedEvidence.url,
+              content: matchedEvidence.pageContent.slice(0, 12000),
+              observedAt: new Date().toISOString(),
+            },
+          } : {}),
         });
 
         if (leads.length >= limit) break;

@@ -429,6 +429,8 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
           city: request.city,
           limit: run.limit,
           runId,
+          shouldCancel: () => db.isRunCancelled(runId),
+          onProgress: (message, data) => emitTrace({ runId, agent: 'finder', status: 'info', message, data }),
           }));
       finishAgentTelemetry(finderTelemetry, 'success');
     } catch (error) {
@@ -577,6 +579,7 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
             city: request.city,
             limit: run.limit * 8, // expanded search limit to pull a larger candidate pool
             runId,
+            onProgress: (message, data) => emitTrace({ runId, agent: 'finder', status: 'info', message, data }),
           }));
           finishAgentTelemetry(backfillTelemetry, 'success');
         } catch (error) {
@@ -937,7 +940,15 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
             if (feedback) {
               logger.info({ agent: 'enrichment', lead: raw.name, feedback }, 'Retrying with feedback');
             }
-            return runEnrichmentAgent(raw, feedback);
+            return runEnrichmentAgent(raw, feedback, (message, data) => emitTrace({
+              runId,
+              leadId,
+              leadName: raw.name,
+              agent: 'enrichment',
+              status: 'info',
+              message,
+              data,
+            }));
           },
           {
             agentName: 'enrichment',
@@ -1206,7 +1217,7 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
               if (feedback) {
                 logger.info({ agent: 'arbiter', lead: raw.name, feedback }, 'Retrying with feedback');
               }
-              return runArbiterAgent(raw, enrichment, scoring, feedback);
+              return runArbiterAgent(raw, enrichment, scoring, feedback, buyerIntelligence);
             },
             {
               agentName: 'arbiter',

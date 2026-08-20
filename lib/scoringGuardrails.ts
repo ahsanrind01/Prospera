@@ -28,7 +28,8 @@ export function applyScoringGuardrails(
   enrichment: EnrichmentOutput,
   dimensions: GuardrailedDimensions,
   profile?: IndustryProfile,
-  now = new Date()
+  now = new Date(),
+  buyingTriggerStrength?: number
 ): GuardrailedDimensions {
   const next = { ...dimensions };
 
@@ -50,6 +51,14 @@ export function applyScoringGuardrails(
   );
   if (!hasExplicitBudgetSignal) next.abilityToPay = Math.min(next.abilityToPay, 10);
   if (!hasExplicitIntentSignal) next.buyingIntentTiming = Math.min(next.buyingIntentTiming, 8);
+
+  // Trigger count alone must not create urgency. A weighted, capped trigger
+  // strength can loosen the conservative timing cap only when several
+  // materially different signals support it.
+  if (buyingTriggerStrength !== undefined) {
+    if (buyingTriggerStrength < 4) next.buyingIntentTiming = Math.min(next.buyingIntentTiming, 6);
+    else if (buyingTriggerStrength < 7) next.buyingIntentTiming = Math.min(next.buyingIntentTiming, 10);
+  }
 
   const currentMonth = now.getMonth() + 1;
   if (profile?.timingSeasonality) {

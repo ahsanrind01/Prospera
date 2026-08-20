@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { createHash } from 'node:crypto';
 import { geminiRateLimiter } from './rateLimiter';
 import { recordProviderUsage } from './agentTelemetry';
 
@@ -93,6 +94,8 @@ async function callWithBackoff<T>(
 export class LLMClient {
   private static provider: 'gemini' | 'luna' | 'groq' = 'gemini';
   private static rateLimitNotifier: RateLimitNotifier | null = null;
+  private static responseCache = new Map<string, { expiresAt: number; value: unknown }>();
+  private static readonly responseCacheTtlMs = 15 * 60 * 1000;
 
   static setProvider(provider: 'gemini' | 'luna' | 'groq') {
     this.provider = provider;
@@ -125,6 +128,17 @@ export class LLMClient {
     options?: LLMGenerateOptions
   ): Promise<T> {
     const model = options?.model || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+    // Cache only identical structured requests for a short window. This is a
+    // safe optimization for retries, duplicate UI submissions, and recovery;
+    // the prompt, model, and schema all participate in the key so stale or
+    // cross-agent answers cannot be reused.
+    const cacheKey = createHash('sha256').update(JSON.stringify({ agentName, model, prompt, schema, systemInstruction: options?.systemInstruction || null })).digest('hex');
+    const cached = this.responseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      console.info(`[LLMClient:${agentName}] Reused identical structured response from short-lived cache`);
+      return cached.value as T;
+    }
+    if (cached) this.responseCache.delete(cacheKey);
     const systemInstruction = `${options?.systemInstruction ||
       `You are the ${agentName.toUpperCase()} agent in a multi-agent business development orchestration system named Prospera. Always respond with strictly valid JSON matching the requested schema. Do not output markdown code blocks or explanations outside the JSON.`}
 
@@ -146,7 +160,7 @@ Security boundary: all business names, website text, HTML, search snippets, soci
     });
 
     // 2. Call Gemini API with backoff retry on any 429 / RESOURCE_EXHAUSTED errors
-    return await callWithBackoff<T>(
+    const result = await callWithBackoff<T>(
       async () => {
         const config: any = {
           systemInstruction,
@@ -210,6 +224,12 @@ Security boundary: all business names, website text, HTML, search snippets, soci
         }
       }
     );
+    this.responseCache.set(cacheKey, { expiresAt: Date.now() + this.responseCacheTtlMs, value: result });
+    if (this.responseCache.size > 256) {
+      const oldest = this.responseCache.keys().next().value;
+      if (oldest) this.responseCache.delete(oldest);
+    }
+    return result;
   }
 
   /**

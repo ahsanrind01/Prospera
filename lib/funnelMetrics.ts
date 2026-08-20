@@ -57,7 +57,11 @@ export function calculateFunnelMetrics(
     allRuns.reduce((sum, run) => sum + (run.rawCandidatesDiscovered || 0), 0),
     allLeads.length,
   );
-  const qualified = allLeads.filter((lead) => (lead.finalScore ?? 0) >= 60 && lead.raw?.commercialEligibility !== 'excluded').length;
+  const qualified = allLeads.filter((lead) =>
+    (lead.finalScore ?? 0) >= 60 &&
+    lead.raw?.commercialEligibility !== 'excluded' &&
+    !['rejected', 'failed', 'verification_required'].includes(lead.status)
+  ).length;
   const eligible = allLeads.filter((lead) => lead.raw?.commercialEligibility === 'eligible').length;
   const verified = allLeads.filter((lead) => lead.raw?.verificationStatus === 'directory_verified').length;
   const enriched = allLeads.filter((lead) => reached(lead, 'enriched')).length;

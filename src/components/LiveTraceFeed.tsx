@@ -71,13 +71,14 @@ const AGENT_CONFIG: Record<
   },
 };
 
-export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, onSelectLead, compact, drawerMode }) => {
+export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, activeRunId, onSelectLead, compact, drawerMode }) => {
   const [filterAgent, setFilterAgent] = useState<string>('all');
   const [expandedEvents, setExpandedEvents] = useState<Record<string, boolean>>({});
   const [autoScroll, setAutoScroll] = useState(true);
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  const filteredEvents = events.filter((e) => {
+  const runEvents = activeRunId ? events.filter((e) => e.runId === activeRunId) : events;
+  const filteredEvents = runEvents.filter((e) => {
     if (filterAgent === 'all') return true;
     return e.agent === filterAgent;
   });
@@ -113,7 +114,7 @@ export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, onSelectLe
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className={`${compact ? 'text-[15px]' : 'text-[19px]'} font-serif font-medium text-[#2C2924]`}>
-                  Live Agent Activity
+                  Activity
                 </h3>
                 <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#E9F0E9] text-[#4B6B53] text-[11px] font-medium">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#5B7F63] pulse-dot" />
@@ -121,7 +122,7 @@ export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, onSelectLe
                 </div>
               </div>
               <p className="text-[13px] text-[#8C8478] mt-1">
-                Real-time trace logs as Finder, Enrichment, Scoring, Arbiter, and Drafting audit leads.
+                See what the system is doing with your leads.
               </p>
             </div>
           </div>
@@ -140,13 +141,13 @@ export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, onSelectLe
                 : 'bg-[#FAF8F4] text-[#8C8478] hover:bg-[#F0ECE4] border border-[#E6E0D4]'
             }`}
           >
-            All ({events.length})
+            All ({runEvents.length})
           </button>
           {(['finder', 'enrichment', 'buyer_intelligence', 'scoring', 'arbiter', 'drafting'] as AgentRole[]).map(
             (role) => {
               const cfg = AGENT_CONFIG[role];
               if (!cfg) return null;
-              const roleCount = events.filter((e) => e.agent === role).length;
+              const roleCount = runEvents.filter((e) => e.agent === role).length;
               return (
                 <button
                   key={role}

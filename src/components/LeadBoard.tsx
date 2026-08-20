@@ -29,6 +29,8 @@ import {
   History,
   AlertTriangle,
   X,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { LeadRecord, LeadStatus, SalesPriority, LostReason, RunRecord } from '../types';
 
@@ -44,10 +46,12 @@ interface LeadBoardProps {
   onBulkSend?: (leadIds: string[]) => void;
   onUpdateOutcome?: (leadId: string, status: LeadStatus, lostReason?: string, notes?: string) => void;
   onFilteredLeadsChange?: (leads: LeadRecord[]) => void;
+  selectedRunId?: string;
+  onSelectedRunIdChange?: (runId: string) => void;
 }
 
 const STAGE_COLUMNS: {
-  status: 'in_progress' | 'awaiting_approval' | 'approved_sent' | 'in_pipeline' | 'closed';
+  status: 'in_progress' | 'awaiting_approval' | 'approved_sent' | 'in_pipeline' | 'follow_up' | 'closed_outcomes' | 'not_fit' | 'errors';
   label: string;
   badgeBg: string;
   text: string;
@@ -56,7 +60,7 @@ const STAGE_COLUMNS: {
 }[] = [
   {
     status: 'in_progress',
-    label: '1. Discovery & Audit',
+    label: '1. Finding and checking',
     badgeBg: 'bg-[#E9EEF2]',
     text: 'text-[#5C7690]',
     desc: 'Auditing, scoring & forming angle…',
@@ -64,7 +68,7 @@ const STAGE_COLUMNS: {
   },
   {
     status: 'awaiting_approval',
-    label: '2. Review & Approval',
+    label: '2. Review queue',
     badgeBg: 'bg-[#F6ECDC]',
     text: 'text-[#A8763F]',
     desc: 'Pitch ready for human review',
@@ -72,7 +76,7 @@ const STAGE_COLUMNS: {
   },
   {
     status: 'approved_sent',
-    label: '3. Approved / Outreach',
+    label: '3. Approved',
     badgeBg: 'bg-[#E9F0E9]',
     text: 'text-[#4B6B53]',
     desc: 'Cleared or dispatched outreach',
@@ -80,19 +84,43 @@ const STAGE_COLUMNS: {
   },
   {
     status: 'in_pipeline',
-    label: '4. Active Pipeline',
+    label: '4. In progress',
     badgeBg: 'bg-[#EFE9F0]',
     text: 'text-[#7A6683]',
     desc: 'Replies, meetings & proposals',
     statuses: ['replied', 'interested', 'meeting_booked', 'proposal_sent'],
   },
   {
-    status: 'closed',
-    label: '5. Closed / Archive',
-    badgeBg: 'bg-[#FAF8F4]',
-    text: 'text-[#8C8478]',
-    desc: 'Won, lost, nurture or passed',
-    statuses: ['won', 'lost', 'nurture', 'rejected', 'not_interested', 'failed'],
+    status: 'follow_up',
+    label: '5. Follow up later',
+    badgeBg: 'bg-[#FFF8E8]',
+    text: 'text-[#8A6427]',
+    desc: 'Nurture and revisit later',
+    statuses: ['nurture'],
+  },
+  {
+    status: 'closed_outcomes',
+    label: '6. Closed outcomes',
+    badgeBg: 'bg-[#E9F0E9]',
+    text: 'text-[#4B6B53]',
+    desc: 'Won, lost or not interested',
+    statuses: ['won', 'lost', 'not_interested'],
+  },
+  {
+    status: 'not_fit',
+    label: '7. Not a fit',
+    badgeBg: 'bg-[#F5E9E5]',
+    text: 'text-[#A85F4F]',
+    desc: 'Confirmed disqualifications',
+    statuses: ['rejected'],
+  },
+  {
+    status: 'errors',
+    label: '8. Needs retry',
+    badgeBg: 'bg-[#FFF8E8]',
+    text: 'text-[#8A6427]',
+    desc: 'Search or agent processing failed',
+    statuses: ['failed'],
   },
 ];
 
@@ -134,6 +162,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   onBulkSend,
   onUpdateOutcome,
   onFilteredLeadsChange,
+  selectedRunId: selectedRunIdProp,
+  onSelectedRunIdChange,
 }) => {
   // ----------------------------------------------------
   // Persistent State Initializers (URL + LocalStorage)
@@ -141,7 +171,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   const getInitialState = () => {
     try {
       const searchParams = new URLSearchParams(window.location.search);
-      const local = JSON.parse(localStorage.getItem('prospera_cockpit_view_state') || '{}');
+        const local = JSON.parse(localStorage.getItem('prospera_cockpit_view_state_v3') || '{}');
 
       return {
         viewMode: (searchParams.get('view') as 'board' | 'table') || local.viewMode || 'board',
@@ -174,8 +204,15 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   const [confidenceFilter, setConfidenceFilter] = useState<'all' | 'high' | 'low'>('all');
   const [contactFilter, setContactFilter] = useState<'all' | 'ready' | 'missing'>('all');
   const [disagreementOnly, setDisagreementOnly] = useState(false);
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [sortBy, setSortBy] = useState<'score' | 'confidence' | 'priority' | 'newest'>(initial.sortBy);
   const [selectedRunId, setSelectedRunId] = useState<string>(initial.selectedRunId);
+
+  useEffect(() => {
+    if (selectedRunIdProp !== undefined && selectedRunIdProp !== selectedRunId) {
+      setSelectedRunId(selectedRunIdProp);
+    }
+  }, [selectedRunIdProp]);
 
   // Multi-select bulk state
   const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set());
@@ -192,8 +229,30 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     awaiting_approval: 25,
     approved_sent: 20,
     in_pipeline: 20,
-    closed: 20,
+    follow_up: 20,
+    closed_outcomes: 20,
+    not_fit: 20,
+    errors: 20,
   });
+
+  // Focused expanded column state
+  const [expandedColumn, setExpandedColumn] = useState<string | null>(null);
+
+  // Helper to toggle selection for all leads in a specific stage column
+  const toggleSelectColumn = (columnLeads: LeadRecord[], e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const columnLeadIds = columnLeads.map((l) => l.id);
+    setSelectedLeadIds((prev) => {
+      const next = new Set(prev);
+      const allSelected = columnLeadIds.length > 0 && columnLeadIds.every((id) => next.has(id));
+      if (allSelected) {
+        columnLeadIds.forEach((id) => next.delete(id));
+      } else {
+        columnLeadIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
 
   // Sync state to URL and LocalStorage
   useEffect(() => {
@@ -206,7 +265,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       sortBy,
       selectedRunId,
     };
-    localStorage.setItem('prospera_cockpit_view_state', JSON.stringify(stateToSave));
+    localStorage.setItem('prospera_cockpit_view_state_v3', JSON.stringify(stateToSave));
 
     const params = new URLSearchParams();
     if (viewMode !== 'board') params.set('view', viewMode);
@@ -263,7 +322,9 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       // 5. Stage filter
       const matchesStage =
         stageFilter === 'all' ||
-        (stageFilter === 'action_needed' && lead.status === 'awaiting_approval') ||
+        // Keep recently approved/sent leads visible so an approval visibly
+        // moves the card into the next column instead of making it disappear.
+        (stageFilter === 'action_needed' && ['awaiting_approval', 'approved', 'sent', 'contacted'].includes(lead.status)) ||
         (stageFilter === 'pipeline' && ['replied', 'interested', 'meeting_booked', 'proposal_sent'].includes(lead.status)) ||
         lead.status === stageFilter;
 
@@ -352,6 +413,14 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     return filteredAndSortedLeads.slice(start, start + pageSize);
   }, [filteredAndSortedLeads, currentPage, pageSize]);
   const selectedEmailLeads = useMemo(() => leads.filter((lead) => selectedLeadIds.has(lead.id) && lead.status === 'approved' && lead.draft?.channel === 'email'), [leads, selectedLeadIds]);
+  const duplicateNameCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    leads.forEach((lead) => {
+      const key = lead.raw.name.trim().toLowerCase();
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    return counts;
+  }, [leads]);
 
   return (
     <div className="bg-white border border-[#E6E0D4] rounded-3xl p-6 sm:p-7 shadow-sm relative" id="leads-board-panel">
@@ -363,13 +432,13 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
           </div>
           <div>
             <h3 className="text-[17px] font-serif font-medium text-[#2C2924] flex items-center gap-2">
-              <span>Sales Intelligence Cockpit</span>
+              <span>{stageFilter === 'action_needed' ? 'Review workspace' : 'Leads'}</span>
               <span className="text-[12.5px] text-[#8C8478] font-sans font-normal px-2 py-0.5 rounded-full bg-[#FAF8F4] border border-[#F0EBE0]">
                 {filteredAndSortedLeads.length} leads
               </span>
             </h3>
             <p className="text-[12.5px] text-[#8C8478] mt-0.5">
-              Ranked prospects with evidence-backed triggers, decision-maker archetypes, and closing angles.
+              {stageFilter === 'action_needed' ? 'Review waiting leads and track approved outreach.' : 'Review the strongest opportunities first. Open a lead to see the evidence and draft.'}
             </p>
           </div>
         </div>
@@ -382,16 +451,19 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               <History className="h-3.5 w-3.5 absolute left-3 text-[#B3AA9C] pointer-events-none" />
               <select
                 value={selectedRunId}
-                onChange={(e) => setSelectedRunId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedRunId(e.target.value);
+                  onSelectedRunIdChange?.(e.target.value);
+                }}
                 className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-full pl-8 pr-4 py-1.5 text-[12px] text-[#58524A] focus:outline-none focus:border-[#5B7F63] transition-colors cursor-pointer max-w-[200px] truncate"
                 title="Filter by search run batch"
               >
-                <option value="all">All Search Runs ({leads.length})</option>
+                <option value="all">All runs · {leads.length} leads</option>
                 {runs.map((r) => {
                   const runLeadsCount = leads.filter((l) => l.runId === r.id).length;
                   return (
                     <option key={r.id} value={r.id}>
-                      {r.category} ({r.city}) · {runLeadsCount} leads
+                      {r.id === runs[0]?.id ? 'Current run · ' : ''}{r.category} · {r.city} · {runLeadsCount} leads
                     </option>
                   );
                 })}
@@ -405,7 +477,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search business, city, phone, social…"
+              placeholder="Search leads…"
               aria-label="Search leads by business, location, contact, social profile, or sales angle"
               className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-full pl-9 pr-3.5 py-1.5 text-[12.5px] text-[#2C2924] placeholder-[#B3AA9C] focus:outline-none focus:border-[#5B7F63] w-44 sm:w-52 transition-colors"
             />
@@ -443,30 +515,13 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             onChange={(e) => setPriorityFilter(e.target.value)}
             className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]"
           >
-            <option value="all">All Priorities (P1-P4)</option>
-            <option value="P1">Priority P1 (Immediate)</option>
-            <option value="P2">Priority P2 (Strong)</option>
-            <option value="P3">Priority P3 (Nurture)</option>
-            <option value="P4">Priority P4 (Low)</option>
-            <option value="REJECT">Disqualified / Reject</option>
+            <option value="all">All priorities</option>
+            <option value="P1">P1 · Highest</option>
+            <option value="P2">P2 · Strong</option>
+            <option value="P3">P3 · Nurture</option>
+            <option value="P4">P4 · Low</option>
+            <option value="REJECT">Rejected</option>
           </select>
-
-          <select aria-label="Filter by evidence confidence" value={confidenceFilter} onChange={(e) => setConfidenceFilter(e.target.value as 'all' | 'high' | 'low')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
-            <option value="all">All Confidence</option>
-            <option value="high">High Evidence (70+)</option>
-            <option value="low">Needs Evidence (&lt;70)</option>
-          </select>
-
-          <select aria-label="Filter by contact readiness" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as 'all' | 'ready' | 'missing')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
-            <option value="all">All Contactability</option>
-            <option value="ready">Has Contact Path</option>
-            <option value="missing">Missing Contact Path</option>
-          </select>
-
-          <label className="flex items-center gap-1.5 text-[#58524A] px-1 cursor-pointer">
-            <input type="checkbox" checked={disagreementOnly} onChange={(e) => setDisagreementOnly(e.target.checked)} className="accent-[#7A6683]" />
-            Arbiter disagreements
-          </label>
 
           {/* Website Quality */}
           <select
@@ -474,9 +529,9 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             onChange={(e) => setQualityFilter(e.target.value)}
             className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]"
           >
-            <option value="all">All Website Statuses</option>
-            <option value="none">No Website (Prime)</option>
-            <option value="poor">Poor / Outdated</option>
+            <option value="all">All website status</option>
+            <option value="none">No website</option>
+            <option value="poor">Poor / outdated</option>
             <option value="decent">Decent</option>
             <option value="good">Good</option>
             <option value="excellent">Excellent</option>
@@ -488,14 +543,25 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             onChange={(e) => setStageFilter(e.target.value)}
             className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]"
           >
-            <option value="all">All Pipeline Stages</option>
-            <option value="action_needed">Action Needed (Waiting Review)</option>
-            <option value="pipeline">Active Pipeline (Replied/Meetings)</option>
+            <option value="all">All stages</option>
+            <option value="action_needed">Needs review</option>
+            <option value="pipeline">In progress</option>
             <option value="approved">Approved</option>
             <option value="sent">Sent / Contacted</option>
+            <option value="nurture">Follow up later</option>
             <option value="won">Won Deals</option>
             <option value="lost">Lost</option>
+            <option value="rejected">Not a fit / rejected</option>
+            <option value="failed">Needs retry</option>
           </select>
+          <button type="button" onClick={() => setShowAdvancedFilters((value) => !value)} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#E6E0D4] text-[#58524A] hover:bg-[#F4F1EA] transition-colors">
+            <Filter className="h-3 w-3" /> {showAdvancedFilters ? 'Less filters' : 'More filters'}
+          </button>
+          {showAdvancedFilters && <>
+            <select aria-label="Filter by evidence confidence" value={confidenceFilter} onChange={(e) => setConfidenceFilter(e.target.value as 'all' | 'high' | 'low')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]"><option value="all">All evidence</option><option value="high">Strong evidence</option><option value="low">Needs evidence</option></select>
+            <select aria-label="Filter by contact readiness" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as 'all' | 'ready' | 'missing')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]"><option value="all">All contact</option><option value="ready">Has contact</option><option value="missing">No contact</option></select>
+            <label className="flex items-center gap-1.5 text-[#58524A] px-1 cursor-pointer"><input type="checkbox" checked={disagreementOnly} onChange={(e) => setDisagreementOnly(e.target.checked)} className="accent-[#7A6683]" /> Score changed</label>
+          </>}
         </div>
 
         {/* Sort By & Selection Count */}
@@ -511,16 +577,16 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
 
           <div className="flex items-center gap-1.5 text-[#8C8478]">
             <ArrowUpDown className="h-3.5 w-3.5" />
-            <span>Sort by:</span>
+            <span>Sort:</span>
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as any)}
               className="bg-transparent font-medium text-[#2C2924] focus:outline-none cursor-pointer"
             >
-              <option value="score">Highest Opportunity</option>
-              <option value="confidence">Highest Confidence</option>
-              <option value="priority">Priority (P1 → REJECT)</option>
-              <option value="newest">Newest First</option>
+              <option value="score">Score</option>
+              <option value="confidence">Evidence</option>
+              <option value="priority">Priority</option>
+              <option value="newest">Newest</option>
             </select>
           </div>
         </div>
@@ -565,7 +631,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                 }}
                 className="px-3 py-1.5 rounded-full text-[12px] font-medium bg-[#4A453E] hover:bg-[#5C554D] text-[#E8BDB5] flex items-center gap-1.5 transition-colors"
               >
-                Pass / Reject ({selectedLeadIds.size})
+                Reject ({selectedLeadIds.size})
               </button>
             )}
 
@@ -592,310 +658,528 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       )}
 
       {filteredAndSortedLeads.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-[#D9D1C3] bg-[#FAF8F4] px-6 py-14 text-center">
-          <Filter className="mx-auto h-7 w-7 text-[#B3AA9C]" />
-          <h4 className="mt-3 text-[15px] font-serif text-[#2C2924]">{leads.length === 0 ? 'No leads discovered yet' : 'No leads match these filters'}</h4>
-          <p className="mt-1 text-[12.5px] text-[#8C8478]">{leads.length === 0 ? 'Start a search to build your review queue.' : 'Try clearing a filter or broadening your search.'}</p>
-          {leads.length > 0 && <button type="button" onClick={() => { setSearchQuery(''); setPriorityFilter('all'); setQualityFilter('all'); setStageFilter('all'); setConfidenceFilter('all'); setContactFilter('all'); setDisagreementOnly(false); }} className="mt-4 rounded-full bg-[#5B7F63] px-4 py-2 text-[12px] font-semibold text-white hover:bg-[#4B6B53]">Clear filters</button>}
+        <div className="rounded-2xl border border-dashed border-[#D9D1C3] bg-[#FAF8F4] dark:bg-[#161b22] px-6 py-14 text-center">
+          <Filter className="mx-auto h-7 w-7 text-[#B3AA9C] dark:text-[#6e7681]" />
+          <h4 className="mt-3 text-[15px] font-serif text-[#2C2924] dark:text-[#f0f6fc]">{leads.length === 0 ? 'No leads discovered yet' : 'No leads match these filters'}</h4>
+          <p className="mt-1 text-[12.5px] text-[#8C8478] dark:text-[#8b949e]">{leads.length === 0 ? 'Start a search to build your review queue.' : 'Try clearing a filter or broadening your search.'}</p>
+          {leads.length > 0 && <button type="button" onClick={() => { setSelectedRunId('all'); onSelectedRunIdChange?.('all'); setSearchQuery(''); setPriorityFilter('all'); setQualityFilter('all'); setStageFilter('all'); setConfidenceFilter('all'); setContactFilter('all'); setDisagreementOnly(false); }} className="mt-4 rounded-full bg-[#5B7F63] px-4 py-2 text-[12px] font-semibold text-white hover:bg-[#4B6B53]">Clear filters</button>}
         </div>
       ) : viewMode === 'board' ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4 items-start">
-          {STAGE_COLUMNS.map((col) => {
-            const allColumnLeads = filteredAndSortedLeads.filter((l) => getStageGroup(l.status) === col.status);
-            const limit = colLimits[col.status] || 25;
-            const columnLeads = allColumnLeads.slice(0, limit);
-            const hasMore = allColumnLeads.length > limit;
+        expandedColumn ? (
+          /* ============================================================
+             EXPANDED FOCUSED STAGE VIEW (Single column opened full-width)
+             ============================================================ */
+          (() => {
+            const activeCol = STAGE_COLUMNS.find((c) => c.status === expandedColumn) || STAGE_COLUMNS[0];
+            const allColumnLeads = filteredAndSortedLeads.filter((l) => getStageGroup(l.status) === activeCol.status);
+            const isAllColSelected =
+              allColumnLeads.length > 0 && allColumnLeads.every((l) => selectedLeadIds.has(l.id));
 
             return (
-              <div
-                key={col.status}
-                className="bg-[#FAF8F4] rounded-2xl p-4 border border-[#EFEBE4] flex flex-col min-h-[500px]"
-              >
-                {/* Column Header */}
-                <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#EAE4D9]">
-                  <div>
-                    <span className={`text-[13.5px] font-bold block ${col.text}`}>{col.label}</span>
-                    <span className="text-[11px] text-[#8C8478] block mt-0.5">{col.desc}</span>
+              <div className="space-y-3 animate-fade-in">
+                {/* Expanded Stage Header Strip */}
+                <div className="bg-[#FAF8F4] dark:bg-[#161b22] border border-[#EFEBE4] dark:border-[#30363d] rounded-2xl px-5 py-3.5 flex items-center justify-between flex-wrap gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className={`text-[15px] font-bold ${activeCol.text}`}>{activeCol.label}</span>
+                        <span className="text-[11.5px] font-bold px-2 py-0.5 rounded-full bg-white dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9]">
+                          {allColumnLeads.length} {allColumnLeads.length === 1 ? 'Lead' : 'Leads'}
+                        </span>
+                      </div>
+                      <span className="text-[12px] text-[#8C8478] dark:text-[#8b949e]">{activeCol.desc}</span>
+                    </div>
                   </div>
-                  <span className="text-[11.5px] font-bold px-2.5 py-0.5 rounded-full bg-white border border-[#E6E0D4] text-[#58524A] shadow-xs">
-                    {allColumnLeads.length}
-                  </span>
-                </div>
 
-                {/* Lead Cards List */}
-                <div className="space-y-3 flex-1 overflow-y-auto max-h-[calc(100vh-260px)] pr-1 custom-scrollbar">
-                  {allColumnLeads.length === 0 ? (
-                    <div className="text-center py-8 text-[#B3AA9C] text-[11.5px] italic">No leads in stage</div>
-                  ) : (
-                    columnLeads.map((lead) => {
-                      const finalScore = lead.finalScore ?? lead.scoring?.score ?? 0;
-                      const priority = lead.priority || lead.scoring?.priority || 'P3';
-                      const confidence = lead.scoring?.evidenceConfidence;
-                      const isSynthetic = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
-                      const hasDisagreement = lead.arbiter && !lead.arbiter.agrees;
-                      const isSelected = selectedLeadIds.has(lead.id);
-
-                      // In-flight progress calculation for Column 1
-                      const inFlight = col.status === 'in_progress' ? getInFlightProgress(lead.status) : null;
-
-                      // One line why this is a prospect
-                      const whyProspect =
-                        lead.buyerIntelligence?.strongestSalesAngle ||
-                        (lead.enrichment?.commercialGaps?.[0]) ||
-                        lead.enrichment?.summary ||
-                        lead.scoring?.reasoning ||
-                        'Evaluating sales opportunity…';
-
+                  {/* Stage Switcher Pills */}
+                  <div className="flex items-center gap-1 bg-white dark:bg-[#21262d] p-1 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] overflow-x-auto text-[11.5px]">
+                    {STAGE_COLUMNS.map((col) => {
+                      const count = filteredAndSortedLeads.filter((l) => getStageGroup(l.status) === col.status).length;
                       return (
-                        <div
-                          key={lead.id}
-                          onClick={() => onSelectLead(lead.id)}
-                          className={`bg-white p-3 rounded-xl border shadow-xs transition-all cursor-pointer space-y-2 group relative ${
-                            isSelected
-                              ? 'border-[#5B7F63] ring-1 ring-[#5B7F63]/30 bg-[#F9FAF8]'
-                              : 'border-[#E6E0D4] hover:border-[#5B7F63]'
+                        <button
+                          key={col.status}
+                          onClick={() => setExpandedColumn(col.status)}
+                          className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                            expandedColumn === col.status
+                              ? 'bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.2)] text-[#4B6B53] dark:text-[#7ee787] shadow-xs'
+                              : 'text-[#8C8478] dark:text-[#8b949e] hover:text-[#2C2924] dark:hover:text-[#f0f6fc]'
                           }`}
                         >
-                          {/* Top Row: Checkbox + Name + Priority + Score */}
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-start gap-2 flex-1 min-w-0">
-                              <button
-                                onClick={(e) => toggleSelectLead(lead.id, e)}
-                                className={`mt-0.5 p-0.5 rounded transition-colors ${
-                                  isSelected ? 'text-[#5B7F63]' : 'text-[#D8D2C7] group-hover:text-[#8C8478]'
-                                }`}
-                                title={isSelected ? 'Deselect lead' : 'Select lead for bulk action'}
-                              >
-                                {isSelected ? (
-                                  <CheckSquare className="h-4 w-4 fill-[#E9F0E9]" />
-                                ) : (
-                                  <Square className="h-4 w-4" />
-                                )}
-                              </button>
+                          {col.label.split('.')[1] || col.label} ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                              <div className="flex-1 min-w-0">
-                                <h4 className="text-[13px] font-medium text-[#2C2924] truncate group-hover:text-[#4B6B53] transition-colors">
-                                  {lead.raw.name}
-                                </h4>
-                                <p className="text-[11px] text-[#8C8478] truncate">
-                                  {lead.raw.category || 'Local Business'} · {lead.raw.city || lead.raw.address.split(',')[0]}
-                                </p>
-                                {lead.raw.commercialEligibility && lead.raw.commercialEligibility !== 'eligible' && (
-                                  <p className="text-[10px] text-[#A8763F] truncate mt-0.5">
-                                    {lead.raw.commercialEligibility === 'needs_review' ? 'Eligibility review required' : 'Excluded entity'}
-                                  </p>
+                  {/* Actions: Select all in stage + Collapse Column */}
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={(e) => toggleSelectColumn(allColumnLeads, e)}
+                      className="px-3 py-1.5 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#21262d] text-[11.5px] font-medium text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#2d333b] flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      {isAllColSelected ? (
+                        <CheckSquare className="h-3.5 w-3.5 text-[#5B7F63] dark:text-[#7ee787]" />
+                      ) : (
+                        <Square className="h-3.5 w-3.5" />
+                      )}
+                      <span>{isAllColSelected ? 'Deselect Stage' : `Select All (${allColumnLeads.length})`}</span>
+                    </button>
+
+                    <button
+                      onClick={() => setExpandedColumn(null)}
+                      className="px-3 py-1.5 rounded-xl bg-[#5B7F63] hover:bg-[#4B6B53] text-white text-[11.5px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                      title="Return to 5-column view"
+                    >
+                      <Minimize2 className="h-3.5 w-3.5" />
+                      <span>5-Column View</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Expanded Grid Area (Fixed Viewport Height) */}
+                <div className="h-[calc(100vh-270px)] min-h-[580px] max-h-[760px] overflow-y-auto p-4 custom-scrollbar bg-[#FAF8F4] dark:bg-[#161b22] rounded-2xl border border-[#EFEBE4] dark:border-[#30363d]">
+                  {allColumnLeads.length === 0 ? (
+                    <div className="text-center py-20 text-[#B3AA9C] dark:text-[#6e7681] text-[13px] italic">
+                      No leads currently in this stage
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3.5">
+                      {allColumnLeads.map((lead) => {
+                        const finalScore = lead.finalScore ?? lead.scoring?.score ?? 0;
+                        const priority = lead.priority || lead.scoring?.priority || 'P3';
+                        const isSelected = selectedLeadIds.has(lead.id);
+                        const hasDisagreement = lead.arbiter && !lead.arbiter.agrees;
+                        const isSynthetic = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
+                        const inFlight = activeCol.status === 'in_progress' ? getInFlightProgress(lead.status) : null;
+
+                        return (
+                          <div
+                            key={lead.id}
+                            onClick={() => onSelectLead(lead.id)}
+                            className={`p-3.5 rounded-2xl border shadow-xs transition-all cursor-pointer space-y-2.5 group relative flex flex-col justify-between ${
+                              isSelected
+                                ? 'border-[#5B7F63] dark:border-[#3fb950] ring-1 ring-[#5B7F63]/30 bg-[#F9FAF8] dark:bg-[rgba(46,160,67,0.12)]'
+                                : 'bg-white dark:bg-[#1c2128] border-[#E6E0D4] dark:border-[#30363d] hover:border-[#5B7F63] dark:hover:border-[#5B7F63]'
+                            }`}
+                          >
+                            <div className="space-y-2">
+                              {/* Top Row: Checkbox + Name + Priority & Score */}
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-start gap-2 flex-1 min-w-0">
+                                  <button
+                                    onClick={(e) => toggleSelectLead(lead.id, e)}
+                                    className={`mt-0.5 p-0.5 rounded transition-colors ${
+                                      isSelected ? 'text-[#5B7F63] dark:text-[#7ee787]' : 'text-[#D8D2C7] dark:text-[#6e7681] group-hover:text-[#8C8478]'
+                                    }`}
+                                    title={isSelected ? 'Deselect lead' : 'Select lead for bulk action'}
+                                  >
+                                    {isSelected ? (
+                                      <CheckSquare className="h-4 w-4 fill-[#E9F0E9] dark:fill-[#1b2f23]" />
+                                    ) : (
+                                      <Square className="h-4 w-4" />
+                                    )}
+                                  </button>
+
+                                  <div className="flex-1 min-w-0">
+                                    <h4 className="text-[13.5px] font-semibold text-[#2C2924] dark:text-[#f0f6fc] truncate group-hover:text-[#4B6B53] dark:group-hover:text-[#7ee787] transition-colors">
+                                      {lead.raw.name}
+                                    </h4>
+                                    <p className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e] truncate mt-0.5">
+                                      {lead.raw.category || 'Local Business'} · {lead.raw.city || lead.raw.address.split(',')[0]}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold ${
+                                      priority === 'P1'
+                                        ? 'bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.18)] text-[#4B6B53] dark:text-[#7ee787] border border-[#CDDCC9] dark:border-[rgba(46,160,67,0.35)]'
+                                        : priority === 'P2'
+                                        ? 'bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.18)] text-[#5C7690] dark:text-[#79c0ff] border border-[#CAD8E2] dark:border-[rgba(88,166,255,0.35)]'
+                                        : priority === 'P3'
+                                        ? 'bg-[#F6ECDC] dark:bg-[rgba(210,153,34,0.18)] text-[#A8763F] dark:text-[#f0883e] border border-[#E6D3B2] dark:border-[rgba(210,153,34,0.35)]'
+                                        : 'bg-[#F4F1EA] dark:bg-[#21262d] text-[#8C8478] dark:text-[#8b949e] border border-[#E6E0D4] dark:border-[#30363d]'
+                                    }`}
+                                  >
+                                    {priority}
+                                  </span>
+                                  {finalScore > 0 && (
+                                    <div
+                                      className={`px-1.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                                        finalScore >= 75
+                                          ? 'bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.18)] text-[#4B6B53] dark:text-[#7ee787]'
+                                          : finalScore >= 50
+                                          ? 'bg-[#F6ECDC] dark:bg-[rgba(210,153,34,0.18)] text-[#A8763F] dark:text-[#f0883e]'
+                                          : 'bg-[#F4F1EA] dark:bg-[#21262d] text-[#8C8478] dark:text-[#8b949e]'
+                                      }`}
+                                    >
+                                      {finalScore}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Progress bar if in-flight */}
+                              {inFlight && (
+                                <div className="bg-[#FAF8F4] dark:bg-[#21262d] p-2 rounded-xl border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
+                                  <div className="flex items-center justify-between text-[10.5px]">
+                                    <span className="font-semibold text-[#5C7690] dark:text-[#79c0ff]">
+                                      Step {inFlight.step}/6: {inFlight.label}
+                                    </span>
+                                    <span className="text-[#8C8478] dark:text-[#8b949e] font-mono">{inFlight.percent}%</span>
+                                  </div>
+                                  <div className="grid grid-cols-6 gap-1 h-1.5 w-full">
+                                    {[1, 2, 3, 4, 5, 6].map((st) => (
+                                      <div
+                                        key={st}
+                                        className={`rounded-full ${
+                                          st <= inFlight.step ? 'bg-[#5B7F63] dark:bg-[#3fb950]' : 'bg-[#E6E0D4] dark:bg-[#30363d]'
+                                        }`}
+                                      />
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Concise Signals row */}
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                                {lead.enrichment?.websiteQuality && (
+                                  <span className="px-2 py-0.5 rounded-md bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9] capitalize">
+                                    {lead.enrichment.websiteQuality === 'none' ? 'Website: None' : `Website: ${lead.enrichment.websiteQuality}`}
+                                  </span>
                                 )}
+                                {lead.buyerIntelligence?.likelyDecisionMakerRole && (
+                                  <span className="px-2 py-0.5 rounded-md bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.18)] text-[#5C7690] dark:text-[#79c0ff] capitalize truncate max-w-[120px]">
+                                    {lead.buyerIntelligence.likelyDecisionMakerRole}
+                                  </span>
+                                )}
+                                {lead.draft?.channel && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.18)] text-[#4B6B53] dark:text-[#7ee787] flex items-center gap-1">
+                                    {lead.draft.channel === 'whatsapp' ? <MessageSquare className="h-3 w-3" /> : <Mail className="h-3 w-3" />}
+                                    {lead.draft.channel === 'whatsapp' ? 'WhatsApp' : 'Email'}
+                                  </span>
+                                )}
+                                {hasDisagreement && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff] flex items-center gap-1" title="Arbiter revised score">
+                                    <Scale className="h-3 w-3" /> Score changed
+                                  </span>
+                                )}
+                                {finalScore <= 0 && <span className="px-1.5 py-0.5 rounded-md bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Score unavailable</span>}
+                                {(duplicateNameCounts.get(lead.raw.name.trim().toLowerCase()) || 0) > 1 && <span className="px-1.5 py-0.5 rounded-md bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Possible duplicate</span>}
                               </div>
                             </div>
 
-                            {/* Score & Priority Badges */}
-                            <div className="flex flex-col items-end shrink-0">
-                              <div className="flex items-center gap-1">
+                            {/* Quick Action Footer */}
+                            {lead.status === 'awaiting_approval' && (
+                              <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] flex items-center gap-2 mt-2">
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onRejectLead(lead.id);
+                                  }}
+                                  className="flex-1 py-1 px-2.5 rounded-lg text-[11px] font-medium text-[#A85F4F] dark:text-[#ff7b72] bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.18)] hover:bg-[#F9DDD8] transition-colors cursor-pointer"
+                                >
+                                  Reject
+                                </button>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!isSynthetic) onApproveLead(lead.id);
+                                  }}
+                                  disabled={isSynthetic}
+                                  className={`flex-1 py-1 px-2.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                                    isSynthetic
+                                      ? 'bg-[#F4F1EA] dark:bg-[#21262d] text-[#B3AA9C] dark:text-[#6e7681] cursor-not-allowed'
+                                      : 'bg-[#5B7F63] hover:bg-[#4B6B53] text-white'
+                                  }`}
+                                >
+                                  Approve
+                                </button>
+                              </div>
+                            )}
+
+                            {lead.status === 'approved' && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (!isSynthetic) onSendLead(lead.id);
+                                }}
+                                disabled={isSynthetic}
+                                className="w-full mt-2 py-1 px-2.5 rounded-lg text-[11px] font-medium bg-[#5C7690] hover:bg-[#48637F] text-white flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                              >
+                                <Send className="h-3 w-3" /> Send Outreach
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()
+        ) : (
+          /* ============================================================
+             PIPELINE BOARD (Fixed Height Columns)
+             ============================================================ */
+          <div className="overflow-x-auto pb-2 custom-scrollbar">
+            <div className="grid grid-cols-8 min-w-[2100px] gap-3.5 items-start">
+            {STAGE_COLUMNS.map((col) => {
+              const allColumnLeads = filteredAndSortedLeads.filter((l) => getStageGroup(l.status) === col.status);
+              const limit = colLimits[col.status] || 25;
+              const columnLeads = allColumnLeads.slice(0, limit);
+              const hasMore = allColumnLeads.length > limit;
+              const isAllColSelected =
+                allColumnLeads.length > 0 && allColumnLeads.every((l) => selectedLeadIds.has(l.id));
+              const isSomeColSelected =
+                !isAllColSelected && allColumnLeads.some((l) => selectedLeadIds.has(l.id));
+
+              return (
+                <div
+                  key={col.status}
+                  className="bg-[#FAF8F4] dark:bg-[#161b22] rounded-2xl p-3 border border-[#EFEBE4] dark:border-[#30363d] h-[calc(100vh-270px)] min-h-[580px] max-h-[760px] flex flex-col overflow-hidden shadow-xs"
+                >
+                  {/* Column Header */}
+                  <div className="pb-2.5 mb-2 border-b border-[#EAE4D9] dark:border-[#30363d] flex items-center justify-between gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      {/* Select All In Column Checkbox */}
+                      <button
+                        onClick={(e) => toggleSelectColumn(allColumnLeads, e)}
+                        className={`p-1 rounded-md transition-colors cursor-pointer shrink-0 ${
+                          isAllColSelected
+                            ? 'text-[#5B7F63] dark:text-[#7ee787]'
+                            : isSomeColSelected
+                            ? 'text-[#5B7F63] dark:text-[#7ee787]'
+                            : 'text-[#B3AA9C] dark:text-[#6e7681] hover:text-[#2C2924] dark:hover:text-[#f0f6fc]'
+                        }`}
+                        title={isAllColSelected ? 'Deselect all in stage' : `Select all (${allColumnLeads.length})`}
+                      >
+                        {isAllColSelected ? (
+                          <CheckSquare className="h-3.5 w-3.5 fill-[#E9F0E9] dark:fill-[#1b2f23]" />
+                        ) : isSomeColSelected ? (
+                          <div className="h-3.5 w-3.5 border border-[#5B7F63] dark:border-[#7ee787] rounded flex items-center justify-center">
+                            <div className="h-1.5 w-1.5 bg-[#5B7F63] dark:bg-[#7ee787] rounded-xs" />
+                          </div>
+                        ) : (
+                          <Square className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+
+                      <div className="min-w-0 flex-1">
+                        <span className={`text-[12.5px] font-bold block truncate ${col.text}`}>{col.label}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9] shadow-xs">
+                        {allColumnLeads.length}
+                      </span>
+                      {/* Open / Maximize Column Button */}
+                      <button
+                        onClick={() => setExpandedColumn(col.status)}
+                        className="p-1 rounded-md text-[#8C8478] dark:text-[#8b949e] hover:text-[#2C2924] dark:hover:text-[#f0f6fc] hover:bg-white dark:hover:bg-[#21262d] transition-colors cursor-pointer"
+                        title="Expand & focus this column"
+                      >
+                        <Maximize2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Lead Cards List (Clean, Compact, Easy to Scan) */}
+                  <div className="space-y-2 flex-1 overflow-y-auto pr-1 custom-scrollbar">
+                    {allColumnLeads.length === 0 ? (
+                      <div className="text-center py-12 text-[#B3AA9C] dark:text-[#6e7681] text-[11.5px] italic">
+                        No leads in stage
+                      </div>
+                    ) : (
+                      columnLeads.map((lead) => {
+                        const finalScore = lead.finalScore ?? lead.scoring?.score ?? 0;
+                        const priority = lead.priority || lead.scoring?.priority || 'P3';
+                        const isSynthetic = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
+                        const hasDisagreement = lead.arbiter && !lead.arbiter.agrees;
+                        const isSelected = selectedLeadIds.has(lead.id);
+                        const inFlight = col.status === 'in_progress' ? getInFlightProgress(lead.status) : null;
+
+                        return (
+                          <div
+                            key={lead.id}
+                            onClick={() => onSelectLead(lead.id)}
+                            className={`p-2.5 rounded-xl border shadow-xs transition-all cursor-pointer space-y-2 group relative ${
+                              isSelected
+                                ? 'border-[#5B7F63] dark:border-[#3fb950] ring-1 ring-[#5B7F63]/30 bg-[#F9FAF8] dark:bg-[rgba(46,160,67,0.12)]'
+                                : 'bg-white dark:bg-[#1c2128] border-[#E6E0D4] dark:border-[#30363d] hover:border-[#5B7F63] dark:hover:border-[#5B7F63]'
+                            }`}
+                          >
+                            {/* Top Row: Checkbox + Name + Priority + Score */}
+                            <div className="flex items-start justify-between gap-1.5">
+                              <div className="flex items-start gap-1.5 flex-1 min-w-0">
+                                <button
+                                  onClick={(e) => toggleSelectLead(lead.id, e)}
+                                  className={`mt-0.5 p-0.5 rounded transition-colors ${
+                                    isSelected ? 'text-[#5B7F63] dark:text-[#7ee787]' : 'text-[#D8D2C7] dark:text-[#6e7681] group-hover:text-[#8C8478]'
+                                  }`}
+                                  title={isSelected ? 'Deselect lead' : 'Select lead'}
+                                >
+                                  {isSelected ? (
+                                    <CheckSquare className="h-3.5 w-3.5 fill-[#E9F0E9] dark:fill-[#1b2f23]" />
+                                  ) : (
+                                    <Square className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+
+                                <div className="flex-1 min-w-0">
+                                  <h4 className="text-[12.5px] font-semibold text-[#2C2924] dark:text-[#f0f6fc] truncate group-hover:text-[#4B6B53] dark:group-hover:text-[#7ee787] transition-colors leading-tight">
+                                    {lead.raw.name}
+                                  </h4>
+                                  <p className="text-[10.5px] text-[#8C8478] dark:text-[#8b949e] truncate mt-0.5">
+                                    {lead.raw.category || 'Local Business'} · {lead.raw.city || lead.raw.address.split(',')[0]}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
                                 <span
-                                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold ${
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
                                     priority === 'P1'
-                                      ? 'bg-[#E9F0E9] text-[#4B6B53] border border-[#CDDCC9]'
+                                      ? 'bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.18)] text-[#4B6B53] dark:text-[#7ee787] border border-[#CDDCC9] dark:border-[rgba(46,160,67,0.35)]'
                                       : priority === 'P2'
-                                      ? 'bg-[#E9EEF2] text-[#5C7690] border border-[#CAD8E2]'
+                                      ? 'bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.18)] text-[#5C7690] dark:text-[#79c0ff] border border-[#CAD8E2] dark:border-[rgba(88,166,255,0.35)]'
                                       : priority === 'P3'
-                                      ? 'bg-[#F6ECDC] text-[#A8763F]'
-                                      : 'bg-[#F4F1EA] text-[#8C8478]'
+                                      ? 'bg-[#F6ECDC] dark:bg-[rgba(210,153,34,0.18)] text-[#A8763F] dark:text-[#f0883e] border border-[#E6D3B2] dark:border-[rgba(210,153,34,0.35)]'
+                                      : 'bg-[#F4F1EA] dark:bg-[#21262d] text-[#8C8478] dark:text-[#8b949e] border border-[#E6E0D4] dark:border-[#30363d]'
                                   }`}
                                 >
                                   {priority}
                                 </span>
                                 {finalScore > 0 && (
                                   <div
-                                    className={`px-1.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                                    className={`px-1.5 py-0.5 rounded-full text-[10.5px] font-semibold ${
                                       finalScore >= 75
-                                        ? 'bg-[#E9F0E9] text-[#4B6B53]'
+                                        ? 'bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.18)] text-[#4B6B53] dark:text-[#7ee787]'
                                         : finalScore >= 50
-                                        ? 'bg-[#F6ECDC] text-[#A8763F]'
-                                        : 'bg-[#F4F1EA] text-[#8C8478]'
+                                        ? 'bg-[#F6ECDC] dark:bg-[rgba(210,153,34,0.18)] text-[#A8763F] dark:text-[#f0883e]'
+                                        : 'bg-[#F4F1EA] dark:bg-[#21262d] text-[#8C8478] dark:text-[#8b949e]'
                                     }`}
                                   >
                                     {finalScore}
                                   </div>
                                 )}
                               </div>
-                              {confidence !== undefined && (
-                                <span className="text-[9px] text-[#B3AA9C] mt-0.5">{confidence}% conf</span>
-                              )}
                             </div>
-                          </div>
 
-                          {/* Gap 1 Fix: In-Flight Micro-Progress Indicator for Column 1 */}
-                          {inFlight && (
-                            <div className="bg-[#FAF8F4] p-2 rounded-lg border border-[#EAE4D9] space-y-1.5">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="font-semibold text-[#5C7690] flex items-center gap-1">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[#5C7690] animate-pulse"></span>
-                                  Step {inFlight.step}/6: {inFlight.label}
+                            {/* In-Flight Progress Indicator */}
+                            {inFlight && (
+                              <div className="bg-[#FAF8F4] dark:bg-[#21262d] p-1.5 rounded-lg border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
+                                <div className="flex items-center justify-between text-[9.5px]">
+                                  <span className="font-semibold text-[#5C7690] dark:text-[#79c0ff] truncate">
+                                    Step {inFlight.step}/6: {inFlight.label}
+                                  </span>
+                                  <span className="text-[#8C8478] dark:text-[#8b949e] font-mono">{inFlight.percent}%</span>
+                                </div>
+                                <div className="grid grid-cols-6 gap-0.5 h-1 w-full">
+                                  {[1, 2, 3, 4, 5, 6].map((st) => (
+                                    <div
+                                      key={st}
+                                      className={`rounded-full ${
+                                        st <= inFlight.step ? 'bg-[#5B7F63] dark:bg-[#3fb950]' : 'bg-[#E6E0D4] dark:bg-[#30363d]'
+                                      }`}
+                                    />
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Badges: Website Status & Channel Indicator */}
+                            <div className="flex flex-wrap items-center gap-1 text-[9.5px]">
+                              {lead.enrichment?.websiteQuality && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9] capitalize">
+                                  {lead.enrichment.websiteQuality === 'none' ? 'Website: None' : `Website: ${lead.enrichment.websiteQuality}`}
                                 </span>
-                                <span className="text-[#8C8478] font-mono">{inFlight.percent}%</span>
-                              </div>
-                              <div className="grid grid-cols-6 gap-1 h-1.5 w-full">
-                                {[1, 2, 3, 4, 5, 6].map((st) => (
-                                  <div
-                                    key={st}
-                                    className={`rounded-full transition-all duration-300 ${
-                                      st < inFlight.step
-                                        ? 'bg-[#5B7F63]'
-                                        : st === inFlight.step
-                                        ? 'bg-[#5C7690] animate-pulse'
-                                        : 'bg-[#E6E0D4]'
-                                    }`}
-                                  />
-                                ))}
-                              </div>
-                            </div>
-                          )}
-
-                          {/* One-Line "Why This is a Prospect" Callout */}
-                          <p className="text-[11.5px] text-[#4A453E] line-clamp-2 leading-tight bg-[#FAF8F4] p-1.5 rounded-md border border-[#F0EBE0] italic">
-                            "{whyProspect}"
-                          </p>
-
-                          {/* Badges: Website Status, Discovery Source, Decision Maker, Channel */}
-                          <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                            {lead.raw.socialDiscovery?.discoverySource === 'web_search' && (
-                              <span
-                                className="px-1.5 py-0.5 rounded-full bg-[#EDE9FE] text-[#6D28D9] border border-[#DDD6FE] flex items-center gap-0.5 font-medium"
-                                title="Discovered via Organic Web Search"
-                              >
-                                <Globe className="h-2.5 w-2.5" /> Web Search
-                              </span>
-                            )}
-                            {lead.raw.socialDiscovery?.discoverySource === 'social_first' && (
-                              <span
-                                className="px-1.5 py-0.5 rounded-full bg-[#FCE7F3] text-[#BE185D] border border-[#FBCFE8] flex items-center gap-0.5 font-medium"
-                                title="Discovered via Social Media"
-                              >
-                                <Instagram className="h-2.5 w-2.5" /> Social
-                              </span>
-                            )}
-                            {lead.raw.socialLinks?.map((link) => (
-                              <a key={`${link.platform}:${link.url}`} href={link.url} target="_blank" rel="noreferrer" className="px-1.5 py-0.5 rounded-full bg-[#FCE7F3] text-[#BE185D] border border-[#FBCFE8] flex items-center gap-0.5 font-medium" title={`Directory ${link.platform} page`}>
-                                {link.platform === 'facebook' ? 'Facebook' : link.platform.charAt(0).toUpperCase() + link.platform.slice(1)}
-                              </a>
-                            ))}
-                            {lead.enrichment?.websiteQuality && (
-                              <span
-                                className={`px-2 py-0.5 rounded-full capitalize font-medium ${
-                                  lead.enrichment.websiteQuality === 'none'
-                                    ? 'bg-[#F6ECDC] text-[#A8763F]'
-                                    : lead.enrichment.websiteQuality === 'poor'
-                                    ? 'bg-[#F5E9E5] text-[#A85F4F]'
-                                    : 'bg-[#FAF8F4] text-[#8C8478]'
-                                }`}
-                              >
-                                {lead.enrichment.websiteQuality === 'none' ? 'No Site' : `Site: ${lead.enrichment.websiteQuality}`}
-                              </span>
-                            )}
-
-                            {lead.buyerIntelligence?.likelyDecisionMakerRole && (
-                              <span className="px-2 py-0.5 rounded-full bg-[#E6F3F7] text-[#3B7A8C] capitalize truncate max-w-[110px]">
-                                {lead.buyerIntelligence.likelyDecisionMakerRole}
-                              </span>
-                            )}
-
-                            {lead.draft?.channel && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-[#E9EEF2] text-[#5C7690] flex items-center gap-0.5">
-                                {lead.draft.channel === 'whatsapp' ? (
-                                  <MessageSquare className="h-2.5 w-2.5" />
-                                ) : (
-                                  <Mail className="h-2.5 w-2.5" />
+                              )}
+                              {lead.draft?.channel && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.18)] text-[#5C7690] dark:text-[#79c0ff] flex items-center gap-0.5">
+                                  {lead.draft.channel === 'whatsapp' ? <MessageSquare className="h-2.5 w-2.5" /> : <Mail className="h-2.5 w-2.5" />}
+                                  {lead.draft.channel === 'whatsapp' ? 'WhatsApp' : 'Email'}
+                                </span>
+                              )}
+                                {hasDisagreement && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff] flex items-center gap-0.5" title="Arbiter revised score">
+                                    <Scale className="h-2.5 w-2.5" /> Score changed
+                                  </span>
                                 )}
-                                {lead.draft.channel}
-                              </span>
-                            )}
-
-                            {hasDisagreement && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-[#EFE9F0] text-[#7A6683] flex items-center gap-0.5">
-                                <Scale className="h-2.5 w-2.5" /> Rev
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Gap 7 Fix: Prominent Disagreement Banner at Decision Point */}
-                          {hasDisagreement && (
-                            <div className="p-2 rounded-lg bg-[#FAF5FF] border border-[#E9D5FF] text-[10.5px] text-[#6B21A8] space-y-0.5">
-                              <div className="flex items-center gap-1 font-semibold">
-                                <Scale className="h-3 w-3 text-[#7E22CE]" />
-                                <span>Arbiter Overruled Scoring</span>
-                              </div>
-                              <p className="line-clamp-2 text-[#581C87] text-[10px] leading-tight">
-                                Adjusted to {lead.arbiter?.adjustedScore || lead.finalScore} pts: "{lead.arbiter?.reasoning}"
-                              </p>
+                                {finalScore <= 0 && <span className="px-1.5 py-0.5 rounded bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Score unavailable</span>}
+                                {(duplicateNameCounts.get(lead.raw.name.trim().toLowerCase()) || 0) > 1 && <span className="px-1.5 py-0.5 rounded bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Possible duplicate</span>}
                             </div>
-                          )}
 
-                          {/* Quick Action Footer */}
-                          {lead.status === 'awaiting_approval' && (
-                            <div className="pt-2 border-t border-[#F0EBE0] flex items-center gap-1.5">
+                            {/* Quick Action Footer */}
+                            {lead.status === 'awaiting_approval' && (
+                              <div className="pt-1.5 border-t border-[#F0EBE0] dark:border-[#30363d] flex items-center gap-1.5">
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onRejectLead(lead.id);
+                                  }}
+                                  className="flex-1 py-0.5 px-2 rounded-lg text-[10px] font-medium text-[#A85F4F] dark:text-[#ff7b72] bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.18)] hover:bg-[#F9DDD8] transition-colors cursor-pointer"
+                                >
+                                  Pass
+                                </button>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!isSynthetic) onApproveLead(lead.id);
+                                  }}
+                                  disabled={isSynthetic}
+                                  className={`flex-1 py-0.5 px-2 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
+                                    isSynthetic
+                                      ? 'bg-[#F4F1EA] dark:bg-[#21262d] text-[#B3AA9C] dark:text-[#6e7681] cursor-not-allowed'
+                                      : 'bg-[#5B7F63] hover:bg-[#4B6B53] text-white'
+                                  }`}
+                                >
+                                  Approve
+                                </button>
+                              </div>
+                            )}
+
+                            {lead.status === 'approved' && (
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onRejectLead(lead.id);
-                                }}
-                                className="flex-1 py-1 px-2 rounded-full text-[10.5px] font-medium text-[#A85F4F] bg-[#F5E9E5] hover:bg-[#efdcd6] transition-colors"
-                              >
-                                Pass
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (!isSynthetic) onApproveLead(lead.id);
+                                  if (!isSynthetic) onSendLead(lead.id);
                                 }}
                                 disabled={isSynthetic}
-                                className={`flex-1 py-1 px-2 rounded-full text-[10.5px] font-medium transition-colors ${
-                                  isSynthetic
-                                    ? 'bg-[#F4F1EA] text-[#B3AA9C] cursor-not-allowed'
-                                    : 'bg-[#5B7F63] hover:bg-[#4B6B53] text-white'
-                                }`}
+                                className="w-full py-0.5 px-2 rounded-lg text-[10px] font-medium bg-[#5C7690] hover:bg-[#48637F] text-white flex items-center justify-center gap-1 transition-colors cursor-pointer"
                               >
-                                Approve
+                                <Send className="h-2.5 w-2.5" /> Send
                               </button>
-                            </div>
-                          )}
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
 
-                          {lead.status === 'approved' && (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (!isSynthetic) onSendLead(lead.id);
-                              }}
-                              disabled={isSynthetic}
-                              className="w-full py-1 px-2 rounded-full text-[10.5px] font-medium bg-[#5C7690] hover:bg-[#48637F] text-white flex items-center justify-center gap-1 transition-colors"
-                            >
-                              <Send className="h-2.5 w-2.5" />
-                              Send Outreach
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-
-                  {/* Load more button for column scalability */}
-                  {hasMore && (
-                    <button
-                      onClick={() =>
-                        setColLimits((prev) => ({
-                          ...prev,
-                          [col.status]: (prev[col.status] || 25) + 25,
-                        }))
-                      }
-                      className="w-full py-1.5 text-[11px] font-medium text-[#5B7F63] bg-white border border-[#E6E0D4] rounded-lg hover:bg-[#FAF8F4] transition-colors"
-                    >
-                      Show {allColumnLeads.length - limit} more cards
-                    </button>
-                  )}
+                    {/* Load more button for column scalability */}
+                    {hasMore && (
+                      <button
+                        onClick={() =>
+                          setColLimits((prev) => ({
+                            ...prev,
+                            [col.status]: (prev[col.status] || 25) + 25,
+                          }))
+                        }
+                        className="w-full py-1 text-[10.5px] font-medium text-[#5B7F63] dark:text-[#7ee787] bg-white dark:bg-[#1c2128] border border-[#E6E0D4] dark:border-[#30363d] rounded-lg hover:bg-[#FAF8F4] dark:hover:bg-[#21262d] transition-colors cursor-pointer"
+                      >
+                        +{allColumnLeads.length - limit} more
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+          </div>
+        )
       ) : (
         /* Table View */
         <div className="space-y-4">

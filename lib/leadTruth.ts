@@ -94,6 +94,13 @@ export function buildLeadTruthClaims(leadId: string, raw: RawLeadData, enrichmen
   add({ domain: 'website', predicate: 'website_existence', value: enrichment.websiteExistenceStatus || (enrichment.hasWebsite ? 'exists' : 'none'), sourceKind: 'website', sourceUrl: websiteUrl, observation: enrichment.summary || 'Website existence was assessed during enrichment.', confidence: { level: enrichment.websiteExistenceStatus === 'js_rendered_uncertain' ? 'low' : 'medium', score: null }, detector: 'website_enrichment', contentTrust: 'untrusted_page_content' });
   add({ domain: 'website', predicate: 'website_quality', value: enrichment.websiteQuality, sourceKind: 'website', sourceUrl: websiteUrl, observation: `Website quality was classified as "${enrichment.websiteQuality}" during the website audit.`, confidence: { level: 'medium', score: null }, detector: 'website_enrichment', contentTrust: 'untrusted_page_content' });
   if (enrichment.websiteAudit) add({ domain: 'website', predicate: 'website_audit_score', value: enrichment.websiteAudit.score, sourceKind: 'website', sourceUrl: websiteUrl, observation: `Deterministic website audit scored ${enrichment.websiteAudit.score}/100 with ${enrichment.websiteAudit.coverage}% evidence coverage. Deficiencies: ${enrichment.websiteAudit.deficiencies.join('; ') || 'none observed'}.`, confidence: { level: enrichment.websiteAudit.coverage >= 70 ? 'high' : 'medium', score: enrichment.websiteAudit.coverage / 100 }, detector: 'website_audit_score', contentTrust: 'untrusted_page_content' });
+  if (enrichment.websiteCrawl) add({ domain: 'website', predicate: 'website_crawl_coverage', value: { provider: enrichment.websiteCrawl.provider, status: enrichment.websiteCrawl.status, pagesInspected: enrichment.websiteCrawl.pagesInspected, pageTypes: enrichment.websiteCrawl.pageTypes }, sourceKind: 'website', sourceUrl: enrichment.websiteCrawl.sourceUrls[0] || websiteUrl, observation: `Website crawl used ${enrichment.websiteCrawl.provider} and inspected ${enrichment.websiteCrawl.pagesInspected} page(s): ${enrichment.websiteCrawl.pageTypes.join(', ') || 'none'}.`, confidence: { level: enrichment.websiteCrawl.status === 'complete' ? 'high' : 'low', score: enrichment.websiteCrawl.status === 'complete' ? 0.9 : 0.4 }, detector: 'website_crawl_coverage', contentTrust: 'untrusted_page_content' });
+  if (enrichment.externalWebsiteEvidence?.length) {
+    add({ domain: 'identity', predicate: 'external_website_corroboration', value: enrichment.externalWebsiteEvidence, sourceKind: 'search', sourceUrl: enrichment.externalWebsiteEvidence[0].url, observation: enrichment.externalWebsiteEvidence.map((item) => `${item.match}: ${item.title}`).join('; '), confidence: { level: enrichment.externalWebsiteEvidence.some((item) => item.match === 'official_domain' || item.match === 'name_and_city') ? 'medium' : 'low', score: enrichment.externalWebsiteEvidence.some((item) => item.match === 'official_domain' || item.match === 'name_and_city') ? 0.7 : 0.3 }, detector: 'tavily_website_corroboration', contentTrust: 'untrusted_page_content' });
+    if (raw.website && enrichment.externalWebsiteEvidence.some((item) => item.match === 'official_domain')) {
+      add({ domain: 'identity', predicate: 'official_website', value: raw.website, sourceKind: 'search', sourceUrl: enrichment.externalWebsiteEvidence.find((item) => item.match === 'official_domain')?.url || null, observation: 'A search result independently matched the business name and official website domain.', confidence: { level: 'medium', score: 0.75 }, detector: 'tavily_official_domain_match', contentTrust: 'untrusted_page_content' });
+    }
+  }
   if (enrichment.conversionOpportunities?.length) add({ domain: 'commercial', predicate: 'conversion_opportunities', value: enrichment.conversionOpportunities.map((item) => ({ type: item.type, title: item.title, severity: item.severity, confidence: item.confidence, evidence: item.evidence, recommendedSolution: item.recommendedSolution })), sourceKind: 'website', sourceUrl: websiteUrl, observation: enrichment.conversionOpportunities.map((item) => `${item.title}: ${item.evidence.join('; ')}`).join(' | '), confidence: { level: 'medium', score: Math.max(...enrichment.conversionOpportunities.map((item) => item.confidence)) }, detector: 'conversion_opportunity_detector', contentTrust: 'untrusted_page_content' });
   if (enrichment.reviewIntelligence?.themes.length) add({ domain: 'commercial', predicate: 'review_intelligence', value: enrichment.reviewIntelligence.themes, sourceKind: 'directory', sourceUrl: directoryUrl, observation: enrichment.reviewIntelligence.themes.map((theme) => `${theme.theme}: ${theme.count} matching reviews`).join('; '), confidence: { level: 'medium', score: Math.max(...enrichment.reviewIntelligence.themes.map((theme) => theme.confidence)) }, detector: 'review_theme_detector', contentTrust: 'untrusted_page_content' });
   if (enrichment.digitalPainOpportunity) add({ domain: 'commercial', predicate: 'customer_pain_opportunity', value: enrichment.digitalPainOpportunity.score, sourceKind: 'directory', sourceUrl: directoryUrl, observation: `Customer Pain Opportunity scored ${enrichment.digitalPainOpportunity.score}/100. ${enrichment.digitalPainOpportunity.evidence.join('; ')}`, confidence: { level: enrichment.digitalPainOpportunity.corroborated ? 'high' : 'medium', score: enrichment.digitalPainOpportunity.score / 100 }, detector: 'digital_pain_score', contentTrust: 'untrusted_page_content' });
@@ -114,28 +121,39 @@ export function activeTruthClaims(claims: LeadTruthClaim[], now = new Date()): L
 
 const corroborationRules: Record<string, { minSources: number; sourceTypes: LeadTruthSourceKind[] }> = {
   phone_number: { minSources: 2, sourceTypes: ['directory', 'website', 'social'] },
-  official_website: { minSources: 2, sourceTypes: ['directory', 'social', 'search'] },
+  official_website: { minSources: 2, sourceTypes: ['directory', 'website', 'social', 'search'] },
   business_name: { minSources: 2, sourceTypes: ['directory', 'website', 'social', 'search'] },
+  business_address: { minSources: 2, sourceTypes: ['directory', 'website', 'operator'] },
 };
 
 function sameClaimValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function sourceGroup(claim: LeadTruthClaim): string {
+  try {
+    const host = claim.source.url ? new URL(claim.source.url).hostname.replace(/^www\./, '').toLowerCase() : '';
+    if (host) return `${claim.source.kind}:${host}`;
+  } catch { /* use the source kind when the URL is not parseable */ }
+  return `${claim.source.kind}:${claim.source.locator || 'unknown'}`;
+}
+
 /** Reports corroboration without treating copied sources as independent. */
 export function assessClaimCorroboration(claim: LeadTruthClaim, allClaims: LeadTruthClaim[]) {
   const rule = corroborationRules[claim.predicate];
   if (!rule) return { required: false, corroborated: true, supportingClaims: [], confidence: claim.confidence.score ?? 0.5 };
-  const sources = new Set<LeadTruthSourceKind>([claim.source.kind]);
+  const sources = new Set<string>([sourceGroup(claim)]);
+  const now = Date.now();
   const supportingClaims = allClaims.filter((candidate) =>
     candidate.id !== claim.id &&
     candidate.status === 'active' &&
+    (!candidate.expiresAt || Date.parse(candidate.expiresAt) >= now) &&
     candidate.predicate === claim.predicate &&
     sameClaimValue(candidate.value, claim.value) &&
     rule.sourceTypes.includes(candidate.source.kind) &&
-    !sources.has(candidate.source.kind)
+    !sources.has(sourceGroup(candidate))
   );
-  supportingClaims.forEach((candidate) => sources.add(candidate.source.kind));
+  supportingClaims.forEach((candidate) => sources.add(sourceGroup(candidate)));
   const corroborated = sources.size >= rule.minSources;
   return {
     required: true,
