@@ -7,8 +7,23 @@ import { LeadBoard } from './components/LeadBoard';
 import { LeadDetailModal } from './components/LeadDetailModal';
 import { SalesDashboardModal } from './components/SalesDashboardModal';
 import { SettingsModal } from './components/SettingsModal';
-import { LeadRecord, LeadStatus, RunRecord, TraceEvent } from './types';
+import { BulkPreflightDialog, BulkResultReportDialog, BulkResultItem } from './components/BulkActionModals';
+import { LeadRecord, LeadStatus, RunRecord, TraceEvent, SalesOutcomeStatus } from './types';
 import { ShieldAlert, Search, Scale, Activity, X, Square } from 'lucide-react';
+import { z } from 'zod';
+import {
+  apiClient,
+  leadSchema,
+  leadListSchema,
+  runSchema,
+  runListSchema,
+  configStatusSchema,
+  humanReviewRecordSchema,
+  ApiError,
+  traceEventsSchema,
+  authSessionSchema,
+  runDetailsSchema,
+} from './lib/apiClient';
 
 export default function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -21,6 +36,20 @@ export default function App() {
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+
+  // Bulk action preflight & results state
+  const [bulkPreflight, setBulkPreflight] = useState<{
+    action: 'approve' | 'reject' | 'send';
+    eligible: Array<{ lead: LeadRecord }>;
+    blocked: Array<{ lead: LeadRecord; reason: string }>;
+    rejectionReason: string;
+    useGenericRejection: boolean;
+  } | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkResultReport, setBulkResultReport] = useState<{
+    action: 'approve' | 'reject' | 'send';
+    results: BulkResultItem[];
+  } | null>(null);
 
   // Theme state: 'light' | 'dark'
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -48,7 +77,23 @@ export default function App() {
   const [searchFormKey, setSearchFormKey] = useState(0);
 
   // Agent Activity right slide-over drawer state
-  const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(false);
+  const [isActivityDrawerOpen, setIsActivityDrawerOpen] = useState(() => {
+    try {
+      return window.sessionStorage.getItem('prospera-activity-drawer-open') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  // Preserve the operator's activity view even if the dev server or browser
+  // performs an unrelated refresh while a provider writes runtime telemetry.
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem('prospera-activity-drawer-open', String(isActivityDrawerOpen));
+    } catch {
+      // Storage can be unavailable in privacy-restricted browser contexts.
+    }
+  }, [isActivityDrawerOpen]);
 
   // Selected lead for detail modal
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(null);
@@ -72,62 +117,111 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [configStatus, setConfigStatus] = useState<any>(null);
   const [uiError, setUiError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [appToken, setAppToken] = useState('');
+  const [adminToken, setAdminToken] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const authenticate = async (event: React.FormEvent) => {
+    event.preventDefault(); setAuthBusy(true); setAuthError(null);
+    try {
+      await apiClient.post('/api/auth/session', { appToken, adminToken: adminToken || undefined }, undefined, authSessionSchema);
+      setAppToken(''); setAdminToken(''); setAuthRequired(false); await fetchAllData();
+    } catch (error) { setAuthError(error instanceof Error ? error.message : 'Authentication failed.'); }
+    finally { setAuthBusy(false); }
+  };
+  const finishReview = async (
+    leadId: string,
+    reviewId: string | undefined,
+    action: 'approved' | 'rejected' | 'score_overridden' | 'draft_edited' | 'closed',
+    reason?: string
+  ) => {
+    if (!reviewId) return;
+    try {
+      await apiClient.post(
+        `/api/leads/${leadId}/review/finish`,
+        { reviewId, action, reason },
+        { headers: { 'Idempotency-Key': `review:${reviewId}:${action}` } },
+        humanReviewRecordSchema
+      );
+    } catch (err: any) {
+      console.warn('[Review] finishReview warning:', err?.message || err);
+    }
+  };
 
   // ----------------------------------------------------
   // Initial Data Fetching
   // ----------------------------------------------------
+  const fetchAllLeads = useCallback(async (): Promise<LeadRecord[]> => {
+    const pageSize = 100;
+    const all: LeadRecord[] = [];
+    for (let page = 1; page <= 100; page++) {
+      try {
+        const payload = await apiClient.get<any>(
+          `/api/leads?page=${page}&pageSize=${pageSize}`,
+          undefined,
+          leadListSchema
+        );
+        const items = Array.isArray(payload) ? payload : Array.isArray(payload?.items) ? payload.items : [];
+        all.push(...(items as unknown as LeadRecord[]));
+        if (Array.isArray(payload) || !payload?.hasMore || items.length === 0) break;
+      } catch (err: any) {
+        if (err?.isAuthError || err?.status === 401) {
+          setAuthRequired(true);
+          throw new Error('Authentication required');
+        }
+        throw err;
+      }
+    }
+    return all;
+  }, []);
+
   const fetchAllData = useCallback(async () => {
     try {
-      const [runsRes, leadsRes, eventsRes, configRes] = await Promise.all([
-        fetch('/api/runs'),
-        fetch('/api/leads'),
-        fetch('/api/trace-events'),
-        fetch('/api/config-status'),
+      const [runsData, leadsRes, eventsRes, configData] = await Promise.all([
+        apiClient.get<any>('/api/runs', undefined, runListSchema).catch((err) => {
+          if (err?.isAuthError) setAuthRequired(true);
+          return null;
+        }),
+        fetchAllLeads().catch((err) => {
+          if (err?.message === 'Authentication required') setAuthRequired(true);
+          return [];
+        }),
+        apiClient.get('/api/trace-events', undefined, traceEventsSchema).catch(() => []),
+        apiClient.get<any>('/api/config-status', undefined, configStatusSchema).catch(() => null),
       ]);
 
-      if (![runsRes, leadsRes, eventsRes, configRes].every((response) => response.ok)) {
-        setUiError('Some workspace data is temporarily unavailable. Existing results remain visible while it reconnects.');
-      }
-
-      if (runsRes.ok) {
-        const data = await runsRes.json();
-        setRuns(data);
-        const running = data.find((r: RunRecord) => r.status === 'running');
+      if (runsData) {
+        const runsList = Array.isArray(runsData) ? runsData : runsData.items || runsData.runs || [];
+        setRuns(runsList);
+        const running = runsList.find((r: RunRecord) => r.status === 'running');
         if (running) {
           setActiveRun(running);
           setActiveRunId(running.id);
           setIsLoading(true);
-          setWorkspaceRunId((current) => current === 'all' ? running.id : current);
-        } else if (!data.some((r: RunRecord) => r.status === 'running')) {
+          setWorkspaceRunId((current) => (current === 'all' ? running.id : current));
+        } else if (!runsList.some((r: RunRecord) => r.status === 'running')) {
           setIsLoading(false);
-          // On a fresh load, scope the cockpit to the latest completed run.
-          // Operators can still switch back to All runs in the board selector.
-          if (data[0]?.id) setWorkspaceRunId((current) => current === 'all' ? data[0].id : current);
+          if (runsList[0]?.id) setWorkspaceRunId((current) => (current === 'all' ? runsList[0].id : current));
         }
       }
 
-      if (leadsRes.ok) {
-        const data = await leadsRes.json();
-        setLeads(data);
-        setBoardLeads(data);
-      }
+      setLeads(leadsRes);
+      setBoardLeads(leadsRes);
 
-      if (eventsRes.ok) {
-        const data = await eventsRes.json();
-        const nextEvents = Array.isArray(data) ? data.slice(-150) : [];
-        setEvents(nextEvents);
-        setBoardEvents(nextEvents);
-      }
+      const nextEvents = Array.isArray(eventsRes) ? eventsRes.slice(-150) : [];
+      setEvents(nextEvents);
+      setBoardEvents(nextEvents);
 
-      if (configRes.ok) {
-        const data = await configRes.json();
-        setConfigStatus(data);
+      if (configData) {
+        setConfigStatus(configData);
       }
     } catch (err) {
       console.error('[App] Error fetching initial data:', err);
       setUiError('Could not load the latest workspace data. Please retry.');
     }
-  }, []);
+  }, [fetchAllLeads]);
 
   useEffect(() => {
     fetchAllData();
@@ -142,11 +236,12 @@ export default function App() {
       return;
     }
     let cancelled = false;
-    fetch(`/api/runs/${encodeURIComponent(workspaceRunId)}`)
-      .then((response) => {
-        if (!response.ok) throw new Error('Run details unavailable');
-        return response.json();
-      })
+    apiClient
+      .get<any>(
+        `/api/runs/${encodeURIComponent(workspaceRunId)}`,
+        undefined,
+        runDetailsSchema
+      )
       .then((data) => {
         if (cancelled) return;
         setBoardLeads(Array.isArray(data.leads) ? data.leads : []);
@@ -158,7 +253,9 @@ export default function App() {
           setBoardEvents(events.filter((event) => event.runId === workspaceRunId));
         }
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [workspaceRunId, leads, events]);
 
   // ----------------------------------------------------
@@ -192,16 +289,15 @@ export default function App() {
             traceEvt.status === 'failed' ||
             traceEvt.agent === 'human_gate'
           ) {
-            fetch('/api/leads')
-              .then((r) => r.json())
+            fetchAllLeads()
               .then((updatedLeads) => setLeads(updatedLeads))
               .catch((err) => console.warn('Could not refresh leads:', err));
 
-            fetch('/api/runs')
-              .then((r) => r.json())
+            apiClient.get<any>('/api/runs', undefined, runListSchema)
               .then((updatedRuns) => {
-                setRuns(updatedRuns);
-                const current = updatedRuns.find((r: RunRecord) => r.id === traceEvt.runId);
+                const runsList = Array.isArray(updatedRuns) ? updatedRuns : updatedRuns.runs || [];
+                setRuns(runsList);
+                const current = runsList.find((r: RunRecord) => r.id === traceEvt.runId);
                 if (current) {
                   setActiveRun(current);
                   if (current.status !== 'running') {
@@ -231,43 +327,26 @@ export default function App() {
       if (eventSource) eventSource.close();
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
     };
-  }, []);
+  }, [authRequired]);
 
   // ----------------------------------------------------
   // Actions with Safety Gate & Undo Buffering
   // ----------------------------------------------------
-  const handleStartRun = async (category: string, city: string, limit: number, minQualifyingScore?: number) => {
+  const handleStartRun = async (category: string, city: string, country: string, limit: number, minQualifyingScore?: number) => {
     setUiError(null);
     setIsLoading(true);
     setIsActivityDrawerOpen(true);
+    let timeout: number | undefined;
     try {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 15000);
-      const response = await fetch('/api/runs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      timeout = window.setTimeout(() => controller.abort(), 15000);
+      const newRun: RunRecord = await apiClient.post<RunRecord>('/api/runs', {
           category,
           city,
+          country,
           limit,
           minQualifyingScore,
-        }),
-        signal: controller.signal,
-      });
-      window.clearTimeout(timeout);
-
-      if (!response.ok) {
-        let detail = '';
-        try {
-          const body = await response.json();
-          detail = typeof body?.error === 'string' ? body.error : '';
-        } catch {
-          // Preserve the HTTP status when the server did not return JSON.
-        }
-        throw new Error(detail || `Failed to launch run (${response.status})`);
-      }
-
-      const newRun: RunRecord = await response.json();
+        }, { signal: controller.signal, timeoutMs: 15000, headers: { 'Idempotency-Key': `run:${category}:${city}:${country}:${limit}:${minQualifyingScore ?? ''}` } }, runSchema as unknown as z.ZodType<RunRecord>);
       setActiveRun(newRun);
       setActiveRunId(newRun.id);
       setWorkspaceRunId(newRun.id);
@@ -276,14 +355,15 @@ export default function App() {
       console.error('[App] Start run failed:', err);
       setUiError(err?.name === 'AbortError' ? 'The server did not respond within 15 seconds. Check the server terminal and try again.' : err?.message || 'Could not start the search.');
       setIsLoading(false);
+    } finally {
+      if (timeout !== undefined) window.clearTimeout(timeout);
     }
   };
 
   const handleCancelRun = async () => {
     if (!activeRunId) return;
     try {
-      const response = await fetch(`/api/runs/${activeRunId}/cancel`, { method: 'POST' });
-      if (!response.ok) throw new Error('Unable to cancel the run');
+      await apiClient.post(`/api/runs/${activeRunId}/cancel`, undefined, { headers: { 'Idempotency-Key': `cancel:${activeRunId}` } }, runSchema);
       await fetchAllData();
     } catch (error) {
       setUiError(error instanceof Error ? error.message : 'Unable to cancel the run.');
@@ -299,14 +379,16 @@ export default function App() {
   const activityRunId = workspaceRunId === 'all' ? undefined : workspaceRunId;
 
   const handleRunTemporalMonitor = async () => {
-    const response = await fetch('/api/monitor/temporal', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ limit: 100 }),
-    });
-    let body: any = null;
-    try { body = await response.json(); } catch { /* preserve status below */ }
-    if (!response.ok) throw new Error(body?.error || 'Temporal monitoring could not be started.');
-    setUiError(null);
-    return body;
+    try {
+      const body = await apiClient.post<{ accepted: boolean; message?: string }>(
+        '/api/monitor/temporal',
+        { limit: 100 }
+      );
+      setUiError(null);
+      return body;
+    } catch (err: any) {
+      throw new Error(err?.message || 'Temporal monitoring could not be started.');
+    }
   };
 
   const handleSelectLead = (leadId: string) => {
@@ -315,266 +397,253 @@ export default function App() {
   };
 
   const handleApproveLead = async (leadId: string, reviewId?: string) => {
-    const targetLead = leads.find((l) => l.id === leadId);
-    const leadName = targetLead?.raw.name || 'Lead';
-
-    // Optimistic UI update
-    const previousLeads = [...leads];
-    setLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, status: 'approved' } : l)));
-
-    // Cancel existing pending toast if any
-    if (pendingToast) pendingToast.undo();
-
-    const timeoutId = setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/leads/${leadId}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviewId }) });
-        if (res.ok) {
-          const updated = await res.json();
-          setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
-        } else {
-          setLeads(previousLeads);
-        }
-      } catch (err) {
-        console.error('Approve failed:', err);
-        setUiError('Could not approve this lead.');
-        setLeads(previousLeads);
-      }
-      setPendingToast(null);
-    }, 4500);
-
+    const updated = await apiClient.post<LeadRecord>(
+      `/api/leads/${leadId}/approve`,
+      { reviewId },
+      { headers: { 'Idempotency-Key': `approve:${leadId}:${reviewId || 'none'}` } },
+      leadSchema as unknown as z.ZodType<LeadRecord>
+    );
+    setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
     setPendingToast({
       id: `toast_${Date.now()}`,
-      message: `Approved "${leadName}" for outreach`,
+      message: `Approved "${updated.raw?.name || 'lead'}" for outreach`,
       count: 1,
       type: 'approve',
-      timeoutId,
-      undo: () => {
-        clearTimeout(timeoutId);
-        setLeads(previousLeads);
-        setPendingToast(null);
-      },
+      timeoutId: 0,
+      undo: () => setPendingToast(null),
     });
+    return updated;
   };
 
   const handleRejectLead = async (leadId: string, reviewId?: string, reason?: string) => {
-    const targetLead = leads.find((l) => l.id === leadId);
-    const leadName = targetLead?.raw.name || 'Lead';
-
-    const previousLeads = [...leads];
-    setLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, status: 'rejected' } : l)));
-
-    if (pendingToast) pendingToast.undo();
-
-    const timeoutId = setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/leads/${leadId}/reject`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviewId, reason }) });
-        if (res.ok) {
-          const updated = await res.json();
-          setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
-        } else {
-          setLeads(previousLeads);
-        }
-      } catch (err) {
-        console.error('Reject failed:', err);
-        setUiError('Could not reject this lead.');
-        setLeads(previousLeads);
-      }
-      setPendingToast(null);
-    }, 4500);
-
+    const updated = await apiClient.post<LeadRecord>(
+      `/api/leads/${leadId}/reject`,
+      { reviewId, reason },
+      { headers: { 'Idempotency-Key': `reject:${leadId}:${reviewId || 'none'}` } },
+      leadSchema as unknown as z.ZodType<LeadRecord>
+    );
+    setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
     setPendingToast({
       id: `toast_${Date.now()}`,
-      message: `Passed on "${leadName}"`,
+      message: `Passed on "${updated.raw?.name || 'lead'}"`,
       count: 1,
       type: 'reject',
-      timeoutId,
-      undo: () => {
-        clearTimeout(timeoutId);
-        setLeads(previousLeads);
-        setPendingToast(null);
-      },
+      timeoutId: 0,
+      undo: () => setPendingToast(null),
     });
+    return updated;
   };
 
   const handleOverrideScore = async (leadId: string, score: number, reviewId?: string, reason?: string) => {
     try {
-      const res = await fetch(`/api/leads/${leadId}/override-score`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ score, reviewId, reason }),
-      });
-      if (!res.ok) throw new Error('Score override failed');
-      const updated = await res.json();
+      const updated = await apiClient.post<LeadRecord>(
+        `/api/leads/${leadId}/override-score`,
+        { score, reviewId, reason },
+        undefined,
+        leadSchema as unknown as z.ZodType<LeadRecord>
+      );
       setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
-    } catch (err) {
+      return updated;
+    } catch (err: any) {
       console.error('Score override failed:', err);
-      setUiError('Could not save the score override.');
+      setUiError(err?.message || 'Could not save the score override.');
+      throw err;
     }
   };
 
   const handleSendLead = async (leadId: string) => {
-    const targetLead = leads.find((l) => l.id === leadId);
-    const leadName = targetLead?.raw.name || 'Lead';
-
-    const previousLeads = [...leads];
-    setLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, status: 'sent' } : l)));
-
-    if (pendingToast) pendingToast.undo();
-
-    const timeoutId = setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/leads/${leadId}/send`, { method: 'POST' });
-        if (res.ok) {
-          const updated = await res.json();
-          setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
-        } else {
-          setLeads(previousLeads);
-        }
-      } catch (err) {
-        console.error('Send failed:', err);
-        setUiError('Could not queue this lead for outreach.');
-        setLeads(previousLeads);
-      }
-      setPendingToast(null);
-    }, 4500);
-
+    const updated = await apiClient.post<LeadRecord>(
+      `/api/leads/${leadId}/send`,
+      undefined,
+      { headers: { 'Idempotency-Key': `send:${leadId}` } },
+      leadSchema as unknown as z.ZodType<LeadRecord>
+    );
+    setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
     setPendingToast({
       id: `toast_${Date.now()}`,
-      message: `Dispatched outreach to "${leadName}"`,
+      message: `Recorded simulated dispatch for "${updated.raw?.name || 'lead'}" (no external message transmitted)`,
       count: 1,
       type: 'send',
-      timeoutId,
-      undo: () => {
-        clearTimeout(timeoutId);
-        setLeads(previousLeads);
-        setPendingToast(null);
-      },
+      timeoutId: 0,
+      undo: () => setPendingToast(null),
     });
+    return updated;
   };
 
-  // Bulk Actions Handlers
-  const handleBulkApprove = async (leadIds: string[]) => {
+  // Bulk Actions Handlers with Preflight and Result Reporting
+  const handleBulkApprove = (leadIds: string[]) => {
     if (leadIds.length === 0) return;
-    const previousLeads = [...leads];
-    setLeads((prev) =>
-      prev.map((l) => (leadIds.includes(l.id) ? { ...l, status: 'approved' } : l))
-    );
+    const eligible: Array<{ lead: LeadRecord }> = [];
+    const blocked: Array<{ lead: LeadRecord; reason: string }> = [];
 
-    if (pendingToast) pendingToast.undo();
-
-    const timeoutId = setTimeout(async () => {
-      try {
-        const responses = await Promise.all(
-          leadIds.map((id) => fetch(`/api/leads/${id}/approve`, { method: 'POST' }))
-        );
-        if (responses.every((response) => response.ok)) fetchAllData();
-        else setLeads(previousLeads);
-      } catch (err) {
-        console.error('Bulk approve failed:', err);
-        setUiError('Could not approve the selected leads.');
-        setLeads(previousLeads);
+    leadIds.forEach((id) => {
+      const lead = leads.find((l) => l.id === id);
+      if (!lead) return;
+      if (lead.isSynthetic || lead.raw?.isSynthetic) {
+        blocked.push({ lead, reason: 'Synthetic demo lead cannot be approved' });
+      } else if (lead.status === 'approved') {
+        blocked.push({ lead, reason: 'Already in approved state' });
+      } else if (lead.raw?.commercialEligibility === 'excluded') {
+        blocked.push({ lead, reason: 'Excluded by commercial eligibility policy' });
+      } else {
+        eligible.push({ lead });
       }
-      setPendingToast(null);
-    }, 4500);
+    });
 
-    setPendingToast({
-      id: `toast_${Date.now()}`,
-      message: `Approved ${leadIds.length} ${leadIds.length === 1 ? 'lead' : 'leads'} for outreach`,
-      count: leadIds.length,
-      type: 'approve',
-      timeoutId,
-      undo: () => {
-        clearTimeout(timeoutId);
-        setLeads(previousLeads);
-        setPendingToast(null);
-      },
+    setBulkPreflight({
+      action: 'approve',
+      eligible,
+      blocked,
+      rejectionReason: '',
+      useGenericRejection: false,
     });
   };
 
-  const handleBulkReject = async (leadIds: string[]) => {
+  const handleBulkReject = (leadIds: string[]) => {
     if (leadIds.length === 0) return;
-    const previousLeads = [...leads];
-    setLeads((prev) =>
-      prev.map((l) => (leadIds.includes(l.id) ? { ...l, status: 'rejected' } : l))
-    );
+    const eligible: Array<{ lead: LeadRecord }> = [];
+    const blocked: Array<{ lead: LeadRecord; reason: string }> = [];
 
-    if (pendingToast) pendingToast.undo();
-
-    const timeoutId = setTimeout(async () => {
-      try {
-        const responses = await Promise.all(
-          leadIds.map((id) => fetch(`/api/leads/${id}/reject`, { method: 'POST' }))
-        );
-        if (responses.every((response) => response.ok)) fetchAllData();
-        else setLeads(previousLeads);
-      } catch (err) {
-        console.error('Bulk reject failed:', err);
-        setUiError('Could not reject the selected leads.');
-        setLeads(previousLeads);
+    leadIds.forEach((id) => {
+      const lead = leads.find((l) => l.id === id);
+      if (!lead) return;
+      if (lead.status === 'rejected') {
+        blocked.push({ lead, reason: 'Already in rejected state' });
+      } else {
+        eligible.push({ lead });
       }
-      setPendingToast(null);
-    }, 4500);
+    });
 
-    setPendingToast({
-      id: `toast_${Date.now()}`,
-      message: `Passed on ${leadIds.length} ${leadIds.length === 1 ? 'lead' : 'leads'}`,
-      count: leadIds.length,
-      type: 'reject',
-      timeoutId,
-      undo: () => {
-        clearTimeout(timeoutId);
-        setLeads(previousLeads);
-        setPendingToast(null);
-      },
+    setBulkPreflight({
+      action: 'reject',
+      eligible,
+      blocked,
+      rejectionReason: '',
+      useGenericRejection: false,
     });
   };
 
-  const handleBulkSend = async (leadIds: string[]) => {
+  const handleBulkSend = (leadIds: string[]) => {
     if (leadIds.length === 0) return;
-    const previousLeads = [...leads];
-    setLeads((prev) =>
-      prev.map((l) => (leadIds.includes(l.id) ? { ...l, status: 'sent' } : l))
-    );
+    const eligible: Array<{ lead: LeadRecord }> = [];
+    const blocked: Array<{ lead: LeadRecord; reason: string }> = [];
 
-    if (pendingToast) pendingToast.undo();
+    leadIds.forEach((id) => {
+      const lead = leads.find((l) => l.id === id);
+      if (!lead) return;
+      const channel = lead.draft?.channel;
+      const verification = lead.raw?.contactVerification as any;
+      const suppressed = Boolean(lead.raw?.suppressionState?.isSuppressed || lead.contactStrategy?.suppressionState?.isSuppressed);
 
-    const timeoutId = setTimeout(async () => {
+      if (lead.isSynthetic || lead.raw?.isSynthetic) {
+        blocked.push({ lead, reason: 'Synthetic demo lead cannot be dispatched' });
+      } else if (suppressed) {
+        blocked.push({ lead, reason: 'Contact route is suppressed / opt-out active' });
+      } else if (lead.status !== 'approved') {
+        blocked.push({ lead, reason: `Status is '${lead.status.replace('_', ' ')}' (must be approved first)` });
+      } else if (!lead.draft?.message) {
+        blocked.push({ lead, reason: 'No outreach draft generated' });
+      } else if (
+        !(
+          (channel === 'email' && ['provider_verified', 'operator_verified'].includes(verification?.email)) ||
+          (channel === 'whatsapp' && ['provider_verified', 'operator_verified'].includes(verification?.whatsapp))
+        )
+      ) {
+        blocked.push({ lead, reason: `Destination route is not verified deliverable (${channel || 'unselected'})` });
+      } else {
+        eligible.push({ lead });
+      }
+    });
+
+    setBulkPreflight({
+      action: 'send',
+      eligible,
+      blocked,
+      rejectionReason: '',
+      useGenericRejection: false,
+    });
+  };
+
+  const executeBulkAction = async (targetEligible?: Array<{ lead: LeadRecord }>, actionOverride?: 'approve' | 'reject' | 'send') => {
+    const action = actionOverride || bulkPreflight?.action;
+    const eligible = targetEligible || bulkPreflight?.eligible || [];
+    if (!action || eligible.length === 0) return;
+
+    setBulkBusy(true);
+    const results: BulkResultItem[] = [];
+
+    // Pre-populate blocked items if coming from preflight dialog
+    if (!targetEligible && bulkPreflight?.blocked) {
+      bulkPreflight.blocked.forEach((b) => {
+        results.push({
+          id: b.lead.id,
+          leadName: b.lead.raw?.name || 'Lead',
+          status: 'blocked',
+          error: b.reason,
+        });
+      });
+    }
+
+    const updatedLeadsMap = new Map<string, LeadRecord>();
+
+    for (const item of eligible) {
+      const id = item.lead.id;
+      const leadName = item.lead.raw?.name || 'Lead';
       try {
-        const results = await Promise.all(leadIds.map(async (id) => {
-          try {
-            const response = await fetch(`/api/leads/${id}/send`, { method: 'POST' });
-            return { id, ok: response.ok, updated: response.ok ? await response.json() : null };
-          } catch (error) {
-            return { id, ok: false, updated: null };
-          }
-        }));
-        const succeeded = new Map(results.filter((result) => result.ok && result.updated).map((result) => [result.id, result.updated]));
-        setLeads((current) => current.map((lead) => succeeded.get(lead.id) || lead));
-        const failed = results.filter((result) => !result.ok);
-        if (failed.length > 0) {
-          setUiError(`${failed.length} of ${leadIds.length} selected emails were not dispatched. Successful results were retained.`);
-          fetchAllData();
+        let endpoint = `/api/leads/${id}/approve`;
+        let body: any = undefined;
+        let idempotencyKey = `approve:${id}:bulk`;
+
+        if (action === 'reject') {
+          endpoint = `/api/leads/${id}/reject`;
+          const reason =
+            (bulkPreflight?.useGenericRejection
+              ? 'Generic bulk operator rejection'
+              : bulkPreflight?.rejectionReason) || 'Bulk operator review action';
+          body = { reason };
+          idempotencyKey = `reject:${id}:bulk`;
+        } else if (action === 'send') {
+          endpoint = `/api/leads/${id}/send`;
+          idempotencyKey = `send:${id}:bulk`;
         }
-      } catch (err) {
-        console.error('Bulk send failed:', err);
-        setUiError('Could not queue the selected leads.');
-        setLeads(previousLeads);
-      }
-      setPendingToast(null);
-    }, 4500);
 
-    setPendingToast({
-      id: `toast_${Date.now()}`,
-      message: `Dispatched outreach to ${leadIds.length} ${leadIds.length === 1 ? 'lead' : 'leads'}`,
-      count: leadIds.length,
-      type: 'send',
-      timeoutId,
-      undo: () => {
-        clearTimeout(timeoutId);
-        setLeads(previousLeads);
-        setPendingToast(null);
-      },
-    });
+        const updated = await apiClient.post<LeadRecord>(
+          endpoint,
+          body,
+          { headers: { 'Idempotency-Key': idempotencyKey } },
+          leadSchema as unknown as z.ZodType<LeadRecord>
+        );
+
+        updatedLeadsMap.set(id, updated);
+        results.push({ id, leadName, status: 'succeeded', updatedLead: updated });
+      } catch (err: any) {
+        if (err?.isConflict || err?.status === 409) {
+          results.push({ id, leadName, status: 'conflict', error: 'Concurrent update conflict (409)' });
+        } else {
+          results.push({ id, leadName, status: 'failed', error: err?.message || 'Operation failed' });
+        }
+      }
+    }
+
+    if (updatedLeadsMap.size > 0) {
+      setLeads((current) => current.map((lead) => updatedLeadsMap.get(lead.id) || lead));
+    }
+
+    setBulkBusy(false);
+    setBulkPreflight(null);
+    setBulkResultReport({ action, results });
+  };
+
+  const handleRetryFailedBulk = async (failedIds: string[]) => {
+    if (!bulkResultReport || failedIds.length === 0) return;
+    const targetEligible = failedIds
+      .map((id) => {
+        const lead = leads.find((l) => l.id === id);
+        return lead ? { lead } : null;
+      })
+      .filter((item): item is { lead: LeadRecord } => Boolean(item));
+
+    await executeBulkAction(targetEligible, bulkResultReport.action);
   };
 
   const handleSaveDraft = async (
@@ -582,48 +651,54 @@ export default function App() {
     message: string,
     subject: string | null,
     channel: 'whatsapp' | 'email',
-    sequence?: any
+    sequence?: any,
+    reviewId?: string
   ) => {
     try {
-      const res = await fetch(`/api/leads/${leadId}/edit-draft`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, subject, channel, sequence }),
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
-      } else {
-        throw new Error('Draft save was rejected by the server.');
+      const updated = await apiClient.post<LeadRecord>(
+        `/api/leads/${leadId}/edit-draft`,
+        { message, subject, channel, sequence },
+        undefined,
+        leadSchema as unknown as z.ZodType<LeadRecord>
+      );
+      setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
+      if (reviewId) {
+        await finishReview(leadId, reviewId, 'draft_edited');
       }
-    } catch (err) {
+      return updated;
+    } catch (err: any) {
       console.error('Save draft failed:', err);
-      setUiError('Could not save the draft.');
+      setUiError(err?.message || 'Could not save the draft.');
       throw err;
     }
   };
 
   const handleUpdateOutcome = async (
     leadId: string,
-    status: LeadStatus,
+    status: SalesOutcomeStatus,
     lostReason?: string,
-    notes?: string
+    notes?: string,
+    revenue?: { amount?: number; currency?: string; type?: 'one_time' | 'recurring' | 'unknown' }
   ) => {
     try {
-      const res = await fetch(`/api/leads/${leadId}/outcome`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, lostReason, notes }),
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
-      } else {
-        throw new Error('Outcome update was rejected by the server.');
-      }
-    } catch (err) {
+      const updated = await apiClient.post<LeadRecord>(
+        `/api/leads/${leadId}/outcome`,
+        {
+          status,
+          lostReason,
+          notes,
+          revenueAmount: revenue?.amount,
+          revenueCurrency: revenue?.currency,
+          revenueType: revenue?.type,
+        },
+        { headers: { 'Idempotency-Key': `outcome:${leadId}:${status}:${notes || ''}` } },
+        leadSchema as unknown as z.ZodType<LeadRecord>
+      );
+      setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
+      return updated;
+    } catch (err: any) {
       console.error('Update outcome failed:', err);
-      setUiError('Could not update the sales outcome.');
+      setUiError(err?.message || 'Could not update the sales outcome.');
       throw err;
     }
   };
@@ -637,6 +712,10 @@ export default function App() {
   );
 
   const disagreedLeadsCount = leads.filter((l) => l.arbiter && !l.arbiter.agrees).length;
+
+  if (authRequired) {
+    return <div className="min-h-screen bg-[#FAF8F4] flex items-center justify-center p-6"><form onSubmit={authenticate} className="w-full max-w-md rounded-3xl bg-white border border-[#E6E0D4] p-7 shadow-xl space-y-4"><h1 className="text-2xl font-serif font-semibold">Sign in to Prospera</h1><p className="text-sm text-[#58524A]">Credentials are exchanged for secure server cookies and are not stored in this browser.</p>{authError && <p className="rounded-xl bg-[#FFF4F1] p-3 text-sm text-[#A85F4F]">{authError}</p>}<input required type="password" value={appToken} onChange={(e) => setAppToken(e.target.value)} placeholder="Application access token" className="w-full rounded-xl border border-[#E6E0D4] px-3 py-2" /><input type="password" value={adminToken} onChange={(e) => setAdminToken(e.target.value)} placeholder="Admin token" className="w-full rounded-xl border border-[#E6E0D4] px-3 py-2" /><button disabled={authBusy} className="w-full rounded-xl bg-[#5B7F63] px-4 py-2 text-white disabled:opacity-50">{authBusy ? 'Signing in…' : 'Sign in'}</button></form></div>;
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#2C2924] flex flex-col font-sans relative" id="prospera-app-root">
@@ -812,10 +891,12 @@ export default function App() {
       {/* Agent Activity Right Slide-Over Drawer (Crisp backdrop, no blur) */}
       {isActivityDrawerOpen && (
         <div className="fixed inset-0 z-50 overflow-hidden">
-          {/* Backdrop Overlay without Blur — clicking anywhere outside closes drawer */}
+          {/* Backdrop is intentionally non-dismissable while activity is live.
+              Accidental clicks during SSE updates used to close the drawer with
+              a jarring jump and hide the run the operator was watching. */}
           <div
-            className="fixed inset-0 bg-black/10 transition-opacity animate-fade-in cursor-pointer"
-            onClick={() => setIsActivityDrawerOpen(false)}
+            className="fixed inset-0 bg-black/10 transition-opacity animate-fade-in"
+            aria-hidden="true"
           />
 
           {/* Slide-over Drawer Container */}
@@ -930,6 +1011,34 @@ export default function App() {
         onToggleTheme={toggleTheme}
         runs={runs}
       />
+
+      {/* Bulk Action Preflight Confirmation Dialog */}
+      {bulkPreflight && (
+        <BulkPreflightDialog
+          isOpen={Boolean(bulkPreflight)}
+          action={bulkPreflight.action}
+          eligible={bulkPreflight.eligible}
+          blocked={bulkPreflight.blocked}
+          rejectionReason={bulkPreflight.rejectionReason}
+          onRejectionReasonChange={(reason) => setBulkPreflight((prev) => prev ? { ...prev, rejectionReason: reason } : null)}
+          useGenericRejection={bulkPreflight.useGenericRejection}
+          onToggleGenericRejection={(val) => setBulkPreflight((prev) => prev ? { ...prev, useGenericRejection: val } : null)}
+          onConfirm={() => void executeBulkAction()}
+          onCancel={() => setBulkPreflight(null)}
+          busy={bulkBusy}
+        />
+      )}
+
+      {/* Bulk Action Result Reporting Dialog */}
+      {bulkResultReport && (
+        <BulkResultReportDialog
+          isOpen={Boolean(bulkResultReport)}
+          action={bulkResultReport.action}
+          results={bulkResultReport.results}
+          onRetryFailed={handleRetryFailedBulk}
+          onClose={() => setBulkResultReport(null)}
+        />
+      )}
     </div>
   );
 }

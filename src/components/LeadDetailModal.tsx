@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   X,
   Sparkles,
@@ -24,25 +24,35 @@ import {
   Clock,
   ExternalLink,
 } from 'lucide-react';
-import { LeadRecord, LeadStatus, LostReason, OutreachTouch, SalesPriority, LeadTruthClaim } from '../types';
+import { LeadRecord, LeadStatus, LostReason, OutreachTouch, SalesPriority, LeadTruthClaim, SalesOutcomeStatus } from '../types';
 import { getIndustryProfile } from '../../lib/industryProfiles';
+import { LeadQualityPanel } from './LeadQualityPanel';
+import {
+  apiClient,
+  reviewPacketSchema,
+  truthClaimsListSchema,
+  humanReviewRecordSchema,
+  outreachControlSchema,
+  ApiError,
+} from '../lib/apiClient';
 
 interface LeadDetailModalProps {
   lead: LeadRecord | null;
   isOpen: boolean;
   onClose: () => void;
-  onApprove: (leadId: string, reviewId?: string) => void;
-  onReject: (leadId: string, reviewId?: string, reason?: string) => void;
+  onApprove: (leadId: string, reviewId?: string) => Promise<any> | void;
+  onRejectLead: (leadId: string, reviewId?: string, reason?: string) => Promise<any> | void;
   onOverrideScore?: (leadId: string, score: number, reviewId?: string, reason?: string) => Promise<void>;
   onSaveDraft: (
     leadId: string,
     message: string,
     subject: string | null,
     channel: 'whatsapp' | 'email',
-    sequence?: any
+    sequence?: any,
+    reviewId?: string
   ) => Promise<void>;
-  onSend: (leadId: string) => void;
-  onUpdateOutcome?: (leadId: string, status: LeadStatus, lostReason?: string, notes?: string) => Promise<void>;
+  onSend: (leadId: string) => Promise<any> | void;
+  onUpdateOutcome?: (leadId: string, status: SalesOutcomeStatus, lostReason?: string, notes?: string, revenue?: { amount?: number; currency?: string; type?: 'one_time' | 'recurring' | 'unknown' }) => Promise<void>;
   leadsQueue?: LeadRecord[];
   onNavigateLead?: (leadId: string) => void;
 }
@@ -52,7 +62,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   isOpen,
   onClose,
   onApprove,
-  onReject,
+  onRejectLead,
   onOverrideScore,
   onSaveDraft,
   onSend,
@@ -60,9 +70,65 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   leadsQueue = [],
   onNavigateLead,
 }) => {
-  if (!isOpen || !lead) return null;
+  const modalRef = React.useRef<HTMLDivElement>(null);
+  const previousFocus = React.useRef<HTMLElement | null>(null);
 
-  const currentIndex = leadsQueue.findIndex((l) => l.id === lead.id);
+  const [reviewState, setReviewState] = useState<'not_started' | 'active' | 'completed' | 'expired' | 'conflict'>('not_started');
+  const [reviewId, setReviewId] = useState<string | undefined>();
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'cockpit' | 'draft' | 'trace'>('cockpit');
+  const [activeTouchKey, setActiveTouchKey] = useState<'touch1' | 'touch2' | 'touch3'>('touch1');
+  const [identityResolutionBusy, setIdentityResolutionBusy] = useState<string | null>(null);
+  const [identityResolutionMessage, setIdentityResolutionMessage] = useState<string | null>(null);
+
+  const [sequence, setSequence] = useState<{
+    touch1: OutreachTouch;
+    touch2: OutreachTouch;
+    touch3: OutreachTouch;
+  }>({
+    touch1: {
+      subject: lead?.draft?.sequence?.touch1?.subject ?? lead?.draft?.subject ?? null,
+      message: lead?.draft?.sequence?.touch1?.message ?? lead?.draft?.message ?? '',
+      delayDays: lead?.draft?.sequence?.touch1?.delayDays ?? 0,
+    },
+    touch2: {
+      subject: lead?.draft?.sequence?.touch2?.subject ?? null,
+      message: lead?.draft?.sequence?.touch2?.message ?? '',
+      delayDays: lead?.draft?.sequence?.touch2?.delayDays ?? 4,
+    },
+    touch3: {
+      subject: lead?.draft?.sequence?.touch3?.subject ?? null,
+      message: lead?.draft?.sequence?.touch3?.message ?? '',
+      delayDays: lead?.draft?.sequence?.touch3?.delayDays ?? 8,
+    },
+  });
+
+  const [draftChannel, setDraftChannel] = useState<'whatsapp' | 'email'>(lead?.draft?.channel || 'email');
+  const [manualOutreachBusy, setManualOutreachBusy] = useState(false);
+  const [isEditingDraft, setIsEditingDraft] = useState(false);
+  const [copiedCurrent, setCopiedCurrent] = useState(false);
+  const [copiedAll, setCopiedAll] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [emailDispatchEnabled, setEmailDispatchEnabled] = useState(false);
+
+  // Outcome capture state
+  const [outcomeStatus, setOutcomeStatus] = useState<SalesOutcomeStatus>(lead?.salesOutcome?.status || 'contacted');
+  const [lostReason, setLostReason] = useState<LostReason | string>(lead?.salesOutcome?.lostReason || 'not_interested');
+  const [outcomeNotes, setOutcomeNotes] = useState<string>(lead?.salesOutcome?.notes || '');
+  const [revenueAmount, setRevenueAmount] = useState(String(lead?.salesOutcome?.revenueAmount ?? ''));
+  const [revenueCurrency, setRevenueCurrency] = useState(lead?.salesOutcome?.revenueCurrency || 'USD');
+  const [revenueType, setRevenueType] = useState<'one_time' | 'recurring' | 'unknown'>(lead?.salesOutcome?.revenueType || 'one_time');
+  const [savingOutcome, setSavingOutcome] = useState(false);
+  const [rejectionReason, setRejectionReason] = useState('');
+  const [overrideScore, setOverrideScore] = useState(String(lead?.finalScore ?? lead?.scoring?.score ?? ''));
+  const [outcomeSavedAlert, setOutcomeSavedAlert] = useState(false);
+  const [truthClaims, setTruthClaims] = useState<LeadTruthClaim[]>([]);
+  const [truthLoading, setTruthLoading] = useState(false);
+  const [reviewPacket, setReviewPacket] = useState<any | null>(null);
+  const [reviewPacketError, setReviewPacketError] = useState<string | null>(null);
+
+  const currentIndex = lead ? leadsQueue.findIndex((l) => l.id === lead.id) : -1;
   const hasPrev = currentIndex > 0;
   const hasNext = currentIndex >= 0 && currentIndex < leadsQueue.length - 1;
 
@@ -78,14 +144,80 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     }
   };
 
-  // Keyboard navigation shortcuts
+  const isClosingRef = React.useRef(false);
+
+  const handleModalClose = useCallback(async () => {
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+    try {
+      if (reviewState === 'active' && reviewId && lead) {
+        const activeReviewId = reviewId;
+        await apiClient.post(
+          `/api/leads/${lead.id}/review/finish`,
+          { reviewId: activeReviewId, action: 'closed' },
+          { headers: { 'Idempotency-Key': `review:${activeReviewId}:closed` } },
+          humanReviewRecordSchema
+        );
+        setReviewId(undefined);
+        setReviewState('completed');
+      }
+      onClose();
+    } catch (error: any) {
+      setReviewState(error?.isConflict || error?.status === 409 ? 'conflict' : 'active');
+      setActionError(error?.message || 'The review could not be closed. The review remains open.');
+    } finally {
+      isClosingRef.current = false;
+    }
+  }, [reviewState, reviewId, lead, onClose]);
+
+  // Focus trap & focus restoration
+  useEffect(() => {
+    if (isOpen) {
+      previousFocus.current = document.activeElement as HTMLElement;
+      const timer = setTimeout(() => {
+        const focusable = modalRef.current?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable && focusable.length > 0) {
+          (focusable[0] as HTMLElement)?.focus();
+        }
+      }, 50);
+      return () => clearTimeout(timer);
+    }
+    return () => {
+      if (previousFocus.current) {
+        previousFocus.current.focus();
+      }
+    };
+  }, [isOpen]);
+
+  // Keyboard navigation & Tab focus trap shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Tab' && modalRef.current) {
+        const focusables = Array.from(
+          modalRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            (last as HTMLElement).focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            (first as HTMLElement).focus();
+          }
+        }
+      }
+
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement).tagName)) {
         return;
       }
       if (e.key === 'Escape') {
-        onClose();
+        handleModalClose();
       } else if (e.key === 'ArrowLeft' || e.key === 'k') {
         if (hasPrev && onNavigateLead) onNavigateLead(leadsQueue[currentIndex - 1].id);
       } else if (e.key === 'ArrowRight' || e.key === 'j') {
@@ -95,70 +227,31 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [hasPrev, hasNext, currentIndex, leadsQueue, onNavigateLead, onClose]);
+  }, [hasPrev, hasNext, currentIndex, leadsQueue, onNavigateLead, handleModalClose]);
 
-  const [activeTab, setActiveTab] = useState<'cockpit' | 'draft' | 'trace'>('cockpit');
-  const [activeTouchKey, setActiveTouchKey] = useState<'touch1' | 'touch2' | 'touch3'>('touch1');
-  const [identityResolutionBusy, setIdentityResolutionBusy] = useState<string | null>(null);
-  const [identityResolutionMessage, setIdentityResolutionMessage] = useState<string | null>(null);
-
-  // Initialize 3-touch sequence
-  const initialSequence = {
-    touch1: {
-      subject: lead.draft?.sequence?.touch1?.subject ?? lead.draft?.subject ?? null,
-      message: lead.draft?.sequence?.touch1?.message ?? lead.draft?.message ?? '',
-      delayDays: lead.draft?.sequence?.touch1?.delayDays ?? 0,
-    },
-    touch2: {
-      subject: lead.draft?.sequence?.touch2?.subject ?? null,
-      message: lead.draft?.sequence?.touch2?.message ?? '',
-      delayDays: lead.draft?.sequence?.touch2?.delayDays ?? 4,
-    },
-    touch3: {
-      subject: lead.draft?.sequence?.touch3?.subject ?? null,
-      message: lead.draft?.sequence?.touch3?.message ?? '',
-      delayDays: lead.draft?.sequence?.touch3?.delayDays ?? 8,
-    },
-  };
-
-  const [sequence, setSequence] = useState<{
-    touch1: OutreachTouch;
-    touch2: OutreachTouch;
-    touch3: OutreachTouch;
-  }>(initialSequence);
-
-  const [draftChannel, setDraftChannel] = useState<'whatsapp' | 'email'>(lead.draft?.channel || 'email');
-  const [isEditingDraft, setIsEditingDraft] = useState(false);
-  const [copiedCurrent, setCopiedCurrent] = useState(false);
-  const [copiedAll, setCopiedAll] = useState(false);
-  const [savingDraft, setSavingDraft] = useState(false);
-  const [emailDispatchEnabled, setEmailDispatchEnabled] = useState(false);
-
-  // Outcome capture state
-  const [outcomeStatus, setOutcomeStatus] = useState<LeadStatus>(lead.salesOutcome?.status || lead.status);
-  const [lostReason, setLostReason] = useState<LostReason | string>(lead.salesOutcome?.lostReason || 'not_interested');
-  const [outcomeNotes, setOutcomeNotes] = useState<string>(lead.salesOutcome?.notes || '');
-  const [savingOutcome, setSavingOutcome] = useState(false);
-  const [reviewId, setReviewId] = useState<string | undefined>();
-  const [rejectionReason, setRejectionReason] = useState('');
-  const [overrideScore, setOverrideScore] = useState(String(lead.finalScore ?? lead.scoring?.score ?? ''));
-  const [outcomeSavedAlert, setOutcomeSavedAlert] = useState(false);
-  const [truthClaims, setTruthClaims] = useState<LeadTruthClaim[]>([]);
-  const [truthLoading, setTruthLoading] = useState(false);
-  const [reviewPacket, setReviewPacket] = useState<any | null>(null);
-  const [reviewPacketError, setReviewPacketError] = useState<string | null>(null);
+  if (!isOpen || !lead) return null;
 
   const resolveIdentity = async (identityId: string, resolution: 'confirmed_duplicate' | 'confirmed_distinct') => {
     setIdentityResolutionBusy(identityId);
     setIdentityResolutionMessage(null);
     try {
-      const response = await fetch(`/api/lead-identities/${identityId}/resolve`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resolution, reason: `Reviewed from ${lead.raw.name} detail view.` }),
-      });
-      if (!response.ok) throw new Error('Identity resolution was not saved.');
-      setIdentityResolutionMessage(resolution === 'confirmed_duplicate' ? 'Marked as a duplicate.' : 'Marked as a distinct business.');
-      setReviewPacket((current: any) => current ? { ...current, identityCandidates: (current.identityCandidates || []).map((candidate: any) => candidate.id === identityId ? { ...candidate, duplicateResolution: resolution } : candidate) } : current);
+      await apiClient.post(
+        `/api/lead-identities/${identityId}/resolve`,
+        { resolution, reason: `Reviewed from ${lead.raw.name} detail view.` }
+      );
+      setIdentityResolutionMessage(
+        resolution === 'confirmed_duplicate' ? 'Marked as a duplicate.' : 'Marked as a distinct business.'
+      );
+      setReviewPacket((current: any) =>
+        current
+          ? {
+              ...current,
+              identityCandidates: (current.identityCandidates || []).map((candidate: any) =>
+                candidate.id === identityId ? { ...candidate, duplicateResolution: resolution } : candidate
+              ),
+            }
+          : current
+      );
     } catch (error) {
       setIdentityResolutionMessage(error instanceof Error ? error.message : 'Identity resolution failed.');
     } finally {
@@ -169,16 +262,34 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   const [consentSource, setConsentSource] = useState('operator_ui');
   const [controlBusy, setControlBusy] = useState(false);
 
+  const contactDiscovery = lead.enrichment?.contactDiscovery;
+  const contactResearch = lead.enrichment?.contactResearch || [];
+  const socialProfiles = lead.raw.socialProfiles?.length
+    ? lead.raw.socialProfiles
+    : lead.raw.socialProfile
+      ? [lead.raw.socialProfile]
+      : [];
+  const candidateSocialLinks = (lead.raw.socialLinks || []).filter((link) => link.platform !== 'instagram');
+
   const contactForChannel = (channel: 'email' | 'whatsapp') =>
     channel === 'email' ? lead.enrichment?.detectedEmail || '' : lead.raw?.phone || '';
 
   const refreshOutreachControl = async (channel: 'email' | 'whatsapp') => {
     const contact = contactForChannel(channel);
-    if (!contact) { setOutreachControl(null); return; }
+    if (!contact) {
+      setOutreachControl(null);
+      return;
+    }
     try {
-      const response = await fetch(`/api/outreach/control?channel=${channel}&contact=${encodeURIComponent(contact)}`);
-      if (response.ok) setOutreachControl((await response.json()).control || null);
-    } catch { /* keep visible */ }
+      const payload = await apiClient.get<any>(
+        `/api/outreach/control?channel=${channel}&contact=${encodeURIComponent(contact)}`,
+        undefined,
+        outreachControlSchema
+      );
+      setOutreachControl(payload?.control || null);
+    } catch {
+      // keep visible
+    }
   };
 
   const recordConsent = async () => {
@@ -187,9 +298,16 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     if (!contact) return;
     setControlBusy(true);
     try {
-      const response = await fetch('/api/outreach/consent', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channel, contact, source: consentSource || 'operator_ui' }) });
-      if (response.ok) setOutreachControl((await response.json()).control);
-    } finally { setControlBusy(false); }
+      const payload = await apiClient.post<any>(
+        '/api/outreach/consent',
+        { channel, contact, source: consentSource || 'operator_ui' },
+        undefined,
+        outreachControlSchema
+      );
+      if (payload?.control) setOutreachControl(payload.control);
+    } finally {
+      setControlBusy(false);
+    }
   };
 
   const suppressContact = async () => {
@@ -198,39 +316,74 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     if (!contact) return;
     setControlBusy(true);
     try {
-      const response = await fetch('/api/outreach/opt-out', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channel, contact, reason: 'Suppressed from lead review' }) });
-      if (response.ok) setOutreachControl((await response.json()).control);
-    } finally { setControlBusy(false); }
+      const payload = await apiClient.post<any>(
+        '/api/outreach/opt-out',
+        { channel, contact, reason: 'Suppressed from lead review' },
+        undefined,
+        outreachControlSchema
+      );
+      if (payload?.control) setOutreachControl(payload.control);
+    } finally {
+      setControlBusy(false);
+    }
+  };
+
+  const recordManualOutreach = async () => {
+    if (!lead.manualOutreachAsset || manualOutreachBusy) return;
+    const outcome = window.prompt('Record manual outreach outcome:', 'sent_manually');
+    if (outcome === null) return;
+    setManualOutreachBusy(true);
+    try {
+      await apiClient.post(`/api/leads/${lead.id}/manual-outreach`, {
+        channel: lead.manualOutreachAsset.channel,
+        outcome: outcome.slice(0, 100),
+      });
+      window.alert('Manual outreach recorded. No external message was sent by Prospera.');
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Manual outreach could not be recorded.');
+    } finally {
+      setManualOutreachBusy(false);
+    }
   };
 
   useEffect(() => {
     setTruthLoading(true);
     setReviewPacket(null);
     setReviewPacketError(null);
-    fetch(`/api/leads/${lead.id}/review-packet`)
-      .then(async (response) => {
-        if (!response.ok) {
-          let detail = '';
-          try { detail = (await response.json())?.error || ''; } catch { /* preserve status */ }
-          throw new Error(detail || `Review details could not be loaded (${response.status}).`);
-        }
-        return response.json();
-      })
+    apiClient
+      .get<any>(`/api/leads/${lead.id}/review-packet`, undefined, reviewPacketSchema)
       .then((packet) => {
         setReviewPacket(packet);
         setTruthClaims(packet?.truthClaims || []);
       })
       .catch((error) => {
         setReviewPacketError(error instanceof Error ? error.message : 'Review details could not be loaded.');
-        return fetch(`/api/leads/${lead.id}/truth`).then((response) => response.ok ? response.json() : null).then((payload) => setTruthClaims(payload?.claims || [])).catch(() => setTruthClaims([]));
+        return apiClient
+          .get<any>(`/api/leads/${lead.id}/truth`, undefined, truthClaimsListSchema)
+          .then((payload) => setTruthClaims(Array.isArray(payload) ? payload : payload?.claims || []))
+          .catch(() => setTruthClaims([]));
       })
       .finally(() => setTruthLoading(false));
+
     if (lead.status === 'awaiting_approval') {
-      fetch(`/api/leads/${lead.id}/review/start`, { method: 'POST' })
-        .then((response) => response.ok ? response.json() : null)
-        .then((review) => review && setReviewId(review.id))
-        .catch(() => undefined);
+      apiClient
+        .post<any>(`/api/leads/${lead.id}/review/start`, undefined, undefined, humanReviewRecordSchema)
+        .then((review) => {
+          if (review?.id) {
+            setReviewId(review.id);
+            setReviewState('active');
+          }
+        })
+        .catch((err) => {
+          if (err?.isConflict || err?.status === 409) {
+            setReviewState('conflict');
+          }
+        });
+    } else {
+      setReviewState('not_started');
+      setReviewId(undefined);
     }
+
     if (lead.draft) {
       setDraftChannel(lead.draft.channel);
       setSequence({
@@ -251,9 +404,12 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
         },
       });
     }
-    setOutcomeStatus(lead.salesOutcome?.status || lead.status);
+    setOutcomeStatus(lead.salesOutcome?.status || 'contacted');
     setLostReason(lead.salesOutcome?.lostReason || 'not_interested');
     setOutcomeNotes(lead.salesOutcome?.notes || '');
+    setRevenueAmount(String(lead.salesOutcome?.revenueAmount ?? ''));
+    setRevenueCurrency(lead.salesOutcome?.revenueCurrency || 'USD');
+    setRevenueType(lead.salesOutcome?.revenueType || 'one_time');
     setOverrideScore(String(lead.finalScore ?? lead.scoring?.score ?? ''));
     setRejectionReason('');
     setEmailDispatchEnabled(false);
@@ -298,7 +454,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     try {
       const mainMsg = sequence.touch1.message || '';
       const mainSub = sequence.touch1.subject || null;
-      await onSaveDraft(lead.id, mainMsg, mainSub, draftChannel, sequence);
+      await onSaveDraft(lead.id, mainMsg, mainSub, draftChannel, sequence, reviewId);
       setIsEditingDraft(false);
     } finally {
       setSavingDraft(false);
@@ -309,7 +465,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     if (!onUpdateOutcome) return;
     setSavingOutcome(true);
     try {
-      await onUpdateOutcome(lead.id, outcomeStatus, outcomeStatus === 'lost' ? lostReason : undefined, outcomeNotes);
+      await onUpdateOutcome(lead.id, outcomeStatus, outcomeStatus === 'lost' ? lostReason : undefined, outcomeNotes, outcomeStatus === 'won' ? { amount: revenueAmount ? Number(revenueAmount) : undefined, currency: revenueCurrency, type: revenueType } : undefined);
       setOutcomeSavedAlert(true);
       setTimeout(() => setOutcomeSavedAlert(false), 2500);
     } finally {
@@ -320,6 +476,8 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   const finalScore = lead.finalScore ?? lead.scoring?.score ?? null;
   const priority: SalesPriority = lead.priority || lead.scoring?.priority || 'P3';
   const confidence = lead.scoring?.evidenceConfidence ?? null;
+  const evidenceTier = lead.scoring?.evidenceTier || (confidence === null ? 'unknown' : confidence >= 70 ? 'verified' : confidence >= 50 ? 'supported' : confidence > 0 ? 'thin' : 'unknown');
+  const opportunityTier = lead.tier || null;
   const hasDisagreement = lead.arbiter && !lead.arbiter.agrees;
   const isSynthetic = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
   const industryProfile = getIndustryProfile(lead.raw?.category || lead.scoring?.industryProfile || '');
@@ -354,10 +512,10 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   // Top Evidence-Backed Reasons
   const topReasons: string[] = [];
   if (lead.buyerIntelligence?.buyingTriggers && lead.buyerIntelligence.buyingTriggers.length > 0) {
-    topReasons.push(`Buying Trigger: ${lead.buyerIntelligence.buyingTriggers[0].replace(/_/g, ' ')}`);
+    topReasons.push(...lead.buyerIntelligence.buyingTriggers.map((trigger) => `Buying Trigger: ${trigger.replace(/_/g, ' ')}`));
   }
   if (lead.enrichment?.commercialGaps && lead.enrichment.commercialGaps.length > 0) {
-    topReasons.push(lead.enrichment.commercialGaps[0]);
+    topReasons.push(...lead.enrichment.commercialGaps);
   } else if (!lead.enrichment?.hasWebsite) {
     topReasons.push('Zero website presence despite verified customer demand and local ratings');
   } else if (lead.enrichment?.sslStatus === 'http_only') {
@@ -368,7 +526,6 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   } else if (lead.buyerIntelligence?.likelyDecisionMakerRole) {
     topReasons.push(`Direct buyer pathway: ${lead.buyerIntelligence.likelyDecisionMakerRole} (${lead.buyerIntelligence.decisionMakerConfidence}% confidence)`);
   }
-
   return (
     <div
       role="presentation"
@@ -376,11 +533,37 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
       id="lead-detail-modal"
     >
       <div
+        ref={modalRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="lead-detail-title"
         className="bg-[#FAFAF8] dark:bg-[#12171f] border border-[#E6E0D4] dark:border-[#30363d] rounded-3xl w-full max-w-6xl h-[88vh] flex flex-col shadow-2xl overflow-hidden relative text-[#2C2924] dark:text-[#f0f6fc]"
       >
+        {/* Review State / Conflict Warning Banner */}
+        {reviewState === 'conflict' && (
+          <div className="bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.18)] border-b border-[#E7B8B0] dark:border-[rgba(248,81,73,0.35)] px-6 py-2.5 flex items-center justify-between gap-3 text-[12px] text-[#A85F4F] dark:text-[#ff7b72]">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span><strong>Concurrent Modification Detected:</strong> This lead was modified by another operator or background job.</span>
+            </div>
+            <button
+              onClick={() => {
+                setTruthLoading(true);
+                apiClient.get<any>(`/api/leads/${lead.id}/review-packet`, undefined, reviewPacketSchema)
+                  .then((packet) => {
+                    setReviewPacket(packet);
+                    setTruthClaims(packet?.truthClaims || []);
+                    setReviewState('active');
+                  })
+                  .finally(() => setTruthLoading(false));
+              }}
+              className="rounded-lg bg-white dark:bg-[#21262d] px-3 py-1 text-[11px] font-semibold border border-[#E7B8B0] dark:border-[#30363d] hover:bg-[#FAF8F4] transition-colors"
+            >
+              Refresh Lead Data
+            </button>
+          </div>
+        )}
+
         {/* ============================================================
             1. MODAL HEADER BAR
             ============================================================ */}
@@ -416,6 +599,29 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9] capitalize shrink-0">
                     {lead.status.replace('_', ' ')}
                   </span>
+                  {opportunityTier && (
+                    <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[#F4F1EA] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9] shrink-0">
+                      Opportunity {opportunityTier}
+                    </span>
+                  )}
+                  <span className={`text-[11px] px-2.5 py-0.5 rounded-full border shrink-0 ${
+                    evidenceTier === 'verified' ? 'bg-[#E9F0E9] text-[#4B6B53] border-[#CDDCC9]' :
+                    evidenceTier === 'supported' ? 'bg-[#E9EEF2] text-[#5C7690] border-[#CAD8E2]' :
+                    evidenceTier === 'thin' ? 'bg-[#F6ECDC] text-[#A8763F] border-[#E6D3B2]' :
+                    'bg-[#F4F1EA] text-[#8C8478] border-[#E6E0D4]'
+                  }`}>
+                    Evidence {evidenceTier}
+                  </span>
+                  {reviewState === 'active' && (
+                    <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-[#E9F0E9] text-[#3F5A45] border border-[#CDDCC9] dark:bg-[rgba(46,160,67,0.18)] dark:text-[#7ee787] font-medium shrink-0">
+                      Review Active
+                    </span>
+                  )}
+                  {reviewState === 'expired' && (
+                    <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-[#FFF8E8] text-[#8A6427] border border-[#E7C98B] font-medium shrink-0">
+                      Session Expired
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 text-[12px] text-[#8C8478] dark:text-[#8b949e] mt-0.5 flex-wrap">
                   <span className="truncate">{lead.raw.category || 'Local Business'}</span>
@@ -445,12 +651,13 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     className={`p-1 rounded-full hover:bg-white dark:hover:bg-[#30363d] transition-colors ${
                       !hasPrev ? 'opacity-30 cursor-not-allowed' : 'text-[#2C2924] dark:text-[#f0f6fc] cursor-pointer'
                     }`}
-                    title="Previous lead (← or K)"
+                    aria-label="Previous lead (Arrow Left)"
+                    title="Previous lead (k / ←)"
                   >
-                    <ChevronLeft className="h-3.5 w-3.5" />
+                    <ChevronLeft className="h-4 w-4" />
                   </button>
-                  <span className="px-1 text-[11px] font-mono">
-                    Lead {currentIndex + 1} of {leadsQueue.length}
+                  <span className="px-1 font-mono text-[10.5px]">
+                    {currentIndex + 1} / {leadsQueue.length}
                   </span>
                   <button
                     onClick={handleNext}
@@ -458,19 +665,21 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     className={`p-1 rounded-full hover:bg-white dark:hover:bg-[#30363d] transition-colors ${
                       !hasNext ? 'opacity-30 cursor-not-allowed' : 'text-[#2C2924] dark:text-[#f0f6fc] cursor-pointer'
                     }`}
-                    title="Next lead (→ or J)"
+                    aria-label="Next lead (Arrow Right)"
+                    title="Next lead (j / →)"
                   >
-                    <ChevronRight className="h-3.5 w-3.5" />
+                    <ChevronRight className="h-4 w-4" />
                   </button>
                 </div>
               )}
 
               <button
-                onClick={onClose}
-                className="h-8 w-8 rounded-full border border-[#E6E0D4] dark:border-[#30363d] flex items-center justify-center text-[#8C8478] dark:text-[#8b949e] hover:text-[#2C2924] dark:hover:text-[#f0f6fc] hover:bg-[#FAF8F4] dark:hover:bg-[#21262d] transition-colors cursor-pointer"
-                title="Close (Esc)"
+                onClick={handleModalClose}
+                className="p-1.5 rounded-full hover:bg-[#F4F1EA] dark:hover:bg-[#30363d] text-[#8C8478] hover:text-[#2C2924] dark:hover:text-[#f0f6fc] transition-colors cursor-pointer"
+                aria-label="Close dialog (Escape)"
+                title="Close (Escape)"
               >
-                <X className="h-4 w-4" />
+                <X className="h-5 w-5" />
               </button>
             </div>
           </div>
@@ -496,8 +705,8 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     : 'text-[#8C8478] dark:text-[#8b949e] hover:text-[#2C2924] dark:hover:text-[#f0f6fc]'
                 }`}
               >
-                <span>Outreach draft</span>
-                {lead.draft && <span className="h-1.5 w-1.5 rounded-full bg-[#5B7F63] dark:bg-[#3fb950]" />}
+                <span>{lead.manualOutreachAsset ? 'Manual outreach' : 'Outreach draft'}</span>
+                {(lead.draft || lead.manualOutreachAsset) && <span className="h-1.5 w-1.5 rounded-full bg-[#5B7F63] dark:bg-[#3fb950]" />}
               </button>
               <button
                 onClick={() => setActiveTab('trace')}
@@ -527,6 +736,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
           {/* TAB 1: SALES COCKPIT (Balanced 2-Column Responsive Layout) */}
           {activeTab === 'cockpit' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <LeadQualityPanel lead={lead} reviewPacket={reviewPacket} onRecordConsent={recordConsent} onSuppress={suppressContact} controlBusy={controlBusy} consentSource={consentSource} onConsentSourceChange={setConsentSource} />
               {/* LEFT COLUMN: Core Proposition & Sales Angles (7 cols on desktop) */}
               <div className="lg:col-span-7 space-y-5">
                 {/* 1. Strongest Sales Angle & Service Package */}
@@ -590,7 +800,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     {industryProfile && (
                       <span className="px-2.5 py-0.5 rounded-full bg-[#F6ECDC] dark:bg-[rgba(210,153,34,0.18)] text-[#A8763F] dark:text-[#f0883e] border border-[#E6D3B2] dark:border-[rgba(210,153,34,0.35)] text-[10.5px] font-medium flex items-center gap-1">
                         <Sparkles className="h-3 w-3" />
-                        <span>{industryProfile.categoryKeywords[0]} rubric · avg deal: {industryProfile.avgDealSize}</span>
+                        <span>{industryProfile.displayName || industryProfile.categoryKeywords[0]} rubric · avg deal: {industryProfile.avgDealSize}</span>
                       </span>
                     )}
                   </div>
@@ -684,7 +894,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       Likely objections
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {lead.buyerIntelligence.likelyObjections.slice(0, 2).map((obj, idx) => (
+                      {lead.buyerIntelligence.likelyObjections.map((obj, idx) => (
                         <div key={idx} className="p-3.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1.5">
                           <p className="text-[12px] font-medium text-[#A85F4F] dark:text-[#ff7b72] break-words">
                             <span className="font-semibold">Objection:</span> "{obj}"
@@ -711,11 +921,16 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       <span>Decision Maker</span>
                     </div>
                     <span className="text-[11px] font-semibold text-[#5C7690] dark:text-[#79c0ff]">
-                      {lead.buyerIntelligence?.decisionMakerConfidence == null ? 'Not verified' : `${lead.buyerIntelligence.decisionMakerConfidence}% inferred`}
+                      {lead.buyerIntelligence?.decisionMakerName ? `${lead.buyerIntelligence.decisionMakerNameConfidence || lead.buyerIntelligence.decisionMakerConfidence}% evidence` : lead.buyerIntelligence?.decisionMakerConfidence == null ? 'Not verified' : `${lead.buyerIntelligence.decisionMakerConfidence}% inferred`}
                     </span>
                   </div>
 
                   <div>
+                  {lead.buyerIntelligence?.decisionMakerName && (
+                      <span className="text-[14.5px] font-semibold text-[#2C2924] dark:text-[#f0f6fc] block">
+                        {lead.buyerIntelligence.decisionMakerName}
+                      </span>
+                    )}
                     <span className="text-[14.5px] font-semibold text-[#2C2924] dark:text-[#f0f6fc] capitalize block">
                       {lead.buyerIntelligence?.likelyDecisionMakerRole || 'Not identified'}
                     </span>
@@ -723,6 +938,14 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       {lead.buyerIntelligence?.decisionMakerEvidence?.[0] || 'No decision-maker evidence was recorded.'}
                     </p>
                   </div>
+                  {lead.raw.decisionMakerResearch && (
+                    <div className="rounded-xl border border-[#BFD6C3] dark:border-[#3d6245] bg-[#F3F8F1] dark:bg-[rgba(63,129,75,0.12)] p-3 space-y-1.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-2"><span className="font-semibold text-[#4B6B53] dark:text-[#8ddb8d]">Named decision-maker research</span><span>{lead.raw.decisionMakerResearch.confidence}%</span></div>
+                      <p className="text-[#58524A] dark:text-[#c9d1d9]"><strong>{lead.raw.decisionMakerResearch.name}</strong> · {lead.raw.decisionMakerResearch.role}</p>
+                      <p className="text-[#68756B] dark:text-[#8b949e]">{lead.raw.decisionMakerResearch.evidence}</p>
+                      {lead.raw.decisionMakerResearch.sourceUrl && <a href={lead.raw.decisionMakerResearch.sourceUrl} target="_blank" rel="noreferrer" className="text-[#5C7690] dark:text-[#79c0ff] hover:underline truncate block">Open research source</a>}
+                    </div>
+                  )}
 
                   <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] space-y-2 text-[12px]">
                     <div className="flex items-center justify-between">
@@ -737,6 +960,12 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       </span>
                       <span className="font-medium text-[#2C2924] dark:text-[#f0f6fc] truncate max-w-[160px]">{lead.enrichment?.detectedEmail || 'Unverified'}</span>
                     </div>
+                    {(lead.enrichment?.detectedSocials || []).length > 0 && (
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="text-[#8C8478] dark:text-[#8b949e]">Website socials:</span>
+                        <span className="font-medium text-right text-[#2C2924] dark:text-[#f0f6fc]">{lead.enrichment?.detectedSocials?.join(', ')}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -774,10 +1003,18 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Category</span><strong className="capitalize">{reviewPacket.reviewChecks.category}</strong></div>
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Qualification</span><strong className="capitalize">{reviewPacket.reviewChecks.eligibility.status}{reviewPacket.reviewChecks.eligibility.confidence != null ? ` · ${reviewPacket.reviewChecks.eligibility.confidence}%` : ''}</strong></div>
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Phone</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.phoneVerification.replace(/_/g, ' ')}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Phone validity</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.phoneProviderValid === true ? 'provider verified' : reviewPacket.reviewChecks.contact.phoneProviderValid === false ? 'invalid' : 'unknown'}</strong><p className="text-[#8C8478] mt-1 capitalize">{reviewPacket.reviewChecks.contact.phoneLineType || 'line type unknown'}</p></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">WhatsApp</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.whatsappConfirmed ? 'confirmed' : 'not confirmed'}</strong><p className="text-[#8C8478] mt-1">A mobile number alone is not proof</p></div>
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Email</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.emailVerification.replace(/_/g, ' ')}</strong></div>
                     </div>
                   ) : (
                     <p className="text-[11.5px] text-[#8C8478]">Loading evidence checks…</p>
+                  )}
+                  {(lead.verificationReasons || []).length > 0 && (
+                    <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 text-[11px]">
+                      <span className="font-medium text-[#8A6427] dark:text-[#f2cc60]">Verification reasons</span>
+                      <ul className="list-disc pl-4 mt-1 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.verificationReasons.map((reason, index) => <li key={`${reason}-${index}`}>{reason}</li>)}</ul>
+                    </div>
                   )}
                   {reviewPacket?.identityCandidates?.length > 1 && (
                     <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 space-y-2">
@@ -803,7 +1040,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       Owned site: {ownedWebsiteLabel}
                     </span>
                     <span className="text-[11px] font-medium capitalize px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d]">
-                      Quality: {lead.enrichment?.websiteQuality || 'Unknown'}
+                      Quality: {lead.enrichment?.websiteQuality || 'Unknown'}{lead.enrichment?.websiteQualityStatus === 'provisional' ? ' · provisional' : ''}
                     </span>
                   </div>
 
@@ -829,7 +1066,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                           <span className="font-medium text-[#8C8478] dark:text-[#8b949e]">Pages inspected</span>
                           {(lead.enrichment.websiteCrawl.pages || []).slice(0, 6).map((page) => (
                             <div key={`${page.pageType}-${page.url}`} className="flex items-center justify-between gap-2 text-[#58524A] dark:text-[#c9d1d9]">
-                              <span className="capitalize">{page.pageType}</span>
+                              <span className="capitalize">{page.pageType} · {page.wordCount ?? '—'} words{page.conversionSignals ? ` · ${Object.values(page.conversionSignals).filter(Boolean).length} conversion signals` : ''}</span>
                               <a href={page.url} target="_blank" rel="noreferrer" className="truncate text-[#5C7690] dark:text-[#79c0ff] hover:underline">{page.url}</a>
                             </div>
                           ))}
@@ -891,7 +1128,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   {/* Signals preview */}
                   {lead.enrichment?.signals && lead.enrichment.signals.length > 0 && (
                     <div className="space-y-1.5 text-[12px] text-[#58524A] dark:text-[#c9d1d9] pt-1">
-                      {lead.enrichment.signals.slice(0, 2).map((sig, idx) => (
+                      {lead.enrichment.signals.map((sig, idx) => (
                         <div key={idx} className="flex items-start gap-1.5">
                           <span className="text-[#5C7690] dark:text-[#79c0ff] mt-0.5 shrink-0">•</span>
                           <span className="line-clamp-2 break-words">{sig}</span>
@@ -907,6 +1144,9 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       <span className="text-[#8C8478] dark:text-[#8b949e]">Website check:</span>
                       <span className="font-bold text-[#5C7690] dark:text-[#79c0ff]">{lead.enrichment.websiteAudit.score} / 100 · {lead.enrichment.websiteAudit.coverage}% checked</span>
                     </div>
+                    {(lead.enrichment.websiteQualityEvidence || []).length > 0 && (
+                      <p className="text-[11px] text-[#58524A] dark:text-[#c9d1d9]">Quality basis: {lead.enrichment.websiteQualityEvidence?.join(' ')}</p>
+                    )}
                     {lead.enrichment.websiteAudit.coverage < 70 && (
                       <p className="text-[11px] text-[#8A6427] dark:text-[#f2cc60]">Audit coverage is limited; missing features are unknown, not confirmed absent.</p>
                     )}
@@ -921,10 +1161,16 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                         ))}
                       </div>
                     </details>
+                    {lead.enrichment.pageSpeed && (
+                      <div className="rounded-xl border border-[#CAD8E2] dark:border-[rgba(88,166,255,0.35)] bg-[#F4F8FB] dark:bg-[rgba(56,139,253,0.12)] p-3 space-y-2 text-[11px]">
+                        <div className="flex items-center justify-between gap-2"><span className="font-semibold text-[#5C7690] dark:text-[#79c0ff]">PageSpeed Insights · mobile</span><span className="text-[#8C8478]">{new Date(lead.enrichment.pageSpeed.fetchedAt).toLocaleDateString()}</span></div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2"><span>Performance: <strong>{lead.enrichment.pageSpeed.performanceScore ?? '—'}</strong></span><span>Accessibility: <strong>{lead.enrichment.pageSpeed.accessibilityScore ?? '—'}</strong></span><span>SEO: <strong>{lead.enrichment.pageSpeed.seoScore ?? '—'}</strong></span><span>Best practices: <strong>{lead.enrichment.pageSpeed.bestPracticesScore ?? '—'}</strong></span></div>
+                      </div>
+                    )}
                     {(lead.enrichment.conversionOpportunities || []).length > 0 && (
                       <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] space-y-1">
                         <span className="text-[11px] font-semibold text-[#8C8478] dark:text-[#8b949e]">Conversion opportunities</span>
-                        {(lead.enrichment.conversionOpportunities || []).slice(0, 3).map((opportunity) => (
+                        {(lead.enrichment.conversionOpportunities || []).map((opportunity) => (
                           <p key={opportunity.type} className="text-[11px] text-[#58524A] dark:text-[#c9d1d9]">• {opportunity.title} ({opportunity.confidence != null ? `${Math.round(opportunity.confidence * 100)}% support` : 'review'})</p>
                         ))}
                       </div>
@@ -952,11 +1198,9 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       <label className="text-[11px] text-[#8C8478] dark:text-[#8b949e] font-medium block mb-1">Status</label>
                       <select
                         value={outcomeStatus}
-                        onChange={(e) => setOutcomeStatus(e.target.value as LeadStatus)}
+                        onChange={(e) => setOutcomeStatus(e.target.value as SalesOutcomeStatus)}
                         className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2 text-[12px] text-[#2C2924] dark:text-[#f0f6fc]"
                       >
-                        <option value="awaiting_approval">Awaiting Approval</option>
-                        <option value="approved">Approved</option>
                         <option value="contacted">Contacted / Dispatched</option>
                         <option value="replied">Replied (Active)</option>
                         <option value="interested">Interested / Warm Lead</option>
@@ -965,9 +1209,16 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                         <option value="won">Deal Won 🎉</option>
                         <option value="lost">Deal Lost</option>
                         <option value="nurture">Nurture</option>
-                        <option value="rejected">Passed On</option>
                       </select>
                     </div>
+
+                    {outcomeStatus === 'won' && (
+                      <div className="grid grid-cols-3 gap-2">
+                        <input type="number" min="0" value={revenueAmount} onChange={(e) => setRevenueAmount(e.target.value)} placeholder="Amount" className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-3 py-2 text-[12px]" />
+                        <input value={revenueCurrency} onChange={(e) => setRevenueCurrency(e.target.value.toUpperCase().slice(0, 3))} placeholder="USD" className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-3 py-2 text-[12px]" />
+                        <select value={revenueType} onChange={(e) => setRevenueType(e.target.value as typeof revenueType)} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-3 py-2 text-[12px]"><option value="one_time">One-time</option><option value="recurring">Recurring</option><option value="unknown">Unknown</option></select>
+                      </div>
+                    )}
 
                     {outcomeStatus === 'lost' && (
                       <div>
@@ -1040,6 +1291,19 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
           {/* TAB 2: 3-TOUCH PITCH DRAFT */}
           {activeTab === 'draft' && (
             <div className="space-y-4 max-w-4xl mx-auto">
+              {lead.manualOutreachAsset && !lead.draft && (
+                <div className="rounded-2xl border border-[#BFD6C3] dark:border-[#3d6245] bg-[#F3F8F1] dark:bg-[rgba(63,129,75,0.12)] p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#4B6B53] dark:text-[#8ddb8d]">{lead.manualOutreachAsset.title}</span>
+                    <span className="text-[10px] uppercase tracking-wide text-[#8C8478]">Manual only</span>
+                  </div>
+                  <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-[#3F4D42] dark:text-[#c9d1d9]">{lead.manualOutreachAsset.message}</p>
+                  <ul className="list-disc pl-4 space-y-1 text-[11px] text-[#68756B] dark:text-[#8b949e]">{lead.manualOutreachAsset.instructions.map((instruction, index) => <li key={`${instruction}-${index}`}>{instruction}</li>)}</ul>
+                  <button type="button" onClick={() => void recordManualOutreach()} disabled={manualOutreachBusy} className="rounded-lg bg-[#5B7F63] hover:bg-[#4B6B53] text-white px-3 py-1.5 text-[11px] disabled:opacity-50">{manualOutreachBusy ? 'Recording…' : 'Record manual outreach'}</button>
+                </div>
+              )}
+              {!lead.manualOutreachAsset ? (
+              <>
               {lead.draft?.channel === 'email' && (
                 <label className="flex items-start gap-2.5 rounded-2xl border border-[#CAD8E2] dark:border-[#30363d] bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.15)] p-3.5 text-[12px] text-[#3B7A8C] dark:text-[#79c0ff]">
                   <input type="checkbox" checked={emailDispatchEnabled} onChange={(event) => setEmailDispatchEnabled(event.target.checked)} className="mt-0.5 accent-[#5B7F63]" />
@@ -1207,6 +1471,8 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   </div>
                 )}
               </div>
+              </>
+              ) : null}
             </div>
           )}
 
@@ -1250,6 +1516,46 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 </div>
               </div>
 
+              {/* Google review monitoring */}
+              <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
+                {(() => {
+                  const reviewState = lead.raw.reviewMonitoring;
+                  const reviewIntel = lead.enrichment?.reviewIntelligence;
+                  const snippets = (lead.raw.publicReviewSnippets || []).slice(-6).reverse();
+                  const monitorEligible = lead.priority === 'P1' || lead.priority === 'P2';
+                  return <>
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Google Review monitoring</span>
+                        <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] mt-1">A small review sample is collected before scoring; scheduled refresh remains limited to P1/P2.</p>
+                      </div>
+                      <span className={`rounded-full px-2.5 py-1 text-[10.5px] ${monitorEligible ? 'bg-[#E9F0E9] text-[#3F5A45] dark:bg-[rgba(46,160,67,0.16)] dark:text-[#7ee787]' : 'bg-[#FAF8F4] text-[#8C8478] dark:bg-[#21262d]'}`}>{monitorEligible ? 'P1/P2 enrolled' : 'Not monitored'}</span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Rating</span><strong>{lead.raw.rating ?? '—'}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Review count</span><strong>{lead.raw.userRatingsTotal ?? '—'}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Analyzed</span><strong>{reviewState?.reviewsAnalyzed || reviewIntel?.analyzedReviewCount || snippets.length || 0}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">New last check</span><strong>{reviewState?.newReviews ?? 0}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Last checked</span><strong>{reviewState?.lastCheckedAt ? new Date(reviewState.lastCheckedAt).toLocaleDateString() : 'Discovery only'}</strong></div>
+                    </div>
+                    {!monitorEligible ? <p className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e]">P3/P4 leads keep their discovery-time review evidence but do not consume Apify credits for scheduled refreshes.</p> : null}
+                    {reviewIntel?.reviewEntityWarning && <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 text-[11px] text-[#8A6427] dark:text-[#f2cc60]">{reviewIntel.reviewEntityWarning} Excluded reviews remain visible below for operator inspection but do not influence complaint scoring.</div>}
+                    {(reviewIntel?.themes?.length || reviewState?.complaintThemes?.length) ? <div><span className="font-medium text-[#58524A] dark:text-[#c9d1d9] text-[11px]">Detected complaint themes</span><div className="flex flex-wrap gap-1.5 mt-2">{(reviewIntel?.themes || reviewState?.complaintThemes || []).map((theme) => <span key={theme.theme} className="rounded-full bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60] px-2 py-1 text-[10.5px]">{theme.theme.replace(/_/g, ' ')} · {theme.count}</span>)}</div></div> : <p className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e]">No repeated complaint theme was detected in the available sample.</p>}
+                    {lead.enrichment?.digitalPainOpportunity && <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 text-[11px]"><div className="flex items-center justify-between"><span className="font-medium text-[#8A6427] dark:text-[#f2cc60]">Digital pain opportunity</span><strong>{lead.enrichment.digitalPainOpportunity.score}/100</strong></div><p className="mt-1 text-[#8A6427] dark:text-[#f2cc60]">{lead.enrichment.digitalPainOpportunity.corroborated ? 'Corroborated by website/conversion evidence.' : 'Review signal only; website corroboration not established.'}</p></div>}
+                    {reviewIntel?.ownerResponseEvidence?.length ? <div className="rounded-xl bg-[#F4F8FB] dark:bg-[rgba(56,139,253,0.12)] p-3 text-[11px] text-[#58524A] dark:text-[#c9d1d9]"><span className="font-medium block mb-1">Owner-response evidence</span>{reviewIntel.ownerResponseEvidence.map((item, index) => <p key={index}>• {item}</p>)}</div> : null}
+                    {snippets.length > 0 && <div className="space-y-2"><span className="font-medium text-[#58524A] dark:text-[#c9d1d9] text-[11px]">Latest observed review evidence</span>{snippets.map((review, index) => <div key={review.reviewId || review.textHash || index} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 text-[11px]"><div className="flex justify-between gap-2 text-[#8C8478] dark:text-[#8b949e]"><span>{review.rating != null ? `${review.rating}★` : 'Rating unknown'}</span><span>{review.publishedAt || 'Date unknown'}</span></div><p className="mt-1.5 text-[#58524A] dark:text-[#c9d1d9] leading-relaxed">{review.text}</p>{review.ownerResponse && <p className="mt-1.5 text-[#5C7690] dark:text-[#79c0ff]">Owner response observed: {review.ownerResponse}</p>}</div>)}</div>}
+                  </>;
+                })()}
+              </div>
+
+              {lead.raw.competitiveContext && (
+                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
+                  <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Same-run competitive context</span>
+                  <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">Compared with {lead.raw.competitiveContext.cohortSize} {lead.raw.competitiveContext.cohortLabel} discovered in this run.</p>
+                  <div className="space-y-1 text-[11px] text-[#58524A] dark:text-[#c9d1d9]">{lead.raw.competitiveContext.comparisonEvidence.map((item, index) => <p key={index}>• {item}</p>)}</div>
+                </div>
+              )}
+
               {/* Structured score comparison */}
               {lead.arbiter?.blindBreakdown && lead.scoring && (
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
@@ -1275,6 +1581,116 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   </div>
                 </div>
               )}
+              {(lead.scoring?.evidenceWarnings || []).length > 0 && <div className="rounded-2xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-5 space-y-2"><span className="font-semibold text-[12px] uppercase tracking-wider text-[#8A6427] dark:text-[#f2cc60]">Scoring evidence warnings</span><ul className="list-disc pl-4 text-[11px] text-[#58524A] dark:text-[#c9d1d9] space-y-1">{lead.scoring.evidenceWarnings.map((warning, index) => <li key={`${warning}-${index}`}>{warning}</li>)}</ul></div>}
+
+              {lead.contactStrategy && (
+                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Contact strategy</span>
+                      <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] mt-1">The recommended person, channel, sender, and next step.</p>
+                    </div>
+                    <span className="rounded-full px-2.5 py-1 text-[10.5px] bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.12)] text-[#5C7690] dark:text-[#79c0ff] capitalize">{lead.contactStrategy.decision.replace(/_/g, ' ')}</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Contact</span><strong className="capitalize">{lead.contactStrategy.targetRole}</strong><p className="text-[#8C8478] mt-1">{lead.contactStrategy.targetIdentityConfidence}% confidence</p></div>
+                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Best channel</span><strong className="capitalize">{lead.contactStrategy.recommendedChannel}</strong><p className="text-[#8C8478] mt-1">{lead.contactStrategy.channelConfidence}% confidence</p></div>
+                    {lead.contactStrategy.channelPrior && <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Channel prior</span><strong className="capitalize">{lead.contactStrategy.channelPrior.preferred.slice(0, 3).join(' → ')}</strong><p className="text-[#8C8478] mt-1">{lead.contactStrategy.channelPrior.reason}</p></div>}
+                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Sender</span><strong className="capitalize">{lead.contactStrategy.senderMode}</strong><p className="text-[#8C8478] mt-1 truncate">{lead.contactStrategy.senderIdentity}</p></div>
+                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Draft route</span><strong className="capitalize">{lead.contactStrategy.draftingChannel || 'Manual'}</strong><p className="text-[#8C8478] mt-1">{lead.contactStrategy.usedModel ? 'Reviewed with model' : 'Rule-based route'}</p></div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11.5px]">
+                  <div><span className="font-medium text-[#58524A] dark:text-[#c9d1d9] block mb-1">How to approach</span><p className="text-[#58524A] dark:text-[#c9d1d9] leading-relaxed">{lead.contactStrategy.approach}</p></div>
+                  <div><span className="font-medium text-[#58524A] dark:text-[#c9d1d9] block mb-1">Why this route</span><p className="text-[#58524A] dark:text-[#c9d1d9] leading-relaxed">{lead.contactStrategy.reason}</p></div>
+                  {lead.manualOutreachAsset && (
+                    <div className="rounded-xl border border-[#BFD6C3] dark:border-[#3d6245] bg-[#F3F8F1] dark:bg-[rgba(63,129,75,0.12)] p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#4B6B53] dark:text-[#8ddb8d]">{lead.manualOutreachAsset.title}</span>
+                        <span className="text-[10px] uppercase tracking-wide text-[#8C8478]">Manual only</span>
+                      </div>
+                      <p className="whitespace-pre-wrap text-[11.5px] leading-relaxed text-[#3F4D42] dark:text-[#c9d1d9]">{lead.manualOutreachAsset.message}</p>
+                      <ul className="list-disc pl-4 space-y-1 text-[10.5px] text-[#68756B] dark:text-[#8b949e]">
+                        {lead.manualOutreachAsset.instructions.map((instruction, index) => <li key={`${instruction}-${index}`}>{instruction}</li>)}
+                      </ul>
+                      <button type="button" onClick={() => void recordManualOutreach()} disabled={manualOutreachBusy} className="rounded-lg bg-[#5B7F63] hover:bg-[#4B6B53] text-white px-3 py-1.5 text-[10.5px] disabled:opacity-50">
+                        {manualOutreachBusy ? 'Recording…' : 'Record manual outreach'}
+                      </button>
+                    </div>
+                  )}
+                  </div>
+                  <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] p-3"><span className="font-medium text-[#A8763F] dark:text-[#f0883e] block mb-1">Strongest angle</span><p className="text-[11.5px] text-[#58524A] dark:text-[#c9d1d9]">{lead.contactStrategy.strongestAngle}</p></div>
+                  {lead.outreachBundle && <div className="rounded-xl border border-[#CAD8E2] dark:border-[rgba(88,166,255,0.35)] bg-[#F4F8FB] dark:bg-[rgba(56,139,253,0.12)] p-3 text-[11px] space-y-1"><div className="flex items-center justify-between"><span className="font-semibold text-[#5C7690] dark:text-[#79c0ff]">Unified outreach bundle</span><span>{lead.outreachBundle.evidenceClaimIds.length} evidence links</span></div><p className="text-[#58524A] dark:text-[#c9d1d9]">{lead.outreachBundle.draft ? `Structured ${lead.outreachBundle.draft.channel} sequence ready.` : lead.outreachBundle.manualAsset ? `${lead.outreachBundle.manualAsset.title} ready for manual use.` : 'Strategy saved; asset still requires research.'}</p></div>}
+                  {(lead.contactStrategy.researchNeeded?.length > 0 || lead.contactStrategy.risks?.length > 0) && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+                    {lead.contactStrategy.researchNeeded?.length > 0 && <div className="rounded-xl bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3"><span className="font-medium text-[#8A6427] dark:text-[#f2cc60] block mb-1">Research needed</span><ul className="list-disc pl-4 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.contactStrategy.researchNeeded.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul></div>}
+                    {lead.contactStrategy.risks?.length > 0 && <div className="rounded-xl bg-[#F5E9E5] dark:bg-[rgba(248,81,73,0.12)] p-3"><span className="font-medium text-[#8A4B3C] dark:text-[#ffaba5] block mb-1">Risks</span><ul className="list-disc pl-4 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.contactStrategy.risks.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul></div>}
+                  </div>}
+                </div>
+              )}
+
+              {/* Contact and social research evidence */}
+              <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Contact research</span>
+                    <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] mt-1">Observed routes, provider checks, and uncertainty are kept separate.</p>
+                  </div>
+                  <span className="rounded-full px-2.5 py-1 text-[10.5px] bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.16)] text-[#3F5A45] dark:text-[#7ee787]">{contactResearch.length} provider checks</span>
+                </div>
+
+                {contactDiscovery && (
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                    {[
+                      ['Emails observed', contactDiscovery.emails?.length || 0],
+                      ['Phones observed', contactDiscovery.phones?.length || 0],
+                      ['Contact pages', contactDiscovery.contactPages?.length || 0],
+                      ['Forms', contactDiscovery.contactForms?.length || 0],
+                      ['WhatsApp links', contactDiscovery.whatsappLinks?.length || 0],
+                    ].map(([label, count]) => <div key={label} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">{label}</span><strong>{count}</strong></div>)}
+                  </div>
+                )}
+
+                {contactResearch.length > 0 ? (
+                  <div className="space-y-2">
+                    {contactResearch.map((record, index) => (
+                      <div key={`${record.provider}-${record.observedAt}-${index}`} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 text-[11px]">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] capitalize">{record.provider === 'zerobounce' ? 'ZeroBounce' : record.provider === 'twilio' ? 'Twilio Lookup' : record.provider === 'veriphone' ? 'Veriphone' : record.provider}</span>
+                          <span className={`rounded-full px-2 py-0.5 capitalize ${record.status === 'completed' ? 'bg-[#E9F0E9] text-[#3F5A45] dark:bg-[rgba(46,160,67,0.16)] dark:text-[#7ee787]' : record.status === 'failed' ? 'bg-[#F5E9E5] text-[#8A4B3C] dark:bg-[rgba(248,81,73,0.12)] dark:text-[#ffaba5]' : 'bg-[#FFF8E8] text-[#8A6427] dark:bg-[rgba(210,153,34,0.12)] dark:text-[#f2cc60]'}`}>{record.status}</span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[#58524A] dark:text-[#c9d1d9]">
+                          {record.email && <span>Email: <strong>{record.email}</strong> · {record.emailStatus || 'unknown'}</span>}
+                          {record.phoneNormalized && <span>Phone: <strong>{record.phoneNormalized}</strong></span>}
+                          {record.phoneValid != null && <span>Number: <strong>{record.phoneValid ? 'provider verified' : 'invalid'}</strong></span>}
+                          {record.phoneLineType && <span>Line: <strong className="capitalize">{record.phoneLineType}</strong></span>}
+                        </div>
+                        {record.evidence?.length > 0 && <p className="mt-1.5 text-[#8C8478] dark:text-[#8b949e]">{record.evidence.join(' ')}</p>}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e]">No paid contact-research provider was used for this lead. Publicly observed contact routes remain above.</p>
+                )}
+
+                {contactDiscovery && (contactDiscovery.emails?.length > 0 || contactDiscovery.phones?.length > 0 || contactDiscovery.contactPages?.length > 0 || contactDiscovery.contactForms?.length > 0 || contactDiscovery.whatsappLinks?.length > 0) && (
+                  <div className="space-y-1.5 text-[11px]">
+                    <span className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Evidence links and observed values</span>
+                    {[...(contactDiscovery.emails || []), ...(contactDiscovery.phones || [])].slice(0, 6).map((item, index) => <p key={`${item.kind}-${item.value}-${index}`} className="text-[#8C8478] dark:text-[#8b949e] break-all"><strong className="capitalize">{item.kind}</strong>: {item.value} · {item.match.replace('_', ' ')} · {item.sourceUrl}</p>)}
+                    {[...(contactDiscovery.contactPages || []), ...(contactDiscovery.contactForms || []), ...(contactDiscovery.whatsappLinks || [])].slice(0, 6).map((url, index) => <a key={`${url}-${index}`} href={url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-[#5C7690] dark:text-[#79c0ff] hover:underline break-all"><ExternalLink className="h-3 w-3 shrink-0" />{url}</a>)}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Social research</span>
+                    <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] mt-1">Category-aware selection excludes Instagram here; P1 leads may inspect up to two profiles.</p>
+                  </div>
+                  <span className="rounded-full px-2.5 py-1 text-[10.5px] bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.12)] text-[#5C7690] dark:text-[#79c0ff]">{socialProfiles.length} scraped</span>
+                </div>
+                <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">{candidateSocialLinks.length ? `${candidateSocialLinks.length} non-Instagram candidate link${candidateSocialLinks.length === 1 ? '' : 's'} found; ${socialProfiles.length ? 'the selected profile result is shown below.' : 'none has returned data yet.'}` : 'No non-Instagram social links were discovered for this lead.'}</p>
+                {socialProfiles.length > 0 && <div className="space-y-2">{socialProfiles.map((profile, index) => <div key={`${profile.platform}-${profile.handle || index}`} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 text-[11px]"><div className="flex items-center justify-between gap-2 flex-wrap"><span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] capitalize">{profile.platform} {profile.handle ? `· ${profile.handle}` : ''}</span><span className="capitalize text-[#5C7690] dark:text-[#79c0ff]">{profile.identityStatus || 'unverified'} · {profile.identityConfidence ?? 0}% match</span></div><div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[#58524A] dark:text-[#c9d1d9]"><span>Source: <strong>{profile.dataSource === 'lobstr' ? 'Lobstr.io' : profile.dataSource}</strong></span>{profile.followerCount != null && <span>Followers: <strong>{profile.followerCount.toLocaleString()}</strong></span>}{profile.linkedWebsiteOrContact && <a href={profile.linkedWebsiteOrContact} target="_blank" rel="noreferrer" className="text-[#5C7690] dark:text-[#79c0ff] hover:underline">Profile/site link</a>}</div>{profile.identityEvidence?.length ? <p className="mt-1.5 text-[#8C8478] dark:text-[#8b949e]">{profile.identityEvidence.join(' ')}</p> : null}</div>)}</div>}
+              </div>
 
               {/* Canonical Truth Claims */}
               <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
@@ -1342,6 +1758,21 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Evidence</span><strong>{reviewPacket.claimSummary?.active || 0} current · {reviewPacket.claimSummary?.expired || 0} expired</strong></div>
                     <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Alerts</span><strong>{reviewPacket.temporal?.triggers?.length || 0}</strong></div>
                   </div>
+                  <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[#8C8478]">Lead-level provider cost</span>
+                      <strong>${Number(reviewPacket.costs?.totalUsd || 0).toFixed(4)}</strong>
+                    </div>
+                    {reviewPacket.costs?.entries?.length > 0 ? (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {reviewPacket.costs.entries.map((entry: any, index: number) => (
+                          <span key={`${entry.provider}-${entry.stage}-${index}`} className="rounded-full bg-white dark:bg-[#161b22] px-2 py-0.5 border border-[#EAE4D9] dark:border-[#30363d] text-[10px]">
+                            {entry.provider} · {entry.stage} · ${Number(entry.amountUsd || 0).toFixed(4)}
+                          </span>
+                        ))}
+                      </div>
+                    ) : <p className="mt-1 text-[10px] text-[#8C8478]">No provider charges recorded for this lead.</p>}
+                  </div>
                   {reviewPacket.temporal?.triggers?.length > 0 && <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 space-y-1.5"><span className="font-semibold text-[#8A6427] dark:text-[#f2cc60]">Changes detected</span>{reviewPacket.temporal.triggers.map((trigger: any, index: number) => <div key={`${trigger.id || trigger.predicate || 'trigger'}-${index}`} className="text-[11px] text-[#58524A] dark:text-[#c9d1d9]">{trigger.message || trigger.description || `${trigger.predicate || 'Evidence'} changed`}{trigger.oldValue != null || trigger.newValue != null ? ` · ${String(trigger.oldValue ?? 'unknown')} → ${String(trigger.newValue ?? 'unknown')}` : ''}</div>)}</div>}
                   <div className="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar">
                     {(reviewPacket.statusTransitions || []).slice(-8).reverse().map((transition: any, index: number) => (
@@ -1357,7 +1788,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   </div>
                   <div className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">
                     Sources observed: {reviewPacket.sourceObservations?.length || 0}
-                    {reviewPacket.sourceObservations?.slice(0, 3).map((observation: any, index: number) => (
+                    {reviewPacket.sourceObservations?.map((observation: any, index: number) => (
                       <span key={`${observation.sourceKind}-${index}`} className="ml-2 inline-flex rounded-full bg-[#FAF8F4] dark:bg-[#21262d] px-2 py-0.5 border border-[#EAE4D9] dark:border-[#30363d]">{observation.sourceKind}</span>
                     ))}
                   </div>
@@ -1371,7 +1802,13 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
             3. STICKY MODAL FOOTER BAR
             ============================================================ */}
         <div className="px-6 py-4 border-t border-[#EAE4D9] dark:border-[#30363d] bg-white dark:bg-[#161b22] flex items-center justify-between flex-wrap gap-3 shrink-0">
-          <div className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e]">Human approval required before sending</div>
+          <div className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e]">
+            {actionError ? (
+              <span className="text-[#A85F4F] dark:text-[#ff7b72] font-medium">{actionError}</span>
+            ) : (
+              'Human approval required before sending'
+            )}
+          </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
             {lead.status === 'awaiting_approval' && (
@@ -1383,46 +1820,91 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   className="w-40 sm:w-52 px-3 py-1.5 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] text-[11.5px] text-[#2C2924] dark:text-[#f0f6fc]"
                 />
                 <button
-                  onClick={() => {
-                    onReject(lead.id, reviewId, rejectionReason);
-                    onClose();
-                  }}
-                  className="px-4 py-1.5 rounded-xl text-[12px] font-medium text-[#A85F4F] dark:text-[#ff7b72] bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.18)] hover:bg-[#F9DDD8] dark:hover:bg-[rgba(248,81,73,0.28)] transition-colors cursor-pointer"
-                >
-                  Reject lead
-                </button>
-                <button
-                  onClick={() => {
-                    if (!isSynthetic) {
-                      onApprove(lead.id, reviewId);
+                  onClick={async () => {
+                    if (actionBusy) return;
+                    setActionBusy(true);
+                    setActionError(null);
+                    try {
+                      await onRejectLead(lead.id, reviewId, rejectionReason);
+                      setReviewState('completed');
+                      setReviewId(undefined);
                       onClose();
+                    } catch (err: any) {
+                      if (err?.isConflict || err?.status === 409) {
+                        setReviewState('conflict');
+                        setActionError('Conflict: This lead was modified concurrently. Please refresh.');
+                      } else {
+                        setActionError(err?.message || 'Could not reject this lead.');
+                      }
+                    } finally {
+                      setActionBusy(false);
                     }
                   }}
-                  disabled={isSynthetic}
+                  disabled={actionBusy}
+                  className="px-4 py-1.5 rounded-xl text-[12px] font-medium text-[#A85F4F] dark:text-[#ff7b72] bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.18)] hover:bg-[#F9DDD8] dark:hover:bg-[rgba(248,81,73,0.28)] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {actionBusy ? 'Processing…' : 'Reject lead'}
+                </button>
+                <button
+                  onClick={async () => {
+                    if (isSynthetic || actionBusy) return;
+                    setActionBusy(true);
+                    setActionError(null);
+                    try {
+                      await onApprove(lead.id, reviewId);
+                      setReviewState('completed');
+                      setReviewId(undefined);
+                      onClose();
+                    } catch (err: any) {
+                      if (err?.isConflict || err?.status === 409) {
+                        setReviewState('conflict');
+                        setActionError('Conflict: This lead was modified concurrently. Please refresh.');
+                      } else {
+                        setActionError(err?.message || 'Could not approve this lead.');
+                      }
+                    } finally {
+                      setActionBusy(false);
+                    }
+                  }}
+                  disabled={isSynthetic || actionBusy}
                   className={`px-5 py-1.5 rounded-xl text-[12px] font-medium transition-colors cursor-pointer ${
-                    isSynthetic
+                    isSynthetic || actionBusy
                       ? 'bg-[#F4F1EA] dark:bg-[#21262d] text-[#B3AA9C] dark:text-[#6e7681] cursor-not-allowed'
                       : 'bg-[#5B7F63] hover:bg-[#4B6B53] text-white shadow-xs'
                   }`}
                 >
-                  Approve Outreach
+                  {actionBusy ? 'Approving…' : 'Approve Outreach'}
                 </button>
               </>
             )}
 
             {lead.status === 'approved' && (
               <button
-                onClick={() => {
-                  if (!isSynthetic) {
-                    onSend(lead.id);
+                onClick={async () => {
+                  if (isSynthetic || actionBusy) return;
+                  setActionBusy(true);
+                  setActionError(null);
+                  try {
+                    await onSend(lead.id);
+                    setReviewState('completed');
+                    setReviewId(undefined);
                     onClose();
+                  } catch (err: any) {
+                    if (err?.isConflict || err?.status === 409) {
+                      setReviewState('conflict');
+                      setActionError('Conflict: This lead was modified concurrently. Please refresh.');
+                    } else {
+                      setActionError(err?.message || 'Could not dispatch this lead.');
+                    }
+                  } finally {
+                    setActionBusy(false);
                   }
                 }}
-                disabled={isSynthetic || (lead.draft?.channel === 'email' && !emailDispatchEnabled)}
+                disabled={isSynthetic || actionBusy || (lead.draft?.channel === 'email' && !emailDispatchEnabled)}
                 className="px-5 py-1.5 rounded-xl text-[12px] font-medium bg-[#5C7690] hover:bg-[#48637F] text-white flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shadow-xs"
               >
                 <Send className="h-3.5 w-3.5" />
-                Send Outreach Message
+                {actionBusy ? 'Recording…' : 'Record Simulated Dispatch'}
               </button>
             )}
           </div>

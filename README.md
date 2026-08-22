@@ -28,18 +28,31 @@ Prospera uses **Apify's Google Maps Scraper** (`compass/crawler-google-places`) 
 2. Go to **Settings -> API Tokens** and copy your token.
 3. Add it to your `.env` file:
    ```env
-   APIFY_API_TOKEN="apify_api_..."
+   APIFY_AHSAN_API_TOKEN="apify_api_..."
+   APIFY_EHSAN_API_TOKEN=""
+   APIFY_SHANI_API_TOKEN=""
+   APIFY_HAMMAD_API_TOKEN=""
+   APIFY_SADAF_API_TOKEN=""
+   APIFY_EHTASHAM_API_TOKEN=""
+   APIFY_SHAMI_API_TOKEN=""
+   APIFY_SADAF2_API_TOKEN=""
+   APIFY_SADAF3_API_TOKEN=""
    APIFY_GOOGLE_MAPS_ACTOR_ID="compass/crawler-google-places"
-   APIFY_MONTHLY_BUDGET_USD="5"
+   APIFY_GOOGLE_REVIEWS_ACTOR_ID="compass/google-maps-reviews-scraper"
+   APIFY_ACCOUNT_MONTHLY_BUDGET_USD="5"
+   APIFY_MONTHLY_BUDGET_USD=""
+   APIFY_REVIEW_REFRESH_MAX_REVIEWS="25"
    APIFY_MAX_RESULTS_PER_SEARCH="15"
-   APIFY_MAX_QUERIES_PER_CATEGORY="1"
+APIFY_MAX_QUERIES_PER_CATEGORY="3"
    APIFY_ALLOW_BACKFILL="false"
    FINDER_MIN_PREQUALIFICATION_SCORE="35"
    ```
 
 ### Budget Guard & Fallback Behavior
-- **`APIFY_MONTHLY_BUDGET_USD`**: Controls the maximum USD spent per calendar month (default: `$5`). Prospera tracks accumulated spend in `data/apify_budget.json` and will automatically stop calling Apify before budget is exceeded.
-- **Geoapify Automatic Fallback**: If `APIFY_API_TOKEN` is unset, monthly budget is exhausted, or an Apify run encounters an error, Prospera automatically and seamlessly falls back to Geoapify Places search. The pipeline continues working with reduced data quality (no ratings/hours/review counts).
+- **Named Apify account failover**: Google Maps searches try `ahsan`, `ehsan`, `shani`, `hammad`, `sadaf`, `ehtasham`, `shami`, `sadaf2`, and `sadaf3` in that order. The first account must be configured as `APIFY_AHSAN_API_TOKEN`; later accounts are optional. Failover is limited to authentication, quota/credit, rate-limit, and provider-start failures.
+- **Apify budget**: usage is recorded per named account in `data/apify_budget.json`; `APIFY_ACCOUNT_MONTHLY_BUDGET_USD` defaults to `$5` per configured account, with optional overrides such as `APIFY_AHSAN_MONTHLY_BUDGET_USD`. `APIFY_MONTHLY_BUDGET_USD` remains an optional combined safety cap. Old aggregate ledger values are retained as unattributed legacy spend and conservatively reduce each account's available balance until reconciled.
+- **Email discovery waterfall**: first-party website extraction runs first, then Snov.io domain search, then Hunter when configured. Snov uses `SNOV_API_USER_ID` and `SNOV_API_SECRET`; discovered addresses are evidence only until ZeroBounce or another verifier validates them.
+- **Multi-Source Organic Discovery Fallback**: If no named Apify token is configured, every eligible account is individually budget-exhausted, or all named Apify accounts fail, Prospera automatically falls back to organic web search (Tavily/Firecrawl/SerpAPI) and social-first discovery (Instagram). The pipeline continues working seamlessly.
 
 ## Local Instagram Enrichment via Instaloader (Free Alternative)
 

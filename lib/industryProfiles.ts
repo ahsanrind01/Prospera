@@ -1,4 +1,5 @@
 export interface IndustryProfile {
+  displayName?: string;
   categoryKeywords: string[];
   avgDealSize: 'low' | 'medium' | 'high' | 'enterprise'; // <2k, 2-10k, 10-50k, 50k+
   typicalSalesCycle: 'short' | 'medium' | 'long';
@@ -25,6 +26,7 @@ export const INDUSTRY_PROFILES: IndustryProfile[] = [
     timingSeasonality: [3, 4, 5, 6, 9, 10], // spring/fall
   },
   {
+    displayName: 'Healthcare & Clinics',
     categoryKeywords: ['dental', 'implant', 'cosmetic', 'medical spa', 'aesthetic', 'chiropractic', 'clinic', 'plastic surgery'],
     avgDealSize: 'high',
     typicalSalesCycle: 'medium',
@@ -106,11 +108,13 @@ export function getIndustryProfile(category: string = ''): IndustryProfile | und
   const normCat = category.toLowerCase().trim();
   if (!normCat) return undefined;
 
+  let bestMatch: { profile: IndustryProfile; keywordLength: number } | undefined;
   for (const profile of INDUSTRY_PROFILES) {
-    if (profile.categoryKeywords.some((kw) => normCat.includes(kw))) {
-      return profile;
+    for (const keyword of profile.categoryKeywords) {
+      if (normCat.includes(keyword) && (!bestMatch || keyword.length > bestMatch.keywordLength)) {
+        bestMatch = { profile, keywordLength: keyword.length };
+      }
     }
   }
-
-  return undefined;
+  return bestMatch?.profile;
 }

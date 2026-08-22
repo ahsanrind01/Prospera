@@ -5,6 +5,7 @@ import { calculateSalesPriority, runScoringAgent } from '../agents/scoring';
 import { runArbiterAgent } from '../agents/arbiter';
 import { runBuyerIntelligenceAgent } from '../agents/buyerIntelligence';
 import { EnrichmentOutput, RawLeadData } from '../src/types';
+import { getIndustryProfile } from '../lib/industryProfiles';
 import {
   calibrationSummary,
   kendallTauB,
@@ -195,7 +196,7 @@ export async function evaluateLead(
       humanScore: referenceScore,
       humanNotes: humanNotes || '',
       scoringScore: mockScoringScore,
-      priority: calculateSalesPriority(finalAgentScore, 85, leadIsDisqualified(raw)),
+      priority: calculateSalesPriority(finalAgentScore, 85, leadIsDisqualified(raw), getIndustryProfile(raw.category || '')?.minViableScore ?? Number(process.env.REJECT_BELOW_SCORE ?? 45)),
       evidenceConfidence: 85,
       scoringSubscores: {
         websiteOpportunity: 20,
@@ -270,7 +271,7 @@ export async function evaluateLead(
     humanScore: referenceScore,
     humanNotes: humanNotes || '',
     scoringScore: scoring.score,
-    priority: calculateSalesPriority(finalAgentScore, scoring.evidenceConfidence, disqualified),
+    priority: calculateSalesPriority(finalAgentScore, scoring.evidenceConfidence, disqualified, getIndustryProfile(raw.category || '')?.minViableScore ?? Number(process.env.REJECT_BELOW_SCORE ?? 45)),
     evidenceConfidence: scoring.evidenceConfidence,
     scoringSubscores: {
       websiteOpportunity: scoring.websiteOpportunityScore ?? scoring.needScore,
@@ -367,6 +368,12 @@ export async function runEvaluation() {
     ? allDataset
     : getEvaluatableSubset(allDataset, { includeProvisional: false, includeSynthetic: false }) as unknown as GoldenLeadEntry[];
 
+  if (targetDataset.length === 0) {
+    throw new Error(
+      'No reviewed/adjudicated evaluation records are available. Evaluation is fail-closed; add human-reviewed data or run an explicit smoke test.'
+    );
+  }
+
   if (targetDataset.length < 300 && !isSmokeTest) {
     console.warn(
       `\n⚠️  WARNING: Reviewed/Adjudicated cohort currently contains ${targetDataset.length} records (<300 target).`
@@ -394,6 +401,10 @@ export async function runEvaluation() {
   }
 
   const metrics = computeVariantMetrics(results, variantArg);
+
+  if (results.length === 0) {
+    throw new Error('No evaluation cases completed successfully; refusing to publish empty metrics.');
+  }
 
   console.log(`\n========================================================================`);
   console.log(` EVALUATION SUMMARY METRICS [Variant: ${variantArg}]`);

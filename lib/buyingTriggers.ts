@@ -14,6 +14,7 @@ export const BUYING_TRIGGER_WEIGHTS: Record<string, number> = {
   strong_reputation_weak_web: 3,
   high_value_service_category: 2,
   high_customer_pain_opportunity: 3,
+  competitor_digital_disadvantage: 2,
 };
 
 export interface BuyingTriggerStrength {

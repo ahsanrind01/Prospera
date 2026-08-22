@@ -38,7 +38,7 @@ async function runLeadIdentityDedupeTests() {
   
   // Case A: Same name, nearby GPS coordinates (< 150m) -> Duplicate
   const leadA: RawLeadData = {
-    placeId: 'geoapify_place_101',
+    placeId: 'apify_place_101',
     name: 'Austin Family Dental Care',
     address: '100 Congress Ave, Austin, TX',
     phone: '+1 512-555-0101',
@@ -63,7 +63,7 @@ async function runLeadIdentityDedupeTests() {
 
   // Case B: Same name, different city/far GPS -> NOT duplicate (different branches/clinics)
   const leadB_farBranch: RawLeadData = {
-    placeId: 'geoapify_place_102',
+    placeId: 'apify_place_102',
     name: 'Austin Family Dental Care',
     address: '12000 North Mopac, Austin, TX',
     phone: '+1 512-555-0999',
@@ -114,26 +114,26 @@ async function runLeadIdentityDedupeTests() {
   const otherCity = { ...leadB_farBranch, city: 'Dallas, TX' };
   assert(isDuplicateLead(leadA, otherCity) === false, 'Same name and identity-like data in another city stays separate');
 
-  // 3. Test Cross-Run Database Identity Resolution
-  console.log('\n3. Testing Cross-Run Database Identity Resolution & Upsert...');
+  // 3. Test db.findExistingLeadIdentity and cross-run deduplication...
+  console.log('\n3. Testing db.findExistingLeadIdentity and cross-run deduplication...');
 
   // Clear data or test identity lifecycle
   const businessName = 'Benchmark Roofing & Solar Specialists';
   const targetCity = 'Denver, CO';
 
-  // Step 1: Discover via Geoapify in Run 1
+  // Step 1: Discover via Apify Maps in Run 1
   const identity1 = await db.upsertLeadIdentity(
     businessName,
     targetCity,
-    'geoapify_real_roofing_999',
+    'apify_real_roofing_999',
     'Roofing Contractor',
     39.7392,
     -104.9903,
     false
   );
 
-  assert(identity1 !== null, 'Created initial lead identity for Geoapify discovery');
-  assert(identity1.allKnownPlaceIds.includes('geoapify_real_roofing_999'), 'First seen placeId stored in allKnownPlaceIds');
+  assert(identity1 !== null, 'Created initial lead identity for Apify discovery');
+  assert(identity1.allKnownPlaceIds.includes('apify_real_roofing_999'), 'First seen placeId stored in allKnownPlaceIds');
 
   // Step 2: Discover via Web Search in Run 2 with synthetic place ID
   const searchMatch = await db.findExistingLeadIdentity(
@@ -158,7 +158,7 @@ async function runLeadIdentityDedupeTests() {
     false
   );
 
-  assert(identity2.allKnownPlaceIds.length >= 2, 'allKnownPlaceIds contains both Geoapify and Web Search place IDs');
+  assert(identity2.allKnownPlaceIds.length >= 2, 'allKnownPlaceIds contains both Apify and Web Search place IDs');
   assert(identity2.allKnownPlaceIds.includes('web_search_denver_benchmark_1723456_0'), 'Appended second channel placeId');
 
   // Step 4: Test Uncertain duplicate resolution (same name & city but no lat/lon)

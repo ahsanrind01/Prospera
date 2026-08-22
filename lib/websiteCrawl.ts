@@ -4,10 +4,12 @@ import { settleReservation, tryReserve } from './providerBudgetTracker';
 export interface WebsitePageEvidence {
   url: string;
   title?: string;
-  pageType: 'home' | 'contact' | 'about' | 'services' | 'booking' | 'menu' | 'pricing' | 'other';
+  pageType: 'home' | 'contact' | 'about' | 'services' | 'booking' | 'menu' | 'pricing' | 'portfolio' | 'faq' | 'blog' | 'testimonials' | 'other';
   provider: 'native' | 'playwright' | 'firecrawl';
   observedAt: string;
   contentLength?: number;
+  wordCount?: number;
+  conversionSignals?: { form: boolean; phone: boolean; email: boolean; booking: boolean };
 }
 
 export interface ExternalWebsiteEvidence {
@@ -24,6 +26,7 @@ export interface FirecrawlWebsiteResult {
   pages: WebsitePageEvidence[];
   sourceUrls: string[];
   finalUrl: string;
+  internalLinkCount?: number;
 }
 
 function usableKey(value?: string): boolean {
@@ -38,6 +41,10 @@ function classifyPage(url: string, title = ''): WebsitePageEvidence['pageType'] 
   if (/book|appointment|reserve|schedule/.test(value)) return 'booking';
   if (/menu|order|catering/.test(value)) return 'menu';
   if (/price|pricing|cost|rate/.test(value)) return 'pricing';
+  if (/portfolio|our-work|case-study|projects|gallery/.test(value)) return 'portfolio';
+  if (/faq|frequently-asked|questions/.test(value)) return 'faq';
+  if (/blog|news|articles|resources/.test(value)) return 'blog';
+  if (/testimonial|reviews|success-stor/.test(value)) return 'testimonials';
   return 'other';
 }
 
@@ -52,6 +59,19 @@ function sameOrigin(candidate: string, origin: URL): boolean {
 
 function cleanHtml(value: unknown): string {
   return typeof value === 'string' ? value.slice(0, 1_500_000) : '';
+}
+
+function pageSignals(html: string): Pick<WebsitePageEvidence, 'wordCount' | 'conversionSignals'> {
+  const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return {
+    wordCount: text ? text.split(/\s+/).length : 0,
+    conversionSignals: {
+      form: /<form\b/i.test(html),
+      phone: /tel:|call\s+(?:us|now)|phone/i.test(html),
+      email: /mailto:|[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(html),
+      booking: /book\s+(?:now|online)|appointment|schedule|reserve/i.test(text),
+    },
+  };
 }
 
 async function firecrawlScrape(apiKey: string, url: string, signal: AbortSignal): Promise<any | null> {
@@ -101,15 +121,17 @@ export async function crawlWebsiteWithFirecrawl(websiteUrl: string): Promise<Fir
     }
 
     const homeUrl = String(home.metadata?.sourceURL || home.metadata?.url || origin.href);
+    const homeHtml = cleanHtml(home.html) || cleanHtml(home.markdown);
     const pages: WebsitePageEvidence[] = [{
       url: homeUrl,
       title: typeof home.metadata?.title === 'string' ? home.metadata.title : undefined,
       pageType: 'home',
       provider: 'firecrawl',
       observedAt: new Date().toISOString(),
-      contentLength: cleanHtml(home.html).length,
+      contentLength: homeHtml.length,
+      ...pageSignals(homeHtml),
     }];
-    const htmlParts = [cleanHtml(home.html) || cleanHtml(home.markdown)];
+    const htmlParts = [homeHtml];
     const links = Array.isArray(home.links) ? home.links : [];
     const selectedUrls: string[] = Array.from(new Set(links.map((link: unknown) => String(link)).filter((link: string) => sameOrigin(link, origin))))
       .map((link) => String(link));
@@ -134,6 +156,7 @@ export async function crawlWebsiteWithFirecrawl(websiteUrl: string): Promise<Fir
           provider: 'firecrawl',
           observedAt: new Date().toISOString(),
           contentLength: pageHtml.length,
+          ...pageSignals(pageHtml),
         });
       } catch (err: any) {
         logger.warn({ url: selectedPage.url, err: err?.message || String(err) }, '[Firecrawl] Secondary page scrape failed');
@@ -141,7 +164,7 @@ export async function crawlWebsiteWithFirecrawl(websiteUrl: string): Promise<Fir
     }
 
     settleReservation(reservation, pages.length);
-    return { html: htmlParts.join('\n'), pages, sourceUrls: pages.map((page) => page.url), finalUrl: homeUrl };
+    return { html: htmlParts.join('\n'), pages, sourceUrls: pages.map((page) => page.url), finalUrl: homeUrl, internalLinkCount: selectedUrls.length };
   } catch (err: any) {
     logger.warn({ url: websiteUrl, err: err?.message || String(err) }, '[Firecrawl] Targeted website crawl failed gracefully');
     settleReservation(reservation, 0);

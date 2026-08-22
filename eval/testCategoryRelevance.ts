@@ -1,4 +1,4 @@
-import { validateCategoryRelevance, mapCategoryToGeoapify } from '../agents/finder';
+import { validateCategoryRelevance } from '../agents/finder';
 
 async function runCategoryRelevanceTests() {
   console.log('====================================================');
@@ -18,71 +18,59 @@ async function runCategoryRelevanceTests() {
     }
   }
 
-  const dentalTaxonomy = await mapCategoryToGeoapify('dentists');
-  console.log(`Mapped "dentists" taxonomy: "${dentalTaxonomy}"\n`);
-
-  // Test 1: Real dental clinic matching category taxonomy
+  // Test 1: Real dental clinic matching category
   const t1 = validateCategoryRelevance(
-    ['healthcare', 'healthcare.dentist', 'healthcare.clinic'],
-    dentalTaxonomy,
-    'Lahore Dental Care',
-    'dentists'
+    ['Dentist', 'Dental clinic'],
+    'dentists',
+    'Lahore Dental Care'
   );
-  assert(t1.isMatch && !t1.isDisqualified && !t1.isUnverified, 'Legitimate dental clinic matches taxonomy');
+  assert(t1.isMatch && !t1.isDisqualified && !t1.isUnverified, 'Legitimate dental clinic matches target category');
 
   // Test 2: Lahore City Museum (museum category + name)
   const t2 = validateCategoryRelevance(
-    ['tourism', 'tourism.sights', 'tourism.museum'],
-    dentalTaxonomy,
-    'Lahore City Museum',
-    'dentists'
+    ['museum', 'tourist_attraction'],
+    'dentists',
+    'Lahore City Museum'
   );
   assert(t2.isDisqualified && !t2.isMatch, 'Lahore City Museum is strictly disqualified from dentists search', t2.reason);
 
   // Test 3: Corvit Lahore / University (education category + name)
   const t3 = validateCategoryRelevance(
-    ['education', 'education.university'],
-    dentalTaxonomy,
-    'Corvit Lahore',
-    'dentists'
+    ['university', 'school'],
+    'dentists',
+    'Corvit Lahore'
   );
   assert(t3.isDisqualified && !t3.isMatch, 'Corvit University is strictly disqualified from dentists search', t3.reason);
 
   // Test 4: Army Museum Lahore (name term "museum" + "army")
   const t4 = validateCategoryRelevance(
-    ['tourism.museum'],
-    dentalTaxonomy,
-    'Army Museum Lahore',
-    'dentists'
+    ['museum'],
+    'dentists',
+    'Army Museum Lahore'
   );
   assert(t4.isDisqualified, 'Army Museum Lahore is strictly disqualified', t4.reason);
 
   // Test 5: Generic commercial fallback candidate (unverified)
   const t5 = validateCategoryRelevance(
     ['commercial', 'building'],
-    dentalTaxonomy,
-    'Smile Center',
-    'dentists'
+    'dentists',
+    'Smile Center'
   );
-  assert(!t5.isDisqualified && t5.isUnverified, 'Generic commercial building without taxonomy is flagged unverified', t5.reason);
+  assert(!t5.isDisqualified && t5.isUnverified, 'Generic commercial building without category match is flagged unverified', t5.reason);
 
   // Test 6: Restaurant search properly matches cafe/bakery/restaurant
-  const cafeTaxonomy = await mapCategoryToGeoapify('Artisan Bakery');
   const t6 = validateCategoryRelevance(
-    ['catering', 'catering.bakery'],
-    cafeTaxonomy,
-    'Grand Central Bakery',
-    'Artisan Bakery'
+    ['Bakery', 'Cafe'],
+    'Artisan Bakery',
+    'Grand Central Bakery'
   );
-  assert(t6.isMatch && !t6.isDisqualified, 'Artisan bakery matches catering taxonomy');
+  assert(t6.isMatch && !t6.isDisqualified, 'Artisan bakery matches target category');
 
   // Test 7: Government/Embassy entity in plumbing search
-  const plumbTaxonomy = await mapCategoryToGeoapify('Plumber');
   const t7 = validateCategoryRelevance(
-    ['administrative'],
-    plumbTaxonomy,
-    'Embassy of France',
-    'Plumber'
+    ['embassy', 'administrative'],
+    'Plumber',
+    'Embassy of France'
   );
   assert(t7.isDisqualified, 'Embassy is disqualified from plumber search', t7.reason);
 

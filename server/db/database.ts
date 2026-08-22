@@ -1,5 +1,5 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { eq, desc, and } from 'drizzle-orm';
+import { eq, desc, and, sql } from 'drizzle-orm';
 import pg from 'pg';
 import dotenv from 'dotenv';
 import { runs, leads, traceEvents, leadIdentities, leadStatusTransitions, leadTruthClaims, outreachAttempts } from './schema';
@@ -7,8 +7,23 @@ import { AgentTelemetryRecord, CostLedgerEntry, HumanReviewRecord, LeadRecord, R
 import { normalizeName, calculateHaversineDistance, isSyntheticPlaceId, normalizePhone, normalizeWebsiteHost, normalizeAddress } from '../../lib/dedupe';
 import { logger } from '../../lib/logger';
 import { assertLeadTransition } from '../../lib/leadStateMachine';
+import { z } from 'zod';
 
 dotenv.config();
+
+const persistedLeadEnvelope = z.object({
+  id: z.string(),
+  runId: z.string(),
+  status: z.string(),
+  raw: z.record(z.string(), z.any()),
+}).passthrough();
+
+function validatePersistedLead(row: any): any {
+  const result = persistedLeadEnvelope.safeParse({ id: row.id, runId: row.runId, status: row.status, raw: row.raw });
+  if (result.success) return row;
+  logger.warn({ leadId: row.id, issues: result.error.issues.slice(0, 5) }, '[Database] Legacy or malformed lead envelope detected; applying safe defaults');
+  return { ...row, raw: row.raw && typeof row.raw === 'object' ? row.raw : { placeId: row.placeId || '', name: 'Unknown business', address: '', phone: '', website: null } };
+}
 
 const connectionString =
   process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/prospera';
@@ -55,6 +70,7 @@ class DatabaseService {
     }>,
     runRequests: {} as Record<string, string>,
     runLeases: {} as Record<string, { owner: string; expiresAt: number }>,
+    leadStageClaims: {} as Record<string, { owner: string; expiresAt: number }>,
     humanReviews: [] as HumanReviewRecord[],
     truthClaims: {} as Record<string, LeadTruthClaim>,
     temporalSnapshots: [] as TemporalSnapshot[],
@@ -96,6 +112,7 @@ class DatabaseService {
             id TEXT PRIMARY KEY,
             category TEXT NOT NULL,
             city TEXT NOT NULL,
+            country TEXT NOT NULL DEFAULT '',
             "limit" INTEGER NOT NULL DEFAULT 4,
             status TEXT NOT NULL DEFAULT 'running',
             total_leads_found INTEGER NOT NULL DEFAULT 0,
@@ -104,11 +121,26 @@ class DatabaseService {
             raw_candidates_discovered INTEGER NOT NULL DEFAULT 0,
             duplicates_skipped INTEGER NOT NULL DEFAULT 0,
             uncertain_duplicates INTEGER NOT NULL DEFAULT 0,
+            contact_ready_count INTEGER NOT NULL DEFAULT 0,
+            manual_ready_count INTEGER NOT NULL DEFAULT 0,
+            research_only_count INTEGER NOT NULL DEFAULT 0,
+            held_count INTEGER NOT NULL DEFAULT 0,
+            avoided_count INTEGER NOT NULL DEFAULT 0,
+            failed_count INTEGER NOT NULL DEFAULT 0,
+            provider_failure_count INTEGER NOT NULL DEFAULT 0,
             is_demo_mode BOOLEAN NOT NULL DEFAULT FALSE,
             started_at TEXT NOT NULL,
             completed_at TEXT,
             error TEXT
           );
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS country TEXT NOT NULL DEFAULT '';
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS contact_ready_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS manual_ready_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS research_only_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS held_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS avoided_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS failed_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS provider_failure_count INTEGER NOT NULL DEFAULT 0;
 
           CREATE TABLE IF NOT EXISTS run_requests (
             idempotency_key TEXT PRIMARY KEY,
@@ -129,12 +161,15 @@ class DatabaseService {
             is_synthetic BOOLEAN NOT NULL DEFAULT FALSE,
             possible_duplicate_unresolved BOOLEAN NOT NULL DEFAULT FALSE,
             enrichment JSONB,
+            visual_audit JSONB,
             buyer_intelligence JSONB,
             scoring JSONB,
             arbiter JSONB,
             final_score INTEGER,
             tier TEXT,
             draft JSONB,
+            manual_outreach_asset JSONB,
+            outreach_bundle JSONB,
             approved_at TEXT,
             sent_at TEXT,
             delivery_status TEXT DEFAULT 'not_sent',
@@ -144,6 +179,22 @@ class DatabaseService {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
           );
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS manual_outreach_asset JSONB;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS outreach_bundle JSONB;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS visual_audit JSONB;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS yield_score INTEGER;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS yield_band TEXT;
+
+          CREATE TABLE IF NOT EXISTS lead_stage_claims (
+            -- Candidate key is used here because a claim is acquired before
+            -- the canonical LeadRecord exists during discovery processing.
+            lead_id TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            PRIMARY KEY (lead_id, stage)
+          );
+          CREATE INDEX IF NOT EXISTS lead_stage_claims_expiry_idx ON lead_stage_claims (expires_at);
 
           CREATE TABLE IF NOT EXISTS human_reviews (
             id TEXT PRIMARY KEY,
@@ -408,6 +459,7 @@ class DatabaseService {
         id: run.id,
         category: run.category,
         city: run.city,
+        country: run.country,
         limit: run.limit,
         status: run.status,
         totalLeadsFound: run.totalLeadsFound,
@@ -416,6 +468,13 @@ class DatabaseService {
         rawCandidatesDiscovered: run.rawCandidatesDiscovered || 0,
         duplicatesSkipped: run.duplicatesSkipped || 0,
         uncertainDuplicates: run.uncertainDuplicates || 0,
+        contactReadyCount: run.contactReadyCount || 0,
+        manualReadyCount: run.manualReadyCount || 0,
+        researchOnlyCount: run.researchOnlyCount || 0,
+        heldCount: run.heldCount || 0,
+        avoidedCount: run.avoidedCount || 0,
+        failedCount: run.failedCount || 0,
+        providerFailureCount: run.providerFailureCount || 0,
         isDemoMode: Boolean(run.isDemoMode),
         startedAt: run.startedAt,
         completedAt: run.completedAt || null,
@@ -503,6 +562,38 @@ class DatabaseService {
     return Date.parse(result.rows[0].expires_at) <= Date.now();
   }
 
+  /** Claims one lead/stage so recovery or a second worker cannot duplicate it. */
+  async claimLeadStage(leadId: string, stage: string, owner: string, ttlMs: number): Promise<boolean> {
+    await this.init();
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    const key = `${leadId}:${stage}`;
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      const existing = this.memoryFallback.leadStageClaims[key];
+      if (existing && existing.expiresAt > Date.now() && existing.owner !== owner) return false;
+      this.memoryFallback.leadStageClaims[key] = { owner, expiresAt: Date.parse(expiresAt) };
+      return true;
+    }
+    const result = await this.pool.query(
+      `INSERT INTO lead_stage_claims (lead_id, stage, owner, expires_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (lead_id, stage) DO UPDATE SET owner = EXCLUDED.owner, expires_at = EXCLUDED.expires_at
+       WHERE lead_stage_claims.expires_at < $5 OR lead_stage_claims.owner = $3
+       RETURNING lead_id`,
+      [leadId, stage, owner, expiresAt, new Date().toISOString()]
+    );
+    return Boolean(result.rowCount);
+  }
+
+  async releaseLeadStage(leadId: string, stage: string, owner: string): Promise<void> {
+    await this.init();
+    const key = `${leadId}:${stage}`;
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      if (this.memoryFallback.leadStageClaims[key]?.owner === owner) delete this.memoryFallback.leadStageClaims[key];
+      return;
+    }
+    await this.pool.query('DELETE FROM lead_stage_claims WHERE lead_id = $1 AND stage = $2 AND owner = $3', [leadId, stage, owner]);
+  }
+
   async cancelRun(runId: string): Promise<RunRecord | null> {
     await this.init();
     if (this.useMemoryFallback || !this.db || !this.pool) {
@@ -537,6 +628,7 @@ class DatabaseService {
         id: r.id,
         category: r.category,
         city: r.city,
+        country: r.country || '',
         limit: r.limit,
         status: r.status as any,
         totalLeadsFound: r.totalLeadsFound,
@@ -545,6 +637,13 @@ class DatabaseService {
         rawCandidatesDiscovered: r.rawCandidatesDiscovered,
         duplicatesSkipped: r.duplicatesSkipped,
         uncertainDuplicates: r.uncertainDuplicates,
+        contactReadyCount: r.contactReadyCount,
+        manualReadyCount: r.manualReadyCount,
+        researchOnlyCount: r.researchOnlyCount,
+        heldCount: r.heldCount,
+        avoidedCount: r.avoidedCount,
+        failedCount: r.failedCount,
+        providerFailureCount: r.providerFailureCount,
         isDemoMode: r.isDemoMode,
         startedAt: r.startedAt,
         completedAt: r.completedAt,
@@ -578,6 +677,13 @@ class DatabaseService {
       if (updates.rawCandidatesDiscovered !== undefined) updateData.rawCandidatesDiscovered = updates.rawCandidatesDiscovered;
       if (updates.duplicatesSkipped !== undefined) updateData.duplicatesSkipped = updates.duplicatesSkipped;
       if (updates.uncertainDuplicates !== undefined) updateData.uncertainDuplicates = updates.uncertainDuplicates;
+      if (updates.contactReadyCount !== undefined) updateData.contactReadyCount = updates.contactReadyCount;
+      if (updates.manualReadyCount !== undefined) updateData.manualReadyCount = updates.manualReadyCount;
+      if (updates.researchOnlyCount !== undefined) updateData.researchOnlyCount = updates.researchOnlyCount;
+      if (updates.heldCount !== undefined) updateData.heldCount = updates.heldCount;
+      if (updates.avoidedCount !== undefined) updateData.avoidedCount = updates.avoidedCount;
+      if (updates.failedCount !== undefined) updateData.failedCount = updates.failedCount;
+      if (updates.providerFailureCount !== undefined) updateData.providerFailureCount = updates.providerFailureCount;
       if (updates.isDemoMode !== undefined) updateData.isDemoMode = updates.isDemoMode;
       if (updates.completedAt !== undefined) updateData.completedAt = updates.completedAt;
       if (updates.error !== undefined) updateData.error = updates.error;
@@ -608,6 +714,7 @@ class DatabaseService {
         id: r.id,
         category: r.category,
         city: r.city,
+        country: r.country || '',
         limit: r.limit,
         status: r.status as any,
         totalLeadsFound: r.totalLeadsFound,
@@ -616,6 +723,13 @@ class DatabaseService {
         rawCandidatesDiscovered: r.rawCandidatesDiscovered,
         duplicatesSkipped: r.duplicatesSkipped,
         uncertainDuplicates: r.uncertainDuplicates,
+        contactReadyCount: r.contactReadyCount,
+        manualReadyCount: r.manualReadyCount,
+        researchOnlyCount: r.researchOnlyCount,
+        heldCount: r.heldCount,
+        avoidedCount: r.avoidedCount,
+        failedCount: r.failedCount,
+        providerFailureCount: r.providerFailureCount,
         isDemoMode: r.isDemoMode,
         startedAt: r.startedAt,
         completedAt: r.completedAt,
@@ -687,20 +801,20 @@ class DatabaseService {
     }
   }
 
-  async countRecentMarketOutreach(city: string, since: string): Promise<number> {
+  async countRecentMarketOutreach(city: string, since: string): Promise<number | null> {
     await this.init();
     const cityToken = city.trim().toLowerCase().split(',')[0].trim();
     const statuses = ['sent', 'contacted', 'replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'];
     if (this.useMemoryFallback || !this.db) {
       return Object.values(this.memoryFallback.leads).filter((lead) => {
-        const location = String(lead.raw?.city || lead.raw?.address || '').toLowerCase();
+        const location = String(lead.raw?.city || '').toLowerCase();
         return location.includes(cityToken) && new Date(lead.updatedAt).getTime() >= new Date(since).getTime() && statuses.includes(lead.status);
       }).length;
     }
     try {
       const result = await this.pool!.query(
         `SELECT COUNT(*)::int AS count FROM leads
-         WHERE LOWER(COALESCE(raw->>'city', raw->>'address', '')) LIKE $1
+         WHERE LOWER(COALESCE(raw->>'city', '')) LIKE $1
            AND updated_at >= $2
            AND status = ANY($3::text[])`,
         [`%${cityToken}%`, since, statuses]
@@ -708,7 +822,7 @@ class DatabaseService {
       return Number(result.rows[0]?.count || 0);
     } catch (err: any) {
       logger.warn({ err: err.message, city }, 'Market outreach count failed; continuing without saturation block');
-      return 0;
+      return null;
     }
   }
 
@@ -736,9 +850,12 @@ class DatabaseService {
         isSynthetic: Boolean(lead.isSynthetic ?? lead.raw?.isSynthetic),
         possibleDuplicateUnresolved,
         enrichment: lead.enrichment,
+        visualAudit: lead.visualAudit,
         buyerIntelligence: lead.buyerIntelligence,
         scoring: lead.scoring,
         arbiter: lead.arbiter,
+        yieldScore: lead.yieldScore || lead.raw?.yieldAssessment?.yieldScore || null,
+        yieldBand: lead.yieldBand || lead.raw?.yieldAssessment?.yieldBand || null,
         finalScore: lead.finalScore,
         tier,
         priority: lead.priority || lead.scoring?.priority || null,
@@ -1153,7 +1270,7 @@ class DatabaseService {
     try {
       const results = await this.db.select().from(leads).where(eq(leads.id, leadId)).limit(1);
       if (results.length === 0) return null;
-      const l = results[0];
+      const l = validatePersistedLead(results[0]);
       return {
         id: l.id,
         runId: l.runId,
@@ -1170,6 +1287,7 @@ class DatabaseService {
         eligibilityReasons: l.raw?.eligibilityReasons,
         eligibilityEvidence: l.raw?.eligibilityEvidence,
         enrichment: l.enrichment || undefined,
+        visualAudit: l.visualAudit || l.raw?.visualAudit || undefined,
         buyerIntelligence: l.buyerIntelligence || undefined,
         scoring: l.scoring || undefined,
         arbiter: l.arbiter || undefined,
@@ -1177,6 +1295,8 @@ class DatabaseService {
         tier: (l.tier as any) || undefined,
         priority: (l.priority as any) || l.scoring?.priority || undefined,
         draft: l.draft || undefined,
+        manualOutreachAsset: l.manualOutreachAsset || undefined,
+        outreachBundle: l.outreachBundle || undefined,
         salesOutcome: l.salesOutcome || undefined,
         approvedAt: l.approvedAt,
         sentAt: l.sentAt,
@@ -1224,6 +1344,7 @@ class DatabaseService {
       }
       if (updates.isSynthetic !== undefined) updateData.isSynthetic = updates.isSynthetic;
       if (updates.enrichment !== undefined) updateData.enrichment = updates.enrichment;
+      if (updates.visualAudit !== undefined) updateData.visualAudit = updates.visualAudit;
       if (updates.buyerIntelligence !== undefined) updateData.buyerIntelligence = updates.buyerIntelligence;
       if (updates.scoring !== undefined) updateData.scoring = updates.scoring;
       if (updates.arbiter !== undefined) updateData.arbiter = updates.arbiter;
@@ -1231,6 +1352,8 @@ class DatabaseService {
       if (updates.tier !== undefined) updateData.tier = updates.tier;
       if (updates.priority !== undefined) updateData.priority = updates.priority;
       if (updates.draft !== undefined) updateData.draft = updates.draft;
+      if (updates.manualOutreachAsset !== undefined) updateData.manual_outreach_asset = updates.manualOutreachAsset;
+      if (updates.outreachBundle !== undefined) updateData.outreach_bundle = updates.outreachBundle;
       if (updates.salesOutcome !== undefined) updateData.salesOutcome = updates.salesOutcome;
       if (updates.approvedAt !== undefined) updateData.approvedAt = updates.approvedAt;
       if (updates.sentAt !== undefined) updateData.sentAt = updates.sentAt;
@@ -1471,6 +1594,38 @@ class DatabaseService {
     return result.rows;
   }
 
+  async listOutreachAttempts(): Promise<Array<Record<string, unknown>>> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) return [...this.memoryFallback.outreachAttempts];
+    const result = await this.pool.query(
+      `SELECT idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt"
+       FROM outreach_attempts ORDER BY created_at DESC`
+    );
+    return result.rows;
+  }
+
+  async recordManualOutreachAttempt(idempotencyKey: string, contactKey: string, leadId: string, channel: string): Promise<{ claimed: boolean; existing?: Record<string, unknown> }> {
+    await this.init();
+    const now = new Date().toISOString();
+    if (this.useMemoryFallback || !this.pool) {
+      const existing = this.memoryFallback.outreachAttempts.find((attempt) => attempt.idempotencyKey === idempotencyKey);
+      if (existing) return { claimed: false, existing };
+      const attempt = { idempotencyKey, contactKey, leadId, channel, status: 'manual_recorded', createdAt: now };
+      this.memoryFallback.outreachAttempts.push(attempt);
+      return { claimed: true, existing: attempt };
+    }
+    const result = await this.pool.query(
+      `INSERT INTO outreach_attempts (idempotency_key, contact_key, lead_id, channel, status, created_at)
+       VALUES ($1, $2, $3, $4, 'manual_recorded', $5)
+       ON CONFLICT (idempotency_key) DO NOTHING
+       RETURNING idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt"`,
+      [idempotencyKey, contactKey, leadId, channel, now]
+    );
+    if (result.rowCount) return { claimed: true, existing: result.rows[0] };
+    const existing = await this.pool.query('SELECT idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt" FROM outreach_attempts WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey]);
+    return { claimed: false, existing: existing.rows[0] };
+  }
+
   /**
    * Prune only operational history. Lead records and identity records are
    * retained because they are the business system of record. This is opt-in
@@ -1632,12 +1787,18 @@ class DatabaseService {
   }
 
   /** Claims an outreach idempotency key and moves the lead to sent atomically. */
-  async claimAndMarkOutreachSent(idempotencyKey: string, contactKey: string, leadId: string, channel: string, extra: Partial<LeadRecord>): Promise<{ claimed: boolean; transitioned: boolean; existing?: any; updated?: LeadRecord | null }> {
+  async claimAndMarkOutreachSent(idempotencyKey: string, contactKey: string, leadId: string, channel: string, extra: Partial<LeadRecord>): Promise<{ claimed: boolean; transitioned: boolean; blocked?: 'suppressed' | 'cooldown'; existing?: any; updated?: LeadRecord | null }> {
     await this.init();
     const now = new Date().toISOString();
     if (this.useMemoryFallback || !this.db || !this.pool) {
       const existing = this.memoryFallback.outreachAttempts.find((attempt) => attempt.idempotencyKey === idempotencyKey);
       if (existing) return { claimed: false, transitioned: false, existing };
+      const control = this.memoryFallback.outreachControls[contactKey];
+      if (control?.suppressed) return { claimed: false, transitioned: false, blocked: 'suppressed' };
+      const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+      if (this.memoryFallback.outreachAttempts.some((attempt) => attempt.contactKey === contactKey && attempt.status !== 'failed' && new Date(attempt.createdAt).getTime() >= cutoff)) {
+        return { claimed: false, transitioned: false, blocked: 'cooldown' };
+      }
       const lead = this.memoryFallback.leads[leadId];
       if (!lead || lead.status !== 'approved') return { claimed: false, transitioned: false };
       const attempt = { idempotencyKey, contactKey, leadId, channel, status: 'simulated', createdAt: now };
@@ -1649,6 +1810,29 @@ class DatabaseService {
     }
 
     const result = await this.db.transaction(async (tx) => {
+      // Re-check inside the transaction. The preflight check in the HTTP
+      // handler is advisory; this is the send-time safety boundary.
+      const controlRows = await tx.execute(sql`
+        SELECT suppressed
+        FROM outreach_contact_controls
+        WHERE contact_key = ${contactKey}
+        FOR UPDATE
+      `);
+      if ((controlRows as any).rows?.[0]?.suppressed === true) {
+        return { claimed: false, transitioned: false, blocked: 'suppressed' as const };
+      }
+      const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      const recentRows = await tx.execute(sql`
+        SELECT 1
+        FROM outreach_attempts
+        WHERE contact_key = ${contactKey}
+          AND created_at >= ${cutoff}
+          AND status <> 'failed'
+        LIMIT 1
+      `);
+      if ((recentRows as any).rows?.length) {
+        return { claimed: false, transitioned: false, blocked: 'cooldown' as const };
+      }
       const claim = await tx.insert(outreachAttempts).values({
         idempotencyKey,
         contactKey,
@@ -1699,7 +1883,7 @@ class DatabaseService {
         : this.db.select().from(leads).orderBy(desc(leads.createdAt));
 
       const results = await query;
-      return results.map((l) => ({
+      return results.map((row) => { const l = validatePersistedLead(row); return ({
         id: l.id,
         runId: l.runId,
         placeId: l.placeId || l.raw?.placeId || undefined,
@@ -1722,6 +1906,8 @@ class DatabaseService {
         tier: (l.tier as any) || undefined,
         priority: (l.priority as any) || l.scoring?.priority || undefined,
         draft: l.draft || undefined,
+        manualOutreachAsset: l.manualOutreachAsset || undefined,
+        outreachBundle: l.outreachBundle || undefined,
         salesOutcome: l.salesOutcome || undefined,
         approvedAt: l.approvedAt,
         sentAt: l.sentAt,
@@ -1731,7 +1917,7 @@ class DatabaseService {
         errorMessage: l.errorMessage,
         createdAt: l.createdAt,
         updatedAt: l.updatedAt,
-      }));
+      }); });
     } catch (err: any) {
       logger.error({ err: err.message }, 'Error listing leads from PostgreSQL');
       throw new Error(`Lead listing failed: ${err.message}`);
@@ -1803,17 +1989,18 @@ class DatabaseService {
       // fixture, an incomplete lead, or a lead with no refreshable web/social
       // source would only create a misleading snapshot without checking
       // anything new.
-      const hasRefreshableSource = Boolean(lead.raw.website || lead.raw.socialProfile || lead.raw.socialDiscovery?.instagramHandle);
+      // Google review refresh is deliberately limited to P1/P2. P3/P4 leads
+      // retain their discovery-time review evidence but do not consume Apify
+      // credits during monitoring.
+      if (lead.priority !== 'P1' && lead.priority !== 'P2') continue;
+      const hasRefreshableSource = Boolean(lead.raw.googleMapsUrl);
       if (lead.isSynthetic || excludedStatuses.has(lead.status) || !hasRefreshableSource) continue;
       const latest = await this.getLatestTemporalSnapshot(lead.id);
       const p1Days = Math.max(1, Number(process.env.TEMPORAL_MONITOR_P1_INTERVAL_DAYS || 7));
       const p2Days = Math.max(p1Days, Number(process.env.TEMPORAL_MONITOR_P2_INTERVAL_DAYS || 30));
-      const defaultDays = Math.max(p2Days, Number(process.env.TEMPORAL_MONITOR_DEFAULT_INTERVAL_DAYS || 90));
       const days = lead.priority === 'P1' || (lead.finalScore || lead.raw.salesValueScore || 0) >= 80
         ? p1Days
-        : lead.priority === 'P2' || (lead.finalScore || lead.raw.salesValueScore || 0) >= 60
-        ? p2Days
-        : defaultDays;
+        : p2Days;
       if (!latest || now - Date.parse(latest.capturedAt) >= days * 86400000) due.push(lead);
       if (due.length >= Math.max(1, Math.min(limit, 100))) break;
     }
@@ -1914,7 +2101,7 @@ class DatabaseService {
 
   async clearAllData(): Promise<void> {
     await this.init();
-    this.memoryFallback = { runs: {}, leads: {}, events: [], identities: {}, outreachControls: {}, outreachAttempts: [], agentTelemetry: [], costLedger: [], statusTransitions: [], runRequests: {}, runLeases: {}, humanReviews: [], truthClaims: {}, temporalSnapshots: [], temporalTriggers: [] };
+    this.memoryFallback = { runs: {}, leads: {}, events: [], identities: {}, outreachControls: {}, outreachAttempts: [], agentTelemetry: [], costLedger: [], statusTransitions: [], runRequests: {}, runLeases: {}, leadStageClaims: {}, humanReviews: [], truthClaims: {}, temporalSnapshots: [], temporalTriggers: [] };
     if (this.db) {
       try {
         await this.pool?.query('DELETE FROM outreach_attempts');
@@ -1923,6 +2110,7 @@ class DatabaseService {
         await this.pool?.query('DELETE FROM cost_ledger');
         await this.pool?.query('DELETE FROM lead_status_transitions');
         await this.pool?.query('DELETE FROM run_leases');
+        await this.pool?.query('DELETE FROM lead_stage_claims');
         await this.pool?.query('DELETE FROM run_requests');
         await this.pool?.query('DELETE FROM human_reviews');
         await this.pool?.query('DELETE FROM lead_truth_claims');

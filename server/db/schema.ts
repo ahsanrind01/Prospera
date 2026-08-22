@@ -6,6 +6,8 @@ import {
   ScoringOutput,
   ArbiterOutput,
   DraftingOutput,
+  ManualOutreachAsset,
+  OutreachBundle,
   LeadStatus,
   ConversionTier,
   SalesPriority,
@@ -13,12 +15,15 @@ import {
   AgentRole,
   TraceEventStatus,
   LeadTruthClaim,
+  VisualAuditOutput,
+  YieldBand,
 } from '../../src/types';
 
 export const runs = pgTable('runs', {
   id: text('id').primaryKey(),
   category: text('category').notNull(),
   city: text('city').notNull(),
+  country: text('country').notNull().default(''),
   limit: integer('limit').notNull().default(4),
   status: text('status').notNull().default('running'),
   totalLeadsFound: integer('total_leads_found').notNull().default(0),
@@ -27,6 +32,13 @@ export const runs = pgTable('runs', {
   rawCandidatesDiscovered: integer('raw_candidates_discovered').notNull().default(0),
   duplicatesSkipped: integer('duplicates_skipped').notNull().default(0),
   uncertainDuplicates: integer('uncertain_duplicates').notNull().default(0),
+  contactReadyCount: integer('contact_ready_count').notNull().default(0),
+  manualReadyCount: integer('manual_ready_count').notNull().default(0),
+  researchOnlyCount: integer('research_only_count').notNull().default(0),
+  heldCount: integer('held_count').notNull().default(0),
+  avoidedCount: integer('avoided_count').notNull().default(0),
+  failedCount: integer('failed_count').notNull().default(0),
+  providerFailureCount: integer('provider_failure_count').notNull().default(0),
   isDemoMode: boolean('is_demo_mode').notNull().default(false),
   startedAt: text('started_at').notNull(),
   completedAt: text('completed_at'),
@@ -46,13 +58,18 @@ export const leads = pgTable(
     isSynthetic: boolean('is_synthetic').notNull().default(false),
     possibleDuplicateUnresolved: boolean('possible_duplicate_unresolved').notNull().default(false),
     enrichment: jsonb('enrichment').$type<EnrichmentOutput>(),
+    visualAudit: jsonb('visual_audit').$type<VisualAuditOutput>(),
     buyerIntelligence: jsonb('buyer_intelligence').$type<BuyerIntelligenceOutput>(),
     scoring: jsonb('scoring').$type<ScoringOutput>(),
     arbiter: jsonb('arbiter').$type<ArbiterOutput>(),
+    yieldScore: integer('yield_score'),
+    yieldBand: text('yield_band').$type<YieldBand>(),
     finalScore: integer('final_score'),
     tier: text('tier').$type<ConversionTier>(),
     priority: text('priority').$type<SalesPriority>(),
     draft: jsonb('draft').$type<DraftingOutput>(),
+    manualOutreachAsset: jsonb('manual_outreach_asset').$type<ManualOutreachAsset>(),
+    outreachBundle: jsonb('outreach_bundle').$type<OutreachBundle>(),
     salesOutcome: jsonb('sales_outcome').$type<SalesOutcome>(),
     approvedAt: text('approved_at'),
     sentAt: text('sent_at'),
@@ -211,4 +228,32 @@ export const temporalTriggers = pgTable('temporal_triggers', {
   status: text('status').notNull().default('active'),
 }, (table) => [
   index('temporal_triggers_lead_status_idx').on(table.leadId, table.status, table.detectedAt),
+]);
+
+export const leadSuppressions = pgTable('lead_suppressions', {
+  id: text('id').primaryKey(),
+  entityKey: text('entity_key').notNull(),
+  channel: text('channel').default('all'),
+  lastContactedAt: text('last_contacted_at'),
+  doNotContact: boolean('do_not_contact').notNull().default(false),
+  reason: text('reason'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => [
+  index('lead_suppressions_entity_key_idx').on(table.entityKey),
+  index('lead_suppressions_do_not_contact_idx').on(table.doNotContact),
+]);
+
+export const routeOutcomeLogs = pgTable('route_outcome_logs', {
+  id: text('id').primaryKey(),
+  leadId: text('lead_id'),
+  businessName: text('business_name'),
+  channel: text('channel').notNull(),
+  destination: text('destination'),
+  outcome: text('outcome').notNull(),
+  notes: text('notes'),
+  loggedAt: text('logged_at').notNull(),
+}, (table) => [
+  index('route_outcome_logs_lead_idx').on(table.leadId, table.loggedAt),
+  index('route_outcome_logs_channel_idx').on(table.channel, table.outcome),
 ]);

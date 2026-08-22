@@ -32,7 +32,7 @@ import {
   Maximize2,
   Minimize2,
 } from 'lucide-react';
-import { LeadRecord, LeadStatus, SalesPriority, LostReason, RunRecord } from '../types';
+import { LeadRecord, LeadStatus, SalesPriority, LostReason, RunRecord, SalesOutcomeStatus } from '../types';
 
 interface LeadBoardProps {
   leads: LeadRecord[];
@@ -44,7 +44,7 @@ interface LeadBoardProps {
   onBulkApprove?: (leadIds: string[]) => void;
   onBulkReject?: (leadIds: string[]) => void;
   onBulkSend?: (leadIds: string[]) => void;
-  onUpdateOutcome?: (leadId: string, status: LeadStatus, lostReason?: string, notes?: string) => void;
+  onUpdateOutcome?: (leadId: string, status: SalesOutcomeStatus, lostReason?: string, notes?: string) => void;
   onFilteredLeadsChange?: (leads: LeadRecord[]) => void;
   selectedRunId?: string;
   onSelectedRunIdChange?: (runId: string) => void;
@@ -203,6 +203,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   const [stageFilter, setStageFilter] = useState<string>(initial.stageFilter);
   const [confidenceFilter, setConfidenceFilter] = useState<'all' | 'high' | 'low'>('all');
   const [contactFilter, setContactFilter] = useState<'all' | 'ready' | 'missing'>('all');
+  const [yieldFilter, setYieldFilter] = useState<'all' | 'high' | 'medium' | 'near_miss' | 'unviable'>('all');
+  const [eligibilityFilter, setEligibilityFilter] = useState<'all' | 'eligible' | 'needs_review' | 'excluded' | 'unknown'>('all');
+  const [visualFilter, setVisualFilter] = useState<'all' | 'completed' | 'skipped' | 'failed'>('all');
+  const [freshnessFilter, setFreshnessFilter] = useState<'all' | 'fresh_only' | 'stale_only'>('all');
+  const [suppressionFilter, setSuppressionFilter] = useState<'all' | 'clear' | 'suppressed'>('all');
   const [disagreementOnly, setDisagreementOnly] = useState(false);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [sortBy, setSortBy] = useState<'score' | 'confidence' | 'priority' | 'newest'>(initial.sortBy);
@@ -283,7 +288,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   // Reset pagination on filter change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, priorityFilter, qualityFilter, stageFilter, sortBy, selectedRunId]);
+  }, [searchQuery, priorityFilter, qualityFilter, stageFilter, sortBy, selectedRunId, yieldFilter, eligibilityFilter, visualFilter, freshnessFilter, suppressionFilter]);
 
   // ----------------------------------------------------
   // Filter and Sort Pipeline
@@ -319,22 +324,61 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       const matchesQuality =
         qualityFilter === 'all' || lead.enrichment?.websiteQuality === qualityFilter;
 
-      // 5. Stage filter
+      // 5. Stage filter (Fix: Sent/Contacted includes both statuses)
       const matchesStage =
         stageFilter === 'all' ||
-        // Keep recently approved/sent leads visible so an approval visibly
-        // moves the card into the next column instead of making it disappear.
         (stageFilter === 'action_needed' && ['awaiting_approval', 'approved', 'sent', 'contacted'].includes(lead.status)) ||
         (stageFilter === 'pipeline' && ['replied', 'interested', 'meeting_booked', 'proposal_sent'].includes(lead.status)) ||
-        lead.status === stageFilter;
+        (stageFilter === 'sent' || stageFilter === 'contacted' ? (lead.status === 'sent' || lead.status === 'contacted') : lead.status === stageFilter);
 
       const confidence = lead.scoring?.evidenceConfidence ?? 0;
       const matchesConfidence = confidenceFilter === 'all' || (confidenceFilter === 'high' ? confidence >= 70 : confidence < 70);
-      const hasContact = Boolean(lead.raw.phone || lead.raw.website || lead.raw.socialLinks?.length || lead.raw.socialProfile?.handle || lead.raw.socialDiscovery?.instagramHandle);
-      const matchesContact = contactFilter === 'all' || (contactFilter === 'ready' ? hasContact : !hasContact);
+
+      // Contact readiness: MUST require an actual supported verified route
+      const verification: any = lead.raw.contactVerification;
+      const hasVerifiedRoute = Boolean(
+        lead.raw.contactVerification?.hasActuallyVerifiedPath ||
+        ((verification?.email === 'provider_verified' || verification?.email === 'operator_verified') && (lead.enrichment?.detectedEmail || lead.raw.email)) ||
+        ((verification?.phone === 'provider_verified' || verification?.phone === 'operator_verified') && (verification?.phoneNormalized || lead.raw.phone))
+      );
+      const matchesContact = contactFilter === 'all' || (contactFilter === 'ready' ? hasVerifiedRoute : !hasVerifiedRoute);
+
+      // Yield filter
+      const yieldBand = lead.raw.yieldAssessment?.yieldBand;
+      const matchesYield = yieldFilter === 'all' || yieldBand === yieldFilter;
+
+      // Eligibility filter
+      const elig = lead.raw.eligibilityDecision || lead.raw.commercialEligibility || 'unknown';
+      const matchesElig = eligibilityFilter === 'all' || elig === eligibilityFilter;
+
+      // Visual audit filter
+      const visualStatus = lead.raw.visualAudit?.status;
+      const matchesVisual = visualFilter === 'all' || visualStatus === visualFilter;
+
+      // Freshness filter
+      const isStale = Boolean(lead.contactStrategy?.routeFreshness?.stalenessWarning || lead.raw.businessFreshness?.status === 'stale');
+      const matchesFreshness = freshnessFilter === 'all' || (freshnessFilter === 'stale_only' ? isStale : !isStale);
+
+      // Suppression filter
+      const isSuppressed = Boolean(lead.contactStrategy?.suppressionState?.isSuppressed || lead.raw.suppressionState?.isSuppressed);
+      const matchesSuppression = suppressionFilter === 'all' || (suppressionFilter === 'suppressed' ? isSuppressed : !isSuppressed);
+
       const matchesDisagreement = !disagreementOnly || Boolean(lead.arbiter && !lead.arbiter.agrees);
 
-      return matchesSearch && matchesPriority && matchesQuality && matchesStage && matchesConfidence && matchesContact && matchesDisagreement;
+      return (
+        matchesSearch &&
+        matchesPriority &&
+        matchesQuality &&
+        matchesStage &&
+        matchesConfidence &&
+        matchesContact &&
+        matchesYield &&
+        matchesElig &&
+        matchesVisual &&
+        matchesFreshness &&
+        matchesSuppression &&
+        matchesDisagreement
+      );
     });
 
     result.sort((a, b) => {
@@ -359,7 +403,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     });
 
     return result;
-  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, confidenceFilter, contactFilter, disagreementOnly, sortBy]);
+  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, confidenceFilter, contactFilter, yieldFilter, eligibilityFilter, visualFilter, freshnessFilter, suppressionFilter, disagreementOnly, sortBy]);
 
   // Inform parent of current filtered queue for modal next/prev navigation
   useEffect(() => {
@@ -395,6 +439,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     setSelectedLeadIds(new Set(visibleIds));
   };
 
+  const selectCurrentPage = () => {
+    const pageIds = paginatedTableLeads.map((l) => l.id);
+    setSelectedLeadIds(new Set(pageIds));
+  };
+
   const selectAllP1 = () => {
     const p1Ids = filteredAndSortedLeads
       .filter((l) => (l.priority || l.scoring?.priority) === 'P1')
@@ -413,14 +462,34 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     return filteredAndSortedLeads.slice(start, start + pageSize);
   }, [filteredAndSortedLeads, currentPage, pageSize]);
   const selectedEmailLeads = useMemo(() => leads.filter((lead) => selectedLeadIds.has(lead.id) && lead.status === 'approved' && lead.draft?.channel === 'email'), [leads, selectedLeadIds]);
-  const duplicateNameCounts = useMemo(() => {
+
+  // Robust multi-field duplicate detection (placeId, normalized phone, website domain, name+city)
+  const duplicateKeys = useMemo(() => {
     const counts = new Map<string, number>();
     leads.forEach((lead) => {
-      const key = lead.raw.name.trim().toLowerCase();
-      counts.set(key, (counts.get(key) || 0) + 1);
+      const placeKey = lead.placeId || lead.raw?.placeId;
+      if (placeKey) counts.set(`place:${placeKey}`, (counts.get(`place:${placeKey}`) || 0) + 1);
+      const phoneKey = lead.raw?.phone ? lead.raw.phone.replace(/\D/g, '') : null;
+      if (phoneKey && phoneKey.length >= 7) counts.set(`phone:${phoneKey}`, (counts.get(`phone:${phoneKey}`) || 0) + 1);
+      const domainKey = lead.raw?.website ? lead.raw.website.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').split('/')[0] : null;
+      if (domainKey && domainKey.length > 3) counts.set(`domain:${domainKey}`, (counts.get(`domain:${domainKey}`) || 0) + 1);
+      const nameCityKey = `${lead.raw?.name?.trim().toLowerCase()}_${lead.raw?.city?.trim().toLowerCase() || ''}`;
+      counts.set(`name_city:${nameCityKey}`, (counts.get(`name_city:${nameCityKey}`) || 0) + 1);
     });
     return counts;
   }, [leads]);
+
+  const checkIsDuplicate = (lead: LeadRecord): boolean => {
+    if (lead.possibleDuplicateUnresolved) return true;
+    const placeKey = lead.placeId || lead.raw?.placeId;
+    if (placeKey && (duplicateKeys.get(`place:${placeKey}`) || 0) > 1) return true;
+    const phoneKey = lead.raw?.phone ? lead.raw.phone.replace(/\D/g, '') : null;
+    if (phoneKey && phoneKey.length >= 7 && (duplicateKeys.get(`phone:${phoneKey}`) || 0) > 1) return true;
+    const domainKey = lead.raw?.website ? lead.raw.website.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').split('/')[0] : null;
+    if (domainKey && domainKey.length > 3 && (duplicateKeys.get(`domain:${domainKey}`) || 0) > 1) return true;
+    const nameCityKey = `${lead.raw?.name?.trim().toLowerCase()}_${lead.raw?.city?.trim().toLowerCase() || ''}`;
+    return (duplicateKeys.get(`name_city:${nameCityKey}`) || 0) > 1;
+  };
 
   return (
     <div className="bg-white border border-[#E6E0D4] rounded-3xl p-6 sm:p-7 shadow-sm relative" id="leads-board-panel">
@@ -506,6 +575,23 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         </div>
       </div>
 
+      {/* Visible Board Scope Indicator */}
+      <div className="flex items-center justify-between gap-3 mb-3 px-3.5 py-2 rounded-xl bg-[#FAF8F4] dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] text-[11.5px]">
+        <div className="flex items-center gap-2 text-[#58524A] dark:text-[#c9d1d9]">
+          <span className="font-semibold uppercase tracking-wider text-[10px] text-[#8C8478]">Board Scope:</span>
+          {selectedRunId === 'all' ? (
+            <span><strong>All Runs</strong> · {leads.length} total leads across workspace</span>
+          ) : (
+            <span>
+              <strong>Run {selectedRunId.slice(0, 8)}</strong> ({runs?.find((r) => r.id === selectedRunId)?.city || 'City'} {runs?.find((r) => r.id === selectedRunId)?.category || 'Category'}) · {filteredAndSortedLeads.length} leads in scope
+            </span>
+          )}
+        </div>
+        <span className="text-[11px] text-[#8C8478]">
+          Showing {filteredAndSortedLeads.length} of {leads.length} leads
+        </span>
+      </div>
+
       {/* Filter Chips Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 mb-4 border-b border-[#F0EBE0] text-[12px]">
         <div className="flex flex-wrap items-center gap-2">
@@ -554,13 +640,63 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             <option value="rejected">Not a fit / rejected</option>
             <option value="failed">Needs retry</option>
           </select>
+
           <button type="button" onClick={() => setShowAdvancedFilters((value) => !value)} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#E6E0D4] text-[#58524A] hover:bg-[#F4F1EA] transition-colors">
             <Filter className="h-3 w-3" /> {showAdvancedFilters ? 'Less filters' : 'More filters'}
           </button>
+
           {showAdvancedFilters && <>
-            <select aria-label="Filter by evidence confidence" value={confidenceFilter} onChange={(e) => setConfidenceFilter(e.target.value as 'all' | 'high' | 'low')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]"><option value="all">All evidence</option><option value="high">Strong evidence</option><option value="low">Needs evidence</option></select>
-            <select aria-label="Filter by contact readiness" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as 'all' | 'ready' | 'missing')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]"><option value="all">All contact</option><option value="ready">Has contact</option><option value="missing">No contact</option></select>
-            <label className="flex items-center gap-1.5 text-[#58524A] px-1 cursor-pointer"><input type="checkbox" checked={disagreementOnly} onChange={(e) => setDisagreementOnly(e.target.checked)} className="accent-[#7A6683]" /> Score changed</label>
+            <select aria-label="Filter by evidence confidence" value={confidenceFilter} onChange={(e) => setConfidenceFilter(e.target.value as 'all' | 'high' | 'low')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
+              <option value="all">All evidence</option>
+              <option value="high">Strong evidence</option>
+              <option value="low">Needs evidence</option>
+            </select>
+
+            <select aria-label="Filter by contact readiness" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as 'all' | 'ready' | 'missing')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
+              <option value="all">All contact</option>
+              <option value="ready">Verified Route</option>
+              <option value="missing">Unverified Route</option>
+            </select>
+
+            <select aria-label="Filter by yield band" value={yieldFilter} onChange={(e) => setYieldFilter(e.target.value as any)} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
+              <option value="all">All yield</option>
+              <option value="high">High yield</option>
+              <option value="medium">Medium yield</option>
+              <option value="near_miss">Near miss</option>
+              <option value="unviable">Unviable</option>
+            </select>
+
+            <select aria-label="Filter by commercial eligibility" value={eligibilityFilter} onChange={(e) => setEligibilityFilter(e.target.value as any)} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
+              <option value="all">All eligibility</option>
+              <option value="eligible">Eligible</option>
+              <option value="needs_review">Needs review</option>
+              <option value="excluded">Excluded</option>
+              <option value="unknown">Unknown</option>
+            </select>
+
+            <select aria-label="Filter by visual audit" value={visualFilter} onChange={(e) => setVisualFilter(e.target.value as any)} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
+              <option value="all">All visual status</option>
+              <option value="completed">Visual audit done</option>
+              <option value="skipped">Visual skipped</option>
+              <option value="failed">Visual failed</option>
+            </select>
+
+            <select aria-label="Filter by freshness" value={freshnessFilter} onChange={(e) => setFreshnessFilter(e.target.value as any)} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
+              <option value="all">All freshness</option>
+              <option value="fresh_only">Fresh only</option>
+              <option value="stale_only">Stale warning</option>
+            </select>
+
+            <select aria-label="Filter by suppression" value={suppressionFilter} onChange={(e) => setSuppressionFilter(e.target.value as any)} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
+              <option value="all">All suppression</option>
+              <option value="clear">Clear to contact</option>
+              <option value="suppressed">Suppressed only</option>
+            </select>
+
+            <label className="flex items-center gap-1.5 text-[#58524A] px-1 cursor-pointer">
+              <input type="checkbox" checked={disagreementOnly} onChange={(e) => setDisagreementOnly(e.target.checked)} className="accent-[#7A6683]" />
+              Score changed
+            </label>
           </>}
         </div>
 
@@ -849,6 +985,10 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                                     {lead.enrichment.websiteQuality === 'none' ? 'Website: None' : `Website: ${lead.enrichment.websiteQuality}`}
                                   </span>
                                 )}
+                                {lead.raw.yieldAssessment?.yieldBand && <span className="px-2 py-0.5 rounded-md bg-[#FFF8E8] text-[#8A6427] border border-[#E7C98B]">Yield: {lead.raw.yieldAssessment.yieldBand}</span>}
+                                {lead.raw.visualAudit?.status && <span className="px-2 py-0.5 rounded-md bg-[#E9EEF2] text-[#5C7690]">Visual: {lead.raw.visualAudit.status}</span>}
+                                {lead.raw.contactVerification && <span className="px-2 py-0.5 rounded-md bg-[#FAF8F4] text-[#58524A] border border-[#EAE4D9]">Contact: {lead.raw.contactVerification.hasActuallyVerifiedPath ? 'verified' : 'observed only'}</span>}
+                                {(lead.contactStrategy?.suppressionState?.isSuppressed || lead.raw.suppressionState?.isSuppressed) && <span className="px-2 py-0.5 rounded-md bg-[#FFF4F1] text-[#A85F4F]">Suppressed</span>}
                                 {lead.buyerIntelligence?.likelyDecisionMakerRole && (
                                   <span className="px-2 py-0.5 rounded-md bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.18)] text-[#5C7690] dark:text-[#79c0ff] capitalize truncate max-w-[120px]">
                                     {lead.buyerIntelligence.likelyDecisionMakerRole}
@@ -860,13 +1000,18 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                                     {lead.draft.channel === 'whatsapp' ? 'WhatsApp' : 'Email'}
                                   </span>
                                 )}
+                                {lead.contactStrategy?.recommendedChannel && !lead.draft?.channel && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-[#EEF2FF] dark:bg-[rgba(79,70,229,0.16)] text-[#4F46E5] dark:text-[#a5b4fc] capitalize" title={lead.contactStrategy.approach}>
+                                    Route: {lead.contactStrategy.recommendedChannel}
+                                  </span>
+                                )}
                                 {hasDisagreement && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff] flex items-center gap-1" title="Arbiter revised score">
                                     <Scale className="h-3 w-3" /> Score changed
                                   </span>
                                 )}
                                 {finalScore <= 0 && <span className="px-1.5 py-0.5 rounded-md bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Score unavailable</span>}
-                                {(duplicateNameCounts.get(lead.raw.name.trim().toLowerCase()) || 0) > 1 && <span className="px-1.5 py-0.5 rounded-md bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Possible duplicate</span>}
+                                {checkIsDuplicate(lead) && <span className="px-1.5 py-0.5 rounded-md bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Possible duplicate</span>}
                               </div>
                             </div>
 
@@ -908,7 +1053,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                                 disabled={isSynthetic}
                                 className="w-full mt-2 py-1 px-2.5 rounded-lg text-[11px] font-medium bg-[#5C7690] hover:bg-[#48637F] text-white flex items-center justify-center gap-1 transition-colors cursor-pointer"
                               >
-                                <Send className="h-3 w-3" /> Send Outreach
+                                <Send className="h-3 w-3" /> Record Simulated Dispatch
                               </button>
                             )}
                           </div>
@@ -1098,10 +1243,18 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                                   {lead.enrichment.websiteQuality === 'none' ? 'Website: None' : `Website: ${lead.enrichment.websiteQuality}`}
                                 </span>
                               )}
+                              {lead.raw.yieldAssessment?.yieldBand && <span className="px-1.5 py-0.5 rounded bg-[#FFF8E8] text-[#8A6427]">Yield: {lead.raw.yieldAssessment.yieldBand}</span>}
+                              {lead.raw.visualAudit?.status && <span className="px-1.5 py-0.5 rounded bg-[#E9EEF2] text-[#5C7690]">Visual: {lead.raw.visualAudit.status}</span>}
+                              {(lead.contactStrategy?.suppressionState?.isSuppressed || lead.raw.suppressionState?.isSuppressed) && <span className="px-1.5 py-0.5 rounded bg-[#FFF4F1] text-[#A85F4F]">Suppressed</span>}
                               {lead.draft?.channel && (
                                 <span className="px-1.5 py-0.5 rounded bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.18)] text-[#5C7690] dark:text-[#79c0ff] flex items-center gap-0.5">
                                   {lead.draft.channel === 'whatsapp' ? <MessageSquare className="h-2.5 w-2.5" /> : <Mail className="h-2.5 w-2.5" />}
                                   {lead.draft.channel === 'whatsapp' ? 'WhatsApp' : 'Email'}
+                                </span>
+                              )}
+                              {lead.contactStrategy?.recommendedChannel && !lead.draft?.channel && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#EEF2FF] dark:bg-[rgba(79,70,229,0.16)] text-[#4F46E5] dark:text-[#a5b4fc] capitalize" title={lead.contactStrategy.approach}>
+                                  Route: {lead.contactStrategy.recommendedChannel}
                                 </span>
                               )}
                                 {hasDisagreement && (
@@ -1110,7 +1263,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                                   </span>
                                 )}
                                 {finalScore <= 0 && <span className="px-1.5 py-0.5 rounded bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Score unavailable</span>}
-                                {(duplicateNameCounts.get(lead.raw.name.trim().toLowerCase()) || 0) > 1 && <span className="px-1.5 py-0.5 rounded bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Possible duplicate</span>}
+                                {checkIsDuplicate(lead) && <span className="px-1.5 py-0.5 rounded bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Possible duplicate</span>}
                             </div>
 
                             {/* Quick Action Footer */}
@@ -1200,10 +1353,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                     </button>
                   </th>
                   <th className="py-2.5 px-3">Business</th>
-                  <th className="py-2.5 px-3">Category</th>
+                  <th className="py-2.5 px-3">Yield / Readiness</th>
+                  <th className="py-2.5 px-3">Eligibility</th>
                   <th className="py-2.5 px-3">Priority / Score</th>
-                  <th className="py-2.5 px-3">Confidence</th>
-                  <th className="py-2.5 px-3">Website Gap</th>
+                  <th className="py-2.5 px-3">Contact Route</th>
+                  <th className="py-2.5 px-3">Visual Audit</th>
                   <th className="py-2.5 px-3">Decision Maker</th>
                   <th className="py-2.5 px-3">Stage</th>
                   <th className="py-2.5 px-3 text-right">Action</th>
@@ -1214,6 +1368,10 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                   const finalScore = lead.finalScore ?? lead.scoring?.score ?? 0;
                   const priority = lead.priority || lead.scoring?.priority || 'P3';
                   const isSelected = selectedLeadIds.has(lead.id);
+                  const isDuplicate = checkIsDuplicate(lead);
+                  const isSuppressed = Boolean(lead.contactStrategy?.suppressionState?.isSuppressed || lead.raw.suppressionState?.isSuppressed);
+                  const verification = lead.raw.contactVerification as any;
+                  const hasVerified = Boolean(verification?.hasActuallyVerifiedPath || ((verification?.email === 'provider_verified' || verification?.email === 'operator_verified') && (lead.enrichment?.detectedEmail || lead.raw.email)));
 
                   return (
                     <tr
@@ -1238,7 +1396,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                         </button>
                       </td>
                       <td className="py-3 px-3 font-medium text-[#2C2924]">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span>{lead.raw.name}</span>
                           {lead.raw.socialDiscovery?.discoverySource === 'web_search' && (
                             <span className="px-1.5 py-0.2 rounded text-[9.5px] font-semibold bg-[#EDE9FE] text-[#6D28D9] border border-[#DDD6FE]">
@@ -1250,10 +1408,34 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                               Social
                             </span>
                           )}
+                          {isDuplicate && (
+                            <span className="px-1.5 py-0.2 rounded text-[9.5px] font-semibold bg-[#FFF8E8] text-[#8A6427] border border-[#E7C98B]">
+                              Duplicate
+                            </span>
+                          )}
+                          {isSuppressed && (
+                            <span className="px-1.5 py-0.2 rounded text-[9.5px] font-semibold bg-[#FFF4F1] text-[#A85F4F] border border-[#E7B8B0]">
+                              Suppressed
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-[#8C8478]">{lead.raw.city || lead.raw.address}</div>
                       </td>
-                      <td className="py-3 px-3 text-[#58524A]">{lead.raw.category || 'Local Business'}</td>
+                      <td className="py-3 px-3">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-semibold text-[#2C2924]">{lead.raw.yieldAssessment?.yieldScore ?? '—'}</span>
+                          {lead.raw.yieldAssessment?.yieldBand && (
+                            <span className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold bg-[#FFF8E8] text-[#8A6427] border border-[#E7C98B] capitalize">
+                              {lead.raw.yieldAssessment.yieldBand.replace('_', ' ')}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <span className="px-2 py-0.5 rounded-full text-[10.5px] bg-[#FAF8F4] border border-[#E6E0D4] text-[#58524A] capitalize">
+                          {String(lead.raw.eligibilityDecision || lead.raw.commercialEligibility || 'unknown').replace('_', ' ')}
+                        </span>
+                      </td>
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-1.5">
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#E9F0E9] text-[#4B6B53]">
@@ -1262,11 +1444,15 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                           <span className="font-semibold text-[#2C2924]">{finalScore}</span>
                         </div>
                       </td>
-                      <td className="py-3 px-3 text-[#8C8478]">
-                        {lead.scoring?.evidenceConfidence ? `${lead.scoring.evidenceConfidence}%` : '—'}
+                      <td className="py-3 px-3">
+                        <span className={`px-2 py-0.5 rounded-full text-[10.5px] border ${hasVerified ? 'bg-[#E9F0E9] text-[#3F5A45] border-[#CDDCC9]' : 'bg-[#FAF8F4] text-[#8C8478] border-[#E6E0D4]'}`}>
+                          {hasVerified ? 'Verified' : 'Observed only'}
+                        </span>
                       </td>
-                      <td className="py-3 px-3 capitalize">
-                        {lead.enrichment?.websiteQuality || (lead.raw.website ? 'audited' : 'none')}
+                      <td className="py-3 px-3">
+                        <span className="px-2 py-0.5 rounded text-[10.5px] bg-[#FAF8F4] border border-[#E6E0D4] text-[#58524A] capitalize">
+                          {lead.raw.visualAudit?.status || (lead.raw.website ? 'none' : 'skipped')}
+                        </span>
                       </td>
                       <td className="py-3 px-3 text-[#3B7A8C] capitalize">
                         {lead.buyerIntelligence?.likelyDecisionMakerRole || 'Owner / Manager'}

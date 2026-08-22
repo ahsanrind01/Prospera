@@ -7,6 +7,7 @@ import {
   Code2,
   Sparkles,
   Compass,
+  Route,
   Clock,
   ShieldAlert,
   Send,
@@ -44,6 +45,12 @@ const AGENT_CONFIG: Record<
     text: 'text-[#3B7A8C]',
     badge: 'bg-[#E6F3F7] text-[#3B7A8C]',
     icon: Compass,
+  },
+  contact_strategy: {
+    name: 'Contact Strategy',
+    text: 'text-[#6b7280]',
+    badge: 'bg-[#eef2ff] text-[#4f46e5]',
+    icon: Route,
   },
   scoring: {
     name: 'Scoring',
@@ -143,7 +150,7 @@ export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, activeRunI
           >
             All ({runEvents.length})
           </button>
-          {(['finder', 'enrichment', 'buyer_intelligence', 'scoring', 'arbiter', 'drafting'] as AgentRole[]).map(
+          {(['finder', 'enrichment', 'buyer_intelligence', 'contact_strategy', 'scoring', 'arbiter', 'drafting'] as AgentRole[]).map(
             (role) => {
               const cfg = AGENT_CONFIG[role];
               if (!cfg) return null;
@@ -248,6 +255,12 @@ export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, activeRunI
                     >
                       · {evt.status === 'rate_limited' ? 'Pacing (RPM quota)' : evt.status}
                     </span>
+
+                    {((evt.provider || evt.data?.provider) as string | undefined) && (
+                      <span className="rounded-full bg-white px-2 py-0.5 text-[10px] text-[#8C8478] border border-[#E6E0D4]">
+                        via {String(evt.provider || evt.data?.provider).replace(/_/g, ' ')}
+                      </span>
+                    )}
 
                     {/* Lead Name Link */}
                     {evt.leadName && (

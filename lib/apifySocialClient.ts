@@ -1,7 +1,14 @@
 import { ApifyClient } from 'apify-client';
 import { logger } from './logger';
-import { apifyBudgetTracker } from './apifyBudgetTracker';
 import { RawLeadData } from '../src/types';
+
+export interface SocialHandleCandidate {
+  platform: 'instagram' | 'facebook' | 'tiktok' | 'youtube' | 'x' | 'linkedin';
+  handle?: string;
+  url: string;
+  source: 'website' | 'directory' | 'search' | 'imported';
+  objectType?: 'profile' | 'page' | 'company' | 'channel' | 'video' | 'post' | 'group' | 'event' | 'unknown';
+}
 
 export interface InstagramProfileData {
   handle: string;
@@ -13,6 +20,8 @@ export interface InstagramProfileData {
   externalUrl?: string;
   profilePicUrl?: string;
   lastPostDate?: string;
+  usageCostUsd?: number;
+  providerRunId?: string;
 }
 
 export interface FacebookPageData {
@@ -24,12 +33,94 @@ export interface FacebookPageData {
   website?: string;
   category?: string;
   isVerified?: boolean;
+  usageCostUsd?: number;
+  providerRunId?: string;
 }
 
 /**
  * Extracts Instagram and Facebook handles from a website URL string or text snippet.
  */
-export function extractSocialHandlesFromUrl(urlText: string): { instagram?: string; facebook?: string } {
+function strictBoolean(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value;
+  if (typeof value !== 'string') return undefined;
+  if (value.trim().toLowerCase() === 'true') return true;
+  if (value.trim().toLowerCase() === 'false') return false;
+  return undefined;
+}
+
+function safeCount(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 2_000_000_000) return Math.floor(value);
+  if (typeof value === 'string') {
+    const normalized = value.replace(/,/g, '').trim().toLowerCase();
+    const match = normalized.match(/^(\d+(?:\.\d+)?)\s*([km])?$/);
+    if (!match) return undefined;
+    const multiplier = match[2] === 'm' ? 1_000_000 : match[2] === 'k' ? 1_000 : 1;
+    const parsed = Number(match[1]) * multiplier;
+    return Number.isFinite(parsed) && parsed >= 0 && parsed <= 2_000_000_000 ? Math.floor(parsed) : undefined;
+  }
+  return undefined;
+}
+
+function safeDate(value: unknown): string | undefined {
+  if (typeof value !== 'string' && !(value instanceof Date)) return undefined;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.getTime() > Date.now() + 86_400_000) return undefined;
+  return date.toISOString();
+}
+
+function canonicalSocialUrl(platform: SocialHandleCandidate['platform'], value: string): string | undefined {
+  try {
+    const url = new URL(value.startsWith('@') ? `https://${platform}.com/${value.slice(1)}` : value.match(/^https?:\/\//i) ? value : `https://${value}`);
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    const allowed: Record<string, string[]> = {
+      instagram: ['instagram.com'], facebook: ['facebook.com'], linkedin: ['linkedin.com'], youtube: ['youtube.com', 'youtu.be'], tiktok: ['tiktok.com'], x: ['x.com', 'twitter.com'],
+    };
+    if (!allowed[platform].some((domain) => host === domain || host.endsWith(`.${domain}`))) return undefined;
+    const parts = url.pathname.split('/').filter(Boolean);
+    const blocked = new Set(['p','reel','reels','stories','explore','accounts','about','developer','share','sharer','events','groups','jobs','posts','watch','playlist','shorts','search','hashtag','intent']);
+    if (!parts[0] || blocked.has(parts[0].toLowerCase())) return undefined;
+    if (platform === 'linkedin' && parts[0].toLowerCase() !== 'company') return undefined;
+    if (platform === 'youtube' && !['channel', '@'].some((prefix) => parts[0].toLowerCase() === prefix || parts[0].startsWith('@'))) return undefined;
+    const handle = platform === 'linkedin' ? parts[1] : platform === 'youtube' && parts[0].toLowerCase() === 'channel' ? parts[1] : parts[0].replace(/^@/, '');
+    if (!handle || handle.length < 2) return undefined;
+    const base = platform === 'linkedin' ? `https://www.linkedin.com/company/${handle}` : platform === 'youtube' && parts[0].toLowerCase() === 'channel' ? `https://www.youtube.com/channel/${handle}` : `https://${platform === 'x' ? 'x.com' : `${platform}.com`}/${handle}`;
+    return base;
+  } catch { return undefined; }
+}
+
+export function extractSocialProfileCandidates(urlText: string, source: SocialHandleCandidate['source'] = 'website'): SocialHandleCandidate[] {
+  if (!urlText) return [];
+  const candidates: SocialHandleCandidate[] = [];
+  const urls = urlText.match(/https?:\/\/[^\s<>"']+|(?:[a-z0-9.-]+\.)?(?:instagram|facebook|linkedin|youtube|youtu|tiktok|x|twitter)\.com\/[^\s<>"']+/gi) || [];
+  const patterns: Array<[SocialHandleCandidate['platform'], RegExp]> = [
+    ['instagram', /instagram\.com/i], ['facebook', /facebook\.com/i], ['linkedin', /linkedin\.com/i], ['youtube', /(?:youtube\.com|youtu\.be)/i], ['tiktok', /tiktok\.com/i], ['x', /(?:x\.com|twitter\.com)/i],
+  ];
+  const embedded = urlText.match(/(?:https?:\/\/)?(?:www\.)?(?:instagram|facebook|linkedin|youtube|youtu|tiktok|x|twitter)\.(?:com|be)\/[^\s<>"'&?]+/gi) || [];
+  for (const raw of [...urls, ...embedded]) {
+    const cleaned = raw.replace(/[),.;]+$/, '');
+    const match = patterns.find(([, pattern]) => pattern.test(cleaned));
+    if (!match) continue;
+    const canonicalUrl = canonicalSocialUrl(match[0], cleaned);
+    if (!canonicalUrl) continue;
+    const path = new URL(canonicalUrl).pathname.split('/').filter(Boolean);
+    candidates.push({ platform: match[0], url: canonicalUrl, handle: path[path.length - 1], source, objectType: match[0] === 'linkedin' ? 'company' : match[0] === 'youtube' ? 'channel' : 'profile' });
+  }
+  const atMatch = urlText.trim().match(/^@([a-z0-9._-]{3,50})$/i);
+  if (atMatch) candidates.push({ platform: 'instagram', handle: atMatch[1].toLowerCase(), url: `https://www.instagram.com/${atMatch[1].toLowerCase()}`, source, objectType: 'profile' });
+  return candidates.filter((candidate, index, all) => all.findIndex((other) => other.platform === candidate.platform && other.url === candidate.url) === index);
+}
+
+/** Backward-compatible handle view used by the existing enrichment callers. */
+export function extractSocialHandlesFromUrl(urlText: string): { instagram?: string; facebook?: string; linkedin?: string; youtube?: string; tiktok?: string; x?: string } {
+  const result: { instagram?: string; facebook?: string; linkedin?: string; youtube?: string; tiktok?: string; x?: string } = {};
+  for (const candidate of extractSocialProfileCandidates(urlText)) {
+    if (!result[candidate.platform]) result[candidate.platform] = candidate.handle;
+  }
+  return result;
+}
+
+/* Legacy implementation retained only in history; extraction above is URL-grammar based. */
+function legacyExtractSocialHandlesFromUrl(urlText: string): { instagram?: string; facebook?: string } {
   if (!urlText) return {};
   let instagram: string | undefined;
   let facebook: string | undefined;
@@ -63,22 +154,15 @@ export function extractSocialHandlesFromUrl(urlText: string): { instagram?: stri
  * Resolves social handles for a lead. First inspects lead.website for linked social profile URLs.
  * If missing, falls back to existing socialDiscovery metadata.
  */
-export function findSocialHandles(lead: RawLeadData): { instagram?: string; facebook?: string } {
-  if (lead.website) {
-    const extracted = extractSocialHandlesFromUrl(lead.website);
-    if (extracted.instagram || extracted.facebook) {
-      return {
-        instagram: extracted.instagram || lead.socialDiscovery?.instagramHandle || undefined,
-        facebook: extracted.facebook,
-      };
-    }
-  }
-
-  if (lead.socialDiscovery?.instagramHandle) {
-    return { instagram: lead.socialDiscovery.instagramHandle };
-  }
-
-  return {};
+export function findSocialHandles(lead: RawLeadData): { instagram?: string; facebook?: string; linkedin?: string; youtube?: string; tiktok?: string; x?: string; candidates: SocialHandleCandidate[] } {
+  const extracted = [
+    ...(lead.socialLinks || []).flatMap((link) => extractSocialProfileCandidates(link.url, link.source === 'website' ? 'website' : link.source === 'search' ? 'search' : 'directory')),
+    ...extractSocialProfileCandidates(lead.website || '', 'website'),
+  ];
+  if (lead.socialDiscovery?.instagramHandle) extracted.push({ platform: 'instagram', handle: lead.socialDiscovery.instagramHandle, url: `https://www.instagram.com/${lead.socialDiscovery.instagramHandle}`, source: 'search', objectType: 'profile' });
+  const result: ReturnType<typeof findSocialHandles> = { candidates: extracted };
+  for (const candidate of extracted) if (!result[candidate.platform]) result[candidate.platform] = candidate.handle;
+  return result;
 }
 
 import fs from 'fs';
@@ -122,11 +206,11 @@ export async function scrapeInstagramProfile(
         }
         return {
           handle: cleanHandle,
-          followerCount: item.followersCount ?? 3500,
-          followingCount: item.followsCount ?? 420,
-          postCount: item.postsCount ?? 185,
+          followerCount: safeCount(item.followersCount ?? 3500),
+          followingCount: safeCount(item.followsCount ?? 420),
+          postCount: safeCount(item.postsCount ?? 185),
           bio: item.biography ?? 'Mocked Instagram Bio',
-          isVerified: Boolean(item.isVerified ?? true),
+          isVerified: strictBoolean(item.isVerified ?? true),
           externalUrl: item.externalUrl,
           profilePicUrl: item.profilePicUrl,
           lastPostDate,
@@ -169,8 +253,6 @@ export async function scrapeInstagramProfile(
     }
 
     const costUsd = typeof run.usageTotalUsd === 'number' ? run.usageTotalUsd : 0.005;
-    apifyBudgetTracker.recordSpend(costUsd);
-
     const { items } = await client.dataset(run.defaultDatasetId).listItems();
     if (!items || items.length === 0) {
       logger.warn({ handle: cleanHandle }, '[ApifySocial] Instagram profile scraper returned 0 items');
@@ -188,14 +270,16 @@ export async function scrapeInstagramProfile(
 
     return {
       handle: cleanHandle,
-      followerCount: item.followersCount ?? item.followers ?? item.followers_count,
-      followingCount: item.followsCount ?? item.following ?? item.follows_count,
-      postCount: item.postsCount ?? item.posts_count,
+      followerCount: safeCount(item.followersCount ?? item.followers ?? item.followers_count),
+      followingCount: safeCount(item.followsCount ?? item.following ?? item.follows_count),
+      postCount: safeCount(item.postsCount ?? item.posts_count),
       bio: item.biography ?? item.bio,
-      isVerified: Boolean(item.isVerified ?? item.verified),
+      isVerified: strictBoolean(item.isVerified ?? item.verified),
       externalUrl: item.externalUrl ?? item.external_url,
       profilePicUrl: item.profilePicUrl || item.profilePicUrlHD,
-      lastPostDate,
+      lastPostDate: safeDate(lastPostDate),
+      usageCostUsd: costUsd,
+      providerRunId: String(run.id || ''),
     };
   } catch (err: any) {
     logger.warn(
@@ -237,13 +321,13 @@ export async function scrapeFacebookPage(
         const item = JSON.parse(raw);
         return {
           handle: cleanHandle,
-          likeCount: item.likes ?? 2400,
-          followerCount: item.followers ?? 2800,
+          likeCount: safeCount(item.likes ?? 2400),
+          followerCount: safeCount(item.followers ?? 2800),
           about: item.about ?? 'Mocked Facebook Bio',
           phone: item.phone,
           website: item.website,
           category: item.category,
-          isVerified: Boolean(item.isVerified ?? true),
+          isVerified: strictBoolean(item.isVerified ?? true),
         };
       }
     } catch (err: any) {
@@ -284,8 +368,6 @@ export async function scrapeFacebookPage(
     }
 
     const costUsd = typeof run.usageTotalUsd === 'number' ? run.usageTotalUsd : 0.005;
-    apifyBudgetTracker.recordSpend(costUsd);
-
     const { items } = await client.dataset(run.defaultDatasetId).listItems();
     if (!items || items.length === 0) {
       logger.warn({ handle: cleanHandle }, '[ApifySocial] Facebook page scraper returned 0 items');
@@ -295,13 +377,15 @@ export async function scrapeFacebookPage(
     const item: any = items[0];
     return {
       handle: cleanHandle,
-      likeCount: item.likes ?? item.likesCount,
-      followerCount: item.followers ?? item.followersCount,
+      likeCount: safeCount(item.likes ?? item.likesCount),
+      followerCount: safeCount(item.followers ?? item.followersCount),
       about: item.about ?? item.info ?? item.bio,
       phone: item.phone,
       website: item.website,
       category: item.category || (Array.isArray(item.categories) ? item.categories[0] : undefined),
-      isVerified: Boolean(item.isVerified ?? item.verified),
+      isVerified: strictBoolean(item.isVerified ?? item.verified),
+      usageCostUsd: costUsd,
+      providerRunId: String(run.id || ''),
     };
   } catch (err: any) {
     logger.warn(

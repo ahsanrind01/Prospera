@@ -18,6 +18,19 @@ export interface GoldenEntryLike {
   labels?: GoldenLabels;
 }
 
+export interface GoldenValidationSummary {
+  structuralPass: boolean;
+  totalRecords: number;
+  reviewedCount: number;
+  adjudicatedCount: number;
+  syntheticCount: number;
+  provisionalCount: number;
+  legacyCount: number;
+  metricsEligible: boolean;
+  warnings: string[];
+  errors: string[];
+}
+
 export interface GoldenValidationReport {
   total: number;
   structured: number;
@@ -30,6 +43,7 @@ export interface GoldenValidationReport {
   };
   errors: string[];
   warnings: string[];
+  summary?: GoldenValidationSummary;
   coverage: Record<string, Record<string, number>>;
   distributions: {
     classes: Record<string, number>;
@@ -300,7 +314,26 @@ export function validateGoldenDataset(dataset: GoldenEntryLike[], strict = false
     report.errors.push(`${report.legacy} entries still require structured annotation`);
   }
 
+  report.summary = getGoldenValidationSummary(report);
+
   return report;
+}
+
+export function getGoldenValidationSummary(report: GoldenValidationReport): GoldenValidationSummary {
+  const reviewedAndAdjudicated = report.tiers.adjudicated + report.tiers.reviewed;
+  const metricsEligible = report.errors.length === 0 && reviewedAndAdjudicated >= 300;
+  return {
+    structuralPass: report.errors.length === 0,
+    totalRecords: report.total,
+    reviewedCount: report.tiers.reviewed,
+    adjudicatedCount: report.tiers.adjudicated,
+    syntheticCount: report.tiers.synthetic,
+    provisionalCount: report.tiers.provisional,
+    legacyCount: report.legacy,
+    metricsEligible,
+    warnings: report.warnings,
+    errors: report.errors,
+  };
 }
 
 export function loadAndValidateGoldenDataset(
@@ -357,6 +390,13 @@ export function getEvaluatableSubset(
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
   const isStrict = process.argv.includes('--strict') || process.env.GOLDEN_STRICT === 'true';
   const report = loadAndValidateGoldenDataset(path.resolve(process.cwd(), 'eval/golden-leads.json'), isStrict);
+
+  if (!report.summary?.metricsEligible) {
+    console.warn('\n⚠️  PRODUCTION CALIBRATION WARNING:');
+    console.warn(`Dataset has ${report.tiers.adjudicated + report.tiers.reviewed} human-reviewed/adjudicated entries (minimum 300 required).`);
+    console.warn('Metrics derived from provisional/synthetic data are NOT statistically eligible for production calibration claims.\n');
+  }
+
   console.log(JSON.stringify(report, null, 2));
   if (report.errors.length) process.exit(1);
 }

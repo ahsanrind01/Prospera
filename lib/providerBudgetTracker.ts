@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { logger } from './logger';
 
-export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi';
+export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | 'lobstr';
 
 type BudgetFile = Record<string, Partial<Record<MeteredProvider, number>>>;
 
@@ -15,7 +15,19 @@ function monthKey(): string {
 }
 
 function cap(provider: MeteredProvider): number {
-  const defaults: Record<MeteredProvider, number> = { tavily: 1000, firecrawl: 1000, serpapi: 250 };
+  const defaults: Record<MeteredProvider, number> = {
+    tavily: 1000,
+    firecrawl: 1000,
+    serpapi: 250,
+    // These are optional final-mile providers. A key is still required, and
+    // the lead score gate in contactResearch.ts prevents broad usage.
+    hunter: 100,
+    snov: 100,
+    zerobounce: 100,
+    twilio: 100,
+    veriphone: 100,
+    lobstr: 100,
+  };
   const envName = `${provider.toUpperCase()}_MONTHLY_CREDIT_CAP`;
   const parsed = Number(process.env[envName]);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : defaults[provider];
@@ -44,7 +56,7 @@ export function getProviderUsage(provider: MeteredProvider): number {
 }
 
 export function getProviderBudgetSnapshot() {
-  return (['tavily', 'firecrawl', 'serpapi'] as MeteredProvider[]).map((provider) => ({
+  return (['tavily', 'firecrawl', 'serpapi', 'hunter', 'snov', 'zerobounce', 'twilio', 'veriphone', 'lobstr'] as MeteredProvider[]).map((provider) => ({
     provider,
     used: getProviderUsage(provider),
     cap: cap(provider),

@@ -10,6 +10,15 @@ build/
 coverage/
 *.log
 repomix-output.xml
+**/repomix-output.xml
+
+# Runtime Data & Local Artifacts
+data/persistent_cache.json
+data/provider_budget.json
+data/visual-audits/
+*.sqlite
+*.sqlite3
+*.db
 
 # System & IDE
 .DS_Store

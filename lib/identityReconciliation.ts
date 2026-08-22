@@ -70,7 +70,12 @@ export function reconcileLeadIdentity(a: RawLeadData, b: RawLeadData, reconciled
   if (gpsDistance !== null && gpsDistance < 150) supportingSignals.push('same_gps_area');
 
   if (phoneA && phoneB && phoneA !== phoneB) conflicts.push('different_phone');
-  if (addressA && addressB && addressA !== addressB && !(gpsDistance !== null && gpsDistance < 150)) conflicts.push('different_address');
+  if (addressA && addressB && addressA !== addressB && !(gpsDistance !== null && gpsDistance < 150)) {
+    const strongNonAddressMatch = (phoneMatch && websiteMatch) || (nameMatch && phoneMatch) || (nameMatch && websiteMatch);
+    if (!strongNonAddressMatch) {
+      conflicts.push('different_address');
+    }
+  }
   if (gpsDistance !== null && gpsDistance >= 150) conflicts.push('different_gps_location');
   if (websiteA && websiteB && websiteA !== websiteB && !sameCity(a, b)) conflicts.push('different_website_and_city');
 

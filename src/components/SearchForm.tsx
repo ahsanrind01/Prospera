@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 interface SearchFormProps {
-  onStartRun: (category: string, city: string, limit: number, minQualifyingScore?: number) => Promise<void>;
+  onStartRun: (category: string, city: string, country: string, limit: number, minQualifyingScore?: number) => Promise<void>;
   onCancelRun?: () => void;
   isLoading: boolean;
   progressMessage?: string;
@@ -212,7 +212,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
 
     if (!categoryToSend || !cityToSend || isLoading) return;
 
-    onStartRun(categoryToSend, cityToSend, limit, minQualifyingScore);
+    onStartRun(categoryToSend, cityToSend, selectedCountry, limit, minQualifyingScore);
   };
 
   return (
@@ -373,7 +373,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
                 <Sliders className="h-3.5 w-3.5 text-[#8C8478] dark:text-[#8b949e] shrink-0" strokeWidth={1.75} />
                 <span>Target leads</span>
               </span>
-              <span className="text-[#5B7F63] dark:text-[#7ee787] font-bold">{limit}</span>
+              <span className="text-[#5B7F63] dark:text-[#7ee787] font-bold">{limit >= 10 ? 'MAX' : limit}</span>
             </label>
             <select
               id="search-limit-select"
@@ -386,6 +386,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
               <option value={4}>4 leads</option>
               <option value={6}>6 leads</option>
               <option value={8}>8 leads</option>
+              <option value={10}>MAX · all usable leads</option>
             </select>
           </div>
 

@@ -58,6 +58,11 @@ async function runSocialEnrichmentTests() {
 
   const fbExtracted = extractSocialHandlesFromUrl('https://facebook.com/austinbakesofficial');
   assert(fbExtracted.facebook === 'austinbakesofficial', `Extracted Facebook handle "${fbExtracted.facebook}" from Facebook URL`);
+  const allPlatforms = extractSocialHandlesFromUrl('https://www.linkedin.com/company/austin-bakes https://www.youtube.com/@austinbakes https://www.tiktok.com/@austinbakes https://x.com/austinbakes');
+  assert(allPlatforms.linkedin === 'austin-bakes', 'Extracted LinkedIn company handle');
+  assert(allPlatforms.youtube === 'austinbakes', 'Extracted YouTube channel handle');
+  assert(allPlatforms.tiktok === 'austinbakes', 'Extracted TikTok handle');
+  assert(allPlatforms.x === 'austinbakes', 'Extracted X handle');
 
   // ---------------------------------------------------------------------------
   // 2. Test Default Apify Gating & $0 Social Spend
@@ -74,6 +79,7 @@ async function runSocialEnrichmentTests() {
     website: 'https://www.denversmileclinic.com?ig=instagram.com/denversmileclinic',
     category: 'Dentist',
     city: 'Denver, CO',
+    prequalificationScore: 80,
   };
 
   const initialSpend = apifyBudgetTracker.getCurrentMonthSpend();
@@ -120,6 +126,13 @@ async function runSocialEnrichmentTests() {
     assert(localResult?.handle === 'denversmileclinic', 'Parsed handle correctly');
     assert(localResult?.isVerified === true, 'Parsed isVerified correctly');
 
+    (child_process as any).execFile = (file: string, args: string[], options: any, callback: any) => {
+      callback(null, JSON.stringify({ handle: 'false-verified', isVerified: 'false', followerCount: -4 }), '');
+    };
+    const strictResult = await scrapeInstagramProfileLocal('false-verified');
+    assert(strictResult?.isVerified === false, 'String "false" is parsed as false, not truthy');
+    assert(strictResult?.followerCount === undefined, 'Negative follower counts are rejected');
+
     // Test error JSON handling
     (child_process as any).execFile = (file: string, args: string[], options: any, callback: any) => {
       const errorJson = JSON.stringify({
@@ -146,6 +159,18 @@ async function runSocialEnrichmentTests() {
   const apifyEnrichedLead = await enrichLeadWithApifySocial(testLead);
   assert(apifyEnrichedLead.socialProfile !== undefined, 'socialProfile is populated from mocked Apify response when APIFY_SOCIAL_ENRICHMENT_ENABLED=true');
   assert(apifyEnrichedLead.socialProfile?.dataSource === 'apify', 'socialProfile dataSource is "apify"');
+
+  const multiPlatformLead: RawLeadData = {
+    ...testLead,
+    socialLinks: [
+      { platform: 'instagram', url: 'https://instagram.com/denversmileclinic', source: 'website' },
+      { platform: 'facebook', url: 'https://facebook.com/denversmileclinic', source: 'directory' },
+    ],
+  };
+  const multiPlatformResult = await enrichLeadWithApifySocial(multiPlatformLead);
+  assert((multiPlatformResult.socialProfiles || []).some((profile) => profile.platform === 'instagram'), 'Instagram observation is retained');
+  assert((multiPlatformResult.socialProfiles || []).some((profile) => profile.platform === 'facebook'), 'Facebook observation is collected instead of being skipped after Instagram');
+  assert((multiPlatformResult.socialProfiles || []).every((profile) => profile.identityScoreSemantics === 'uncalibrated_evidence_score'), 'Social identity scores are explicitly labeled uncalibrated');
 
   process.env.APIFY_SOCIAL_ENRICHMENT_ENABLED = 'false';
 

@@ -81,6 +81,7 @@ export function finishAgentTelemetry(context: AgentTelemetryContext, outcome: 's
     event: 'agent_execution_finished',
     executionId: record.executionId,
     agent: record.agent,
+    telemetryScope: record.runId ? 'pipeline' : 'standalone_test_or_background',
     runId: record.runId,
     leadId: record.leadId,
     attempt: record.attempt,

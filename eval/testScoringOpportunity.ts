@@ -1,7 +1,9 @@
 import dotenv from 'dotenv';
-import { runScoringAgent, calculateEvidenceConfidence, calculateSalesPriority } from '../agents/scoring';
+import { runScoringAgent, calculateEvidenceConfidence, calculateSalesPriority, computeEvidenceTier } from '../agents/scoring';
+import { adjustEvidenceConfidenceAfterArbitration } from '../orchestrator/runOrchestrator';
 import { runArbiterAgent } from '../agents/arbiter';
 import { RawLeadData, EnrichmentOutput, ScoringOutput } from '../src/types';
+import { getIndustryProfile } from '../lib/industryProfiles';
 
 dotenv.config();
 
@@ -190,6 +192,17 @@ async function runScoringOpportunityTestSuite() {
   console.log(` 100-POINT SALES OPPORTUNITY MODEL — UNIT & ARBITER TEST SUITE`);
   console.log(` Running ${testCases.length} targeted test scenarios...`);
   console.log(`========================================================================\n`);
+
+  // Deterministic regression checks for the priority/evidence contracts.
+  if (calculateSalesPriority(65, 49) !== 'P3') throw new Error('Low-confidence score must not enter P2');
+  if (calculateSalesPriority(65, 50) !== 'P2') throw new Error('Confidence threshold should permit an evidenced P2');
+  const noEvidenceLead: RawLeadData = { placeId: 'no-evidence', name: 'Unknown', address: '', phone: '', website: null };
+  const noEvidence = calculateEvidenceConfidence(noEvidenceLead, { hasWebsite: false, websiteQuality: 'none', signals: [], summary: 'Unknown' });
+  if (noEvidence !== 0) throw new Error(`No-evidence confidence must be 0, got ${noEvidence}`);
+  if (getIndustryProfile('medical spa')?.displayName !== 'Healthcare & Clinics') throw new Error('Specific medical spa profile was not selected');
+  if (computeEvidenceTier(0) !== 'unknown' || computeEvidenceTier(45) !== 'thin' || computeEvidenceTier(60) !== 'supported' || computeEvidenceTier(80) !== 'verified') throw new Error('Evidence-tier thresholds are incorrect');
+  if (adjustEvidenceConfidenceAfterArbitration(80, { agrees: false, arithmeticMismatch: true, flags: ['Arithmetic correction'], reasoning: 'Score arithmetic differed.' }) !== 80) throw new Error('Arithmetic correction must not lower evidence confidence');
+  if (adjustEvidenceConfidenceAfterArbitration(80, { agrees: false, arithmeticMismatch: false, flags: ['Unsupported ability-to-pay evidence'], reasoning: 'The score relied on unverified evidence.' }) !== 40) throw new Error('Evidence-related arbitration must cap confidence');
 
   let passed = 0;
   let failed = 0;

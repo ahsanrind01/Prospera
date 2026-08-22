@@ -184,7 +184,8 @@ function evaluateLeadPrecision(
   const addressLower = (lead.address || '').toLowerCase();
   const leadCityLower = (lead.city || '').toLowerCase();
 
-  const isCityMatch = leadCityLower.includes(cityKey) || addressLower.includes(cityKey) || addressLower.length > 3;
+  const requestedParts = city.split(',').map((part) => part.trim().toLowerCase()).filter(Boolean);
+  const isCityMatch = requestedParts.some((part) => leadCityLower.includes(part) || addressLower.includes(part));
   if (!isCityMatch) {
     return { isValid: false, rejectReason: `Address "${lead.address}" outside target market "${city}"` };
   }
@@ -196,7 +197,7 @@ async function runFinderPrecisionHarness() {
   console.log(`\n========================================================================`);
   console.log(` PROSPERA FINDER AGENT — PRECISION & DISCOVERY RECALL HARNESS`);
   console.log(` Running ${testScenarios.length} ground-truth search queries across US markets...`);
-  console.log(` Sourcing: Geoapify Places Search + Social Discovery + Organic Web Search`);
+  console.log(` Sourcing: Apify Google Maps + Social Discovery + Organic Web Search`);
   console.log(`========================================================================\n`);
 
   const reports: ScenarioEvalReport[] = [];
@@ -210,6 +211,7 @@ async function runFinderPrecisionHarness() {
       const rawLeads = await runFinderAgent({
         category: sc.category,
         city: sc.city,
+        country: sc.city.split(',').at(-1)?.trim() || 'United States',
         limit: sc.limit,
       });
       const durationMs = Date.now() - startTime;
@@ -230,14 +232,14 @@ async function runFinderPrecisionHarness() {
         leadsSummary.push({
           name: lead.name,
           address: lead.address,
-          source: lead.socialDiscovery?.discoverySource || 'geoapify',
+          source: lead.discoverySource || lead.socialDiscovery?.discoverySource || 'apify_google_maps',
           isValid: check.isValid,
           rejectReason: check.rejectReason,
           categoryUnverified: lead.categoryUnverified,
         });
       }
 
-      const precision = rawLeads.length > 0 ? (validCount / rawLeads.length) * 100 : 100;
+      const precision = rawLeads.length > 0 ? (validCount / rawLeads.length) * 100 : 0;
 
       // Check recall against known local businesses
       let knownRecallCount = 0;
@@ -284,10 +286,10 @@ async function runFinderPrecisionHarness() {
   // Aggregate Metrics
   const totalLeadsReturned = reports.reduce((sum, r) => sum + r.returnedCount, 0);
   const totalValidLeads = reports.reduce((sum, r) => sum + r.validCount, 0);
-  const avgPrecision = totalLeadsReturned > 0 ? ((totalValidLeads / totalLeadsReturned) * 100).toFixed(1) : '100.0';
+  const avgPrecision = totalLeadsReturned > 0 ? ((totalValidLeads / totalLeadsReturned) * 100).toFixed(1) : '0.0';
   const totalExpected = testScenarios.reduce((sum, s) => sum + s.expectedKnownBusinesses.length, 0);
   const totalRecalled = reports.reduce((sum, r) => sum + r.knownRecallCount, 0);
-  const avgRecall = ((totalRecalled / totalExpected) * 100).toFixed(1);
+  const avgRecall = totalExpected > 0 ? ((totalRecalled / totalExpected) * 100).toFixed(1) : '0.0';
 
   console.log(`\n========================================================================`);
   console.log(` FINDER PRECISION & RECALL EVALUATION SUMMARY`);
@@ -315,7 +317,7 @@ async function runFinderPrecisionHarness() {
   }
   console.log(`------------------------------------------------------------------------\n`);
 
-  if (parseFloat(avgPrecision) < 70) {
+  if (totalLeadsReturned === 0 || parseFloat(avgPrecision) < 70 || parseFloat(avgRecall) === 0) {
     console.error(`[Finder Precision Test] Precision dropped below 70% threshold (${avgPrecision}%)`);
     process.exit(1);
   }

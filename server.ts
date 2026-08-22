@@ -2,6 +2,7 @@ import express, { Request, Response, NextFunction } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import path from 'path';
+import fs from 'node:fs';
 import { rateLimit } from 'express-rate-limit';
 import { createServer as createViteServer } from 'vite';
 import { db } from './server/db/database';
@@ -9,12 +10,13 @@ import { runOrchestration, orchestratorEvents, emitTrace, resumeInterruptedRuns 
 import { runFinderAgent } from './agents/finder';
 import { runEnrichmentAgent } from './agents/enrichment';
 import { runBuyerIntelligenceAgent } from './agents/buyerIntelligence';
+import { runContactStrategyAgent } from './agents/contactStrategy';
 import { runScoringAgent } from './agents/scoring';
 import { runArbiterAgent } from './agents/arbiter';
 import { runDraftingAgent } from './agents/drafting';
 import { LLMClient } from './lib/llmClient';
 import { logger } from './lib/logger';
-import { DraftingOutput, LeadStatus, OutreachChannel, SalesOutcome } from './src/types';
+import { DraftingOutput, EnrichmentOutput, LeadRecord, LeadStatus, OutreachChannel, SalesOutcome } from './src/types';
 import { normalizeName, normalizePhone } from './lib/dedupe';
 import { summarizeAgentTelemetry } from './lib/agentTelemetry';
 import { canTransitionLead } from './lib/leadStateMachine';
@@ -23,9 +25,27 @@ import { calculateFunnelMetrics, calculateRevenueMetrics } from './lib/funnelMet
 import { runTemporalMonitoring } from './lib/temporalMonitoring';
 import { summarizeRejectionFeedback } from './lib/rejectionFeedback';
 import { buildOutcomeCalibrationReport } from './lib/outcomeCalibration';
-import { cancelApifyRuns } from './lib/apifyClient';
+import { cancelApifyRuns, getApifyAccountTokens } from './lib/apifyClient';
 import { assessClaimCorroboration } from './lib/leadTruth';
 import { getProviderBudgetSnapshot } from './lib/providerBudgetTracker';
+import { getBudgetSnapshot as getApifyBudgetSnapshot } from './lib/apifyBudgetTracker';
+import { getUnifiedBudgetSnapshot } from './lib/budgetManager';
+import { getProviderCircuitSnapshot } from './lib/providerCircuitBreaker';
+import { buildEvidenceCoverageMetrics, buildHumanGateMetrics, buildLeadCoverageMetrics, buildProviderReliabilityMetrics, buildVerticalCalibration } from './lib/observabilityMetrics';
+import { getPromptPolicyContractStatus } from './lib/promptPolicyContract';
+import { getSecurityPosture } from './lib/securityPosture';
+import { analyzeReviewIntelligence } from './lib/reviewIntelligence';
+
+// Older leads may contain the sampled review snippets but predate persisted
+// reviewIntelligence. Reconstruct the deterministic analysis at the API
+// boundary so the UI never reports "0 analyzed" when review evidence exists.
+function ensureReviewIntelligence(lead: LeadRecord): LeadRecord {
+  if (lead?.enrichment?.reviewIntelligence || !lead?.raw?.publicReviewSnippets?.length) return lead;
+  const reviewIntelligence = analyzeReviewIntelligence(lead.raw);
+  return reviewIntelligence
+    ? { ...lead, enrichment: { ...(lead.enrichment as EnrichmentOutput), reviewIntelligence } }
+    : lead;
+}
 
 let temporalMonitorRunning = false;
 let temporalMonitorState: {
@@ -90,6 +110,7 @@ async function startServer() {
   const runRequestSchema = z.object({
     category: z.string().trim().min(2).max(120),
     city: z.string().trim().min(2).max(120),
+    country: z.string().trim().min(2).max(80),
     limit: z.coerce.number().int().min(1).max(10).optional(),
     minQualifyingScore: z.coerce.number().min(0).max(100).optional(),
   }).strict();
@@ -101,6 +122,17 @@ async function startServer() {
     revenueCurrency: z.string().trim().regex(/^[A-Za-z]{3}$/).transform((value) => value.toUpperCase()).optional(),
     revenueType: z.enum(['one_time', 'recurring', 'unknown']).optional(),
   }).strict();
+
+  const parseCookie = (header: string | undefined, name: string): string | null => {
+    const value = header?.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name}=`));
+    return value ? decodeURIComponent(value.slice(name.length + 1)) : null;
+  };
+  const safeTokenMatch = (provided: string | null, expected: string | undefined): boolean => {
+    if (!provided || !expected) return false;
+    const left = Buffer.from(provided); const right = Buffer.from(expected);
+    return left.length === right.length && timingSafeEqual(left, right);
+  };
+  const sessionCookie = (name: string, token: string) => `${name}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=28800${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`;
 
   // ----------------------------------------------------
   // Admin & Expensive Operation Authorization Middleware (A4 & A7)
@@ -125,7 +157,8 @@ async function startServer() {
     const authHeader = req.headers.authorization;
     const providedToken =
       req.headers['x-admin-token'] ||
-      (authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null);
+      (authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null) ||
+      parseCookie(req.headers.cookie, 'prospera_admin_session');
 
     const provided = typeof providedToken === 'string' ? Buffer.from(providedToken) : null;
     const expected = Buffer.from(expectedToken);
@@ -145,7 +178,7 @@ async function startServer() {
     const expectedToken = process.env.APP_ACCESS_TOKEN;
     if (!expectedToken) return res.status(503).json({ error: 'Application access authentication is not configured.' });
     const authHeader = req.headers.authorization;
-    const supplied = req.headers['x-app-access-token'] || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null);
+    const supplied = req.headers['x-app-access-token'] || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null) || parseCookie(req.headers.cookie, 'prospera_app_session');
     const provided = typeof supplied === 'string' ? Buffer.from(supplied) : null;
     const expected = Buffer.from(expectedToken);
     if (!provided || provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
@@ -180,7 +213,19 @@ async function startServer() {
     message: { error: 'Too many API requests. Please try again shortly.' },
   });
 
-  app.use('/api', apiLimiter, requireAppAccess);
+  app.post('/api/auth/session', async (req: Request, res: Response) => {
+    if (process.env.NODE_ENV !== 'production') return res.json({ authenticated: true });
+    const body = z.object({ appToken: z.string().min(1), adminToken: z.string().optional() }).safeParse(req.body);
+    if (!body.success || !safeTokenMatch(body.data.appToken, process.env.APP_ACCESS_TOKEN)) return res.status(401).json({ error: 'Invalid application credentials.' });
+    if (process.env.ADMIN_TOKEN && !safeTokenMatch(body.data.adminToken || body.data.appToken, process.env.ADMIN_TOKEN)) return res.status(401).json({ error: 'Invalid admin credentials.' });
+    res.setHeader('Set-Cookie', [sessionCookie('prospera_app_session', body.data.appToken), sessionCookie('prospera_admin_session', body.data.adminToken || body.data.appToken)]);
+    return res.json({ authenticated: true });
+  });
+  app.get('/api/auth/session', (req: Request, res: Response) => {
+    const ok = process.env.NODE_ENV !== 'production' || safeTokenMatch(parseCookie(req.headers.cookie, 'prospera_app_session'), process.env.APP_ACCESS_TOKEN);
+    return ok ? res.json({ authenticated: true }) : res.status(401).json({ authenticated: false });
+  });
+  app.use('/api', apiLimiter, (req, res, next) => req.path.startsWith('/auth/session') ? next() : requireAppAccess(req, res, next));
 
   const normalizeOutreachContact = (value: unknown, channel: OutreachChannel): string | null => {
     if (typeof value !== 'string') return null;
@@ -195,6 +240,7 @@ async function startServer() {
   const getLeadOutreachContact = (lead: any): { channel: OutreachChannel; contact: string } | null => {
     const channel = lead.draft?.channel as OutreachChannel;
     if (channel !== 'email' && channel !== 'whatsapp') return null;
+    if (channel === 'email' && !['provider_verified', 'operator_verified'].includes(lead.raw?.contactVerification?.email)) return null;
     const rawContact = channel === 'email' ? lead.enrichment?.detectedEmail : lead.raw?.phone;
     const contact = normalizeOutreachContact(rawContact, channel);
     return contact ? { channel, contact } : null;
@@ -212,11 +258,8 @@ async function startServer() {
     const hasGeminiKey = Boolean(
       process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'YOUR_GEMINI_API_KEY' && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
     );
-    const hasGeoapifyKey = Boolean(
-      (process.env.GEOAPIFY_PLACES_KEY && process.env.GEOAPIFY_PLACES_KEY !== 'YOUR_GEOAPIFY_PLACES_KEY' && process.env.GEOAPIFY_PLACES_KEY !== 'MY_GEOAPIFY_API_KEY') ||
-      (process.env.GEOAPIFY_API_KEY && process.env.GEOAPIFY_API_KEY !== 'YOUR_GEOAPIFY_PLACES_KEY' && process.env.GEOAPIFY_API_KEY !== 'MY_GEOAPIFY_API_KEY')
-    );
-    const hasPlacesKey = hasGeoapifyKey;
+    const hasApifyKey = getApifyAccountTokens().length > 0;
+    const hasPlacesKey = hasApifyKey;
     const hasDatabaseUrl = Boolean(
       process.env.DATABASE_URL && process.env.DATABASE_URL !== 'YOUR_DATABASE_URL' && process.env.DATABASE_URL !== 'MY_DATABASE_URL'
     );
@@ -233,10 +276,11 @@ async function startServer() {
     res.json({
       hasGeminiKey,
       hasPlacesKey,
-      placesProvider: hasGeoapifyKey ? 'Geoapify (Places + Details APIs)' : 'Places API',
+      placesProvider: hasApifyKey ? 'Apify (Google Maps Scraper)' : 'Web Search / Social Discovery',
       hasDatabaseUrl,
       persistenceMode: db.getPersistenceMode(),
-      hasApifyKey: configured(process.env.APIFY_API_TOKEN),
+      hasApifyKey,
+      apifyAccountCount: getApifyAccountTokens().length,
       hasSerpApiKey: configured(process.env.SERPAPI_KEY),
       hasFirecrawlKey: configured(process.env.FIRECRAWL_API_KEY),
       hasTavilyKey: configured(process.env.TAVILY_API_KEY),
@@ -247,6 +291,14 @@ async function startServer() {
       totalLeads: leads.length,
       awaitingApprovalCount: leads.filter((l) => l.status === 'awaiting_approval').length,
       approvedCount: leads.filter((l) => l.status === 'approved' || l.status === 'sent').length,
+      qualityPolicy: {
+        outreachCooldownDays: Number(process.env.OUTREACH_COOLDOWN_DAYS || 30),
+        routeStalenessDays: Number(process.env.ROUTE_STALENESS_DAYS || 90),
+        visualAuditEnabled: process.env.VISUAL_AUDIT_ENABLED !== 'false',
+        visualAuditMaxPerRun: Number(process.env.VISUAL_AUDIT_MAX_PER_RUN || 10),
+        initialReviewEnabled: process.env.APIFY_INITIAL_REVIEW_ENABLED !== 'false',
+        productionSendingEnabled: process.env.PRODUCTION_SENDING_ENABLED === 'true',
+      },
     });
   });
 
@@ -276,7 +328,7 @@ async function startServer() {
   });
 
   app.get('/api/provider-budgets', async (_req: Request, res: Response) => {
-    res.json({ generatedAt: new Date().toISOString(), providers: getProviderBudgetSnapshot() });
+    res.json({ generatedAt: new Date().toISOString(), providers: getUnifiedBudgetSnapshot(), legacy: { apify: getApifyBudgetSnapshot(), providers: getProviderBudgetSnapshot() } });
   });
 
   // ----------------------------------------------------
@@ -336,12 +388,13 @@ async function startServer() {
       logger.info({ requestId, body: req.body }, '[API] Start search request received');
       const parsed = runRequestSchema.safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: 'Invalid run request', code: 'VALIDATION_ERROR', fields: parsed.error.flatten().fieldErrors });
-      const { category, city, limit, minQualifyingScore } = parsed.data;
+      const { category, city, country, limit, minQualifyingScore } = parsed.data;
 
       // API keys are strictly read from server process.env, never from client payload
       const run = await runOrchestration({
         category: String(category).trim(),
         city: String(city).trim(),
+        country: String(country).trim(),
         limit: limit || 4,
         minQualifyingScore,
         idempotencyKey: String(req.header('Idempotency-Key') || '').trim() || undefined,
@@ -454,7 +507,7 @@ async function startServer() {
       : sortLeadsForSalesValue(leads).map((lead, index, all) => direction === -1 ? lead : all[all.length - index - 1]);
     const total = leads.length;
     const paginated = req.query.page !== undefined || req.query.pageSize !== undefined || req.query.limit !== undefined;
-    const items = leads.slice((page - 1) * pageSize, page * pageSize);
+    const items = leads.slice((page - 1) * pageSize, page * pageSize).map(ensureReviewIntelligence);
     res.setHeader('x-total-count', String(total));
     res.json(paginated ? { items, page, pageSize, total, hasMore: page * pageSize < total } : items);
     } catch (err: any) {
@@ -466,11 +519,12 @@ async function startServer() {
   app.get('/api/leads/:id', async (req: Request, res: Response) => {
     const lead = await db.getLead(req.params.id);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
-    res.json(lead);
+    res.json(ensureReviewIntelligence(lead));
   });
 
   app.get('/api/leads/:id/truth', async (req: Request, res: Response) => {
-    const lead = await db.getLead(req.params.id);
+    const storedLead = await db.getLead(req.params.id);
+    const lead = storedLead ? ensureReviewIntelligence(storedLead) : null;
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
     const claims = await db.listTruthClaims(req.params.id);
     const activeOnly = req.query.activeOnly !== 'false';
@@ -481,13 +535,55 @@ async function startServer() {
     res.json({ leadId: req.params.id, claims: filtered, total: filtered.length, activeOnly });
   });
 
+  // Serve only the screenshot artifacts referenced by this lead's visual
+  // audit. The path is resolved and constrained to the local screenshot
+  // cache; arbitrary filesystem paths are never accepted from the request.
+  app.get('/api/leads/:id/visual-screenshot/:viewport', requireAdminAuth, async (req: Request, res: Response) => {
+    const lead = await db.getLead(req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    const viewport = req.params.viewport === 'mobile' ? 'mobile' : req.params.viewport === 'desktop' ? 'desktop' : null;
+    const referenced = viewport ? (lead.raw.visualAudit?.screenshotPaths?.[viewport] || (lead as any).visualAudit?.screenshotPaths?.[viewport]) : null;
+    if (!referenced) return res.status(404).json({ error: 'Screenshot unavailable' });
+    const screenshotRoots = [path.resolve(process.cwd(), 'data', 'visual-audits'), path.resolve(process.cwd(), '.cache', 'screenshots')];
+    const resolved = path.resolve(String(referenced));
+    if (!screenshotRoots.some((root) => resolved.startsWith(`${root}${path.sep}`)) || !fs.existsSync(resolved)) return res.status(404).json({ error: 'Screenshot unavailable' });
+    res.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
+    res.setHeader('X-Screenshot-Storage', 'local_artifact_storage');
+    res.sendFile(resolved);
+  });
+
+  app.get('/api/leads/:id/visual-screenshot-meta/:viewport', requireAdminAuth, async (req: Request, res: Response) => {
+    const lead = await db.getLead(req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    const viewport = req.params.viewport === 'mobile' ? 'mobile' : req.params.viewport === 'desktop' ? 'desktop' : null;
+    if (!viewport) return res.status(400).json({ error: 'Invalid viewport parameter' });
+    const visual = lead.raw.visualAudit || (lead as any).visualAudit;
+    const meta = visual?.screenshotMetadata?.[viewport];
+    if (meta) return res.json(meta);
+    const referenced = visual?.screenshotPaths?.[viewport];
+    if (!referenced) return res.status(404).json({ error: 'Screenshot unavailable' });
+    const resolved = path.resolve(String(referenced));
+    const screenshotRoots = [path.resolve(process.cwd(), 'data', 'visual-audits'), path.resolve(process.cwd(), '.cache', 'screenshots')];
+    if (!screenshotRoots.some((root) => resolved.startsWith(`${root}${path.sep}`)) || !fs.existsSync(resolved)) return res.status(404).json({ error: 'Screenshot unavailable' });
+    const stat = fs.statSync(resolved);
+    return res.json({
+      leadId: lead.id,
+      viewport,
+      filePath: referenced,
+      fileSizeBytes: stat.size,
+      storageBackend: 'local_artifact_storage',
+      visualAuditVersion: '1.0.0',
+    });
+  });
+
   // Complete operator review packet. This keeps the modal from reconstructing
   // an incomplete lead view from several unrelated endpoints.
   app.get('/api/leads/:id/review-packet', requireAdminAuth, async (req: Request, res: Response) => {
-    const lead = await db.getLead(req.params.id);
+    const storedLead = await db.getLead(req.params.id);
+    const lead = storedLead ? ensureReviewIntelligence(storedLead) : null;
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
-    const [truthClaims, statusTransitions, humanReviews, traceEvents, outreachAttempts, latestSnapshot, temporalTriggers, identities] = await Promise.all([
+    const [truthClaims, statusTransitions, humanReviews, traceEvents, outreachAttempts, latestSnapshot, temporalTriggers, identities, leadCosts] = await Promise.all([
       db.listTruthClaims(lead.id),
       db.listStatusTransitions(),
       db.listHumanReviews(),
@@ -496,6 +592,7 @@ async function startServer() {
       db.getLatestTemporalSnapshot(lead.id),
       db.listTemporalTriggers(lead.id),
       db.listLeadIdentities(),
+      db.listCosts(),
     ]);
 
     const normalizedName = normalizeName(lead.raw.name);
@@ -550,6 +647,10 @@ async function startServer() {
       humanReviews: humanReviews.filter((review) => review.leadId === lead.id),
       traceEvents,
       outreachAttempts,
+      costs: {
+        totalUsd: Number(leadCosts.filter((entry) => entry.leadId === lead.id).reduce((sum, entry) => sum + entry.amountUsd, 0).toFixed(6)),
+        entries: leadCosts.filter((entry) => entry.leadId === lead.id),
+      },
       outreachControls: { whatsapp: whatsappControl, email: emailControl },
       temporal: { latestSnapshot, triggers: temporalTriggers },
       reviewChecks: {
@@ -564,11 +665,16 @@ async function startServer() {
         },
         contact: {
           phoneObserved: Boolean(lead.raw.phone),
-          phoneNormalized: phone,
+          phoneNormalized: lead.raw.contactVerification?.phoneNormalized || phone,
+          phoneProviderValid: lead.raw.contactVerification?.phoneValid ?? null,
+          phoneReachability: lead.raw.contactVerification?.phoneReachability || 'unknown',
+          phoneLineType: lead.raw.contactVerification?.phoneLineType || 'unknown',
           emailObserved: Boolean(lead.enrichment?.detectedEmail),
           emailNormalized: email,
           phoneVerification: lead.raw.contactVerification?.phone || 'missing',
           emailVerification: lead.raw.contactVerification?.email || 'missing',
+          whatsappVerification: lead.raw.contactVerification?.whatsapp || 'missing',
+          whatsappConfirmed: false,
         },
         website: {
           listedUrl: lead.raw.website || null,
@@ -595,7 +701,7 @@ async function startServer() {
 
     temporalMonitorRunning = true;
     temporalMonitorState = { running: true, startedAt: new Date().toISOString(), completedAt: null, result: null, error: null };
-    void runTemporalMonitoring(limit)
+    void runTemporalMonitoring(limit, (message, data) => emitTrace({ runId: 'temporal-monitor', agent: 'enrichment', status: data?.status === 'failed' ? 'failed' : 'info', message, data }))
       .then((result) => {
         temporalMonitorState = { ...temporalMonitorState, running: false, completedAt: new Date().toISOString(), result };
         logger.info({ checked: result.checked, skipped: result.skipped, triggers: result.triggers.length, errors: result.errors.length }, '[TemporalMonitoring] Manual check completed');
@@ -816,6 +922,32 @@ async function startServer() {
     res.json({ ok: true, suppressed: true, control });
   });
 
+  // Manual channels are intentionally operator-driven. This records the
+  // action for calibration without pretending that Prospera delivered a DM,
+  // phone call, or WhatsApp message through an external provider.
+  app.post('/api/leads/:id/manual-outreach', requireAdminAuth, outreachLimiter, async (req: Request, res: Response) => {
+    const lead = await db.getLead(req.params.id);
+    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    const allowedChannels = ['phone', 'whatsapp', 'instagram', 'facebook', 'linkedin', 'contact_form'];
+    const channel = String(req.body?.channel || lead.contactStrategy?.recommendedChannel || '');
+    if (!allowedChannels.includes(channel)) return res.status(400).json({ error: 'Unsupported manual outreach channel.' });
+    const contact = String(req.body?.contact || lead.raw.phone || lead.raw.website || lead.raw.socialProfile?.linkedWebsiteOrContact || lead.raw.socialProfile?.handle || lead.raw.name).trim().slice(0, 500);
+    if (!contact) return res.status(400).json({ error: 'A contact or profile reference is required.' });
+    const idempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || `manual:${lead.id}:${channel}:${Date.now()}`);
+    const result = await db.recordManualOutreachAttempt(idempotencyKey, `${channel}:${contact}`, lead.id, channel);
+    if (!result.claimed) return res.status(409).json({ error: 'This manual outreach action was already recorded.', attempt: result.existing });
+    emitTrace({
+      runId: lead.runId,
+      leadId: lead.id,
+      leadName: lead.raw.name,
+      agent: 'human_gate',
+      status: 'completed',
+      message: `Manual ${channel} outreach recorded for "${lead.raw.name}". No external delivery was performed by Prospera.`,
+      data: { channel, contact, manual: true, outcome: String(req.body?.outcome || 'sent_manually'), notes: String(req.body?.notes || '').slice(0, 500) },
+    });
+    res.json({ ok: true, manual: true, attempt: result.existing });
+  });
+
   /**
    * Send simulation after approval.
    *
@@ -847,6 +979,13 @@ async function startServer() {
       });
     }
 
+    // The current endpoint records a simulated dispatch only. Never let an
+    // operator mistake that bookkeeping path for a live sender when the
+    // production flag is enabled without a real channel adapter.
+    if (process.env.PRODUCTION_SENDING_ENABLED === 'true') {
+      return res.status(503).json({ error: 'Live sending is not enabled until a channel adapter with delivery/complaint webhooks is configured.', code: 'LIVE_SENDER_NOT_CONFIGURED' });
+    }
+
     const destination = getLeadOutreachContact(lead);
     if (!destination) {
       return res.status(409).json({ error: 'No valid destination exists for the drafted channel.' });
@@ -874,6 +1013,12 @@ async function startServer() {
     };
     const send = await db.claimAndMarkOutreachSent(idempotencyKey, contactKey, lead.id, destination.channel, deliveryExtra);
     if (!send.claimed) {
+      if (send.blocked === 'suppressed') {
+        return res.status(403).json({ error: 'Recipient is suppressed at send time.', code: 'contact_suppressed' });
+      }
+      if (send.blocked === 'cooldown') {
+        return res.status(409).json({ error: 'This contact already has a recent outreach attempt.', code: 'contact_cooldown' });
+      }
       return res.status(409).json({ error: send.existing ? 'This outreach attempt was already recorded.' : 'Lead send state changed concurrently', code: send.existing ? 'IDEMPOTENCY_CONFLICT' : 'STATE_CONFLICT', attempt: send.existing });
     }
     if (!send.transitioned) return res.status(409).json({ error: 'Lead send state changed concurrently', code: 'STATE_CONFLICT' });
@@ -980,6 +1125,19 @@ async function startServer() {
     res.json(updated);
   });
 
+  app.get('/api/providers/health', requireAdminAuth, async (_req: Request, res: Response) => {
+    try {
+      const telemetry = await db.listAgentTelemetry();
+      res.json({ generatedAt: new Date().toISOString(), reliability: buildProviderReliabilityMetrics(telemetry), circuits: getProviderCircuitSnapshot(), note: 'Telemetry-backed reliability is independent from budget usage. Providers without recorded attempts are omitted.' });
+    } catch (error: any) {
+      res.status(500).json({ error: error?.message || 'Provider health unavailable' });
+    }
+  });
+
+  app.get('/api/security/posture', requireAdminAuth, (_req: Request, res: Response) => {
+    res.json(getSecurityPosture());
+  });
+
   // Sales Intelligence Analytics & Metrics
   app.get('/api/sales/metrics', async (req: Request, res: Response) => {
     try {
@@ -990,6 +1148,7 @@ async function startServer() {
     const telemetryRecords = await db.listAgentTelemetry();
     const statusTransitions = await db.listStatusTransitions();
     const humanReviews = await db.listHumanReviews();
+    const outreachAttempts = await db.listOutreachAttempts();
     const funnel = calculateFunnelMetrics(allLeads, allRuns, statusTransitions);
 
     const requestedWindowHours = Number(req.query.windowHours || 24);
@@ -1067,6 +1226,8 @@ async function startServer() {
       costPerOutreachReadyLead: costPer(outreachReady),
       costPerMeeting: costPer(meetings),
       costPerCustomer: costPer(won),
+      costPerReply: costPer(replies),
+      costPerWonDeal: costPer(won),
       costPerQualifiedSalesOpportunity: costPer(qualifiedLeads),
       note: costCompleteness === 'complete_for_recorded_work'
         ? 'Calculated from recorded ledger and priced agent work.'
@@ -1166,6 +1327,45 @@ async function startServer() {
         ['0-44', (l: any) => (l.finalScore ?? 0) < 45],
       ].map(([band, predicate]) => [band, cohortStats(allLeads.filter(predicate as any))])
     );
+    const evidenceCoverage = buildEvidenceCoverageMetrics(allLeads);
+    const dataCoverage = buildLeadCoverageMetrics(allLeads);
+    const humanGateMetrics = buildHumanGateMetrics(allLeads);
+    const providerReliability = buildProviderReliabilityMetrics(telemetryRecords);
+    const verticalCalibration = buildVerticalCalibration(allLeads);
+    const leadById = new Map(allLeads.map((lead) => [lead.id, lead]));
+    const measuredOutreachStatuses = new Set(['queued', 'provider_accepted', 'delivered', 'manual_recorded']);
+    const channelNames = ['email', 'whatsapp', 'phone', 'instagram', 'facebook', 'linkedin', 'contact_form'];
+    const channelOutcomes = channelNames.map((channel) => {
+      const attempts = outreachAttempts.filter((attempt) => attempt.channel === channel);
+      const measured = attempts.filter((attempt) => measuredOutreachStatuses.has(String(attempt.status)));
+      const leadsForChannel = measured.map((attempt) => leadById.get(String(attempt.leadId))).filter(Boolean) as typeof allLeads;
+      const repliesForChannel = leadsForChannel.filter((lead) => ['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length;
+      const meetingsForChannel = leadsForChannel.filter((lead) => ['meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length;
+      const wonForChannel = leadsForChannel.filter((lead) => lead.status === 'won').length;
+      return {
+        channel,
+        attempts: attempts.length,
+        simulatedAttempts: attempts.filter((attempt) => String(attempt.status) === 'simulated').length,
+        measuredAttempts: measured.length,
+        replies: repliesForChannel,
+        meetings: meetingsForChannel,
+        won: wonForChannel,
+        replyRate: measured.length ? Math.round(repliesForChannel / measured.length * 100) : null,
+        meetingRate: measured.length ? Math.round(meetingsForChannel / measured.length * 100) : null,
+        winRate: measured.length ? Math.round(wonForChannel / measured.length * 100) : null,
+        note: measured.length < 5 ? 'Insufficient non-simulated attempts for a reliable channel comparison.' : undefined,
+      };
+    });
+    const channelSelections = channelNames.map((channel) => {
+      const selected = allLeads.filter((lead) => lead.contactStrategy?.recommendedChannel === channel);
+      return { channel, selected: selected.length, positiveOutcomes: selected.filter((lead) => ['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length };
+    });
+    const arbiterTrend = allRuns.map((run) => {
+      const runLeads = allLeads.filter((lead) => lead.runId === run.id);
+      const evaluated = runLeads.filter((lead) => Boolean(lead.arbiter)).length;
+      const disagreements = runLeads.filter((lead) => lead.arbiter?.agrees === false).length;
+      return { runId: run.id, startedAt: run.startedAt, evaluated, disagreements, disagreementRate: evaluated > 0 ? Number((disagreements / evaluated * 100).toFixed(2)) : null };
+    }).filter((item) => item.evaluated > 0);
 
     res.json({
       generatedAt: new Date().toISOString(),
@@ -1216,6 +1416,8 @@ async function startServer() {
         },
         arbiterDisagreementRate: arbiterEvaluated > 0 ? arbiterDisagreements / arbiterEvaluated : null,
         runMetrics,
+        channelOutcomes,
+        channelSelections,
         note: 'Token and cost values are recorded usage only; null or absent provider usage is not estimated.',
       },
       avgScore,
@@ -1228,6 +1430,15 @@ async function startServer() {
         scoreCorrections,
         note: 'Correction accuracy and bias reduction require human-labeled scores or downstream sales outcomes; use the offline ablation harness for those metrics.',
       },
+      evidenceCoverage,
+      dataCoverage,
+      humanGateMetrics,
+      providerReliability,
+      providerCircuits: getProviderCircuitSnapshot(),
+      arbiterTrend,
+      verticalCalibration,
+      promptPolicyContract: getPromptPolicyContractStatus(),
+      securityPosture: getSecurityPosture(),
       topIndustries,
       topCities,
       lostReasons: lostReasonsMap,
@@ -1283,12 +1494,12 @@ async function startServer() {
   // ----------------------------------------------------
   app.post('/api/agents/finder/test', requireAdminAuth, async (req: Request, res: Response) => {
     try {
-      const { category = 'Dentist', city = 'Austin', limit = 3 } = req.body;
+      const { category = 'Dentist', city = 'Austin', country = 'United States', limit = 3 } = req.body;
       if (typeof category !== 'string' || category.length < 2 || category.length > 120 || typeof city !== 'string' || city.length < 2 || city.length > 120 || !Number.isInteger(Number(limit)) || Number(limit) < 1 || Number(limit) > 10) {
         return res.status(400).json({ error: 'Invalid finder test input', code: 'VALIDATION_ERROR' });
       }
-      const leads = await runFinderAgent({ category, city, limit });
-      res.json({ agent: 'finder', count: leads.length, leads });
+      const leads = await runFinderAgent({ category, city, country, limit });
+      res.json({ agent: 'finder', count: leads.length, leads, nearMisses: leads.nearMisses || [], failures: leads.failures || [] });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -1312,6 +1523,17 @@ async function startServer() {
         return res.status(400).json({ error: 'lead and enrichment required' });
       const buyerIntelligence = await runBuyerIntelligenceAgent(lead, enrichment);
       res.json({ agent: 'buyer_intelligence', buyerIntelligence });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/agents/contact-strategy/test', requireAdminAuth, async (req: Request, res: Response) => {
+    try {
+      const { lead, enrichment, buyerIntelligence, scoring, truthClaims = [] } = req.body;
+      if (!lead || !enrichment || !buyerIntelligence) return res.status(400).json({ error: 'lead, enrichment, and buyerIntelligence required' });
+      const contactStrategy = await runContactStrategyAgent(lead, enrichment, buyerIntelligence, scoring, truthClaims);
+      res.json({ agent: 'contact_strategy', contactStrategy });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -1387,7 +1609,13 @@ async function startServer() {
   // ----------------------------------------------------
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        // Provider budgets and runtime ledgers are written during searches.
+        // They are backend state, not frontend source; watching them causes
+        // Vite to reload the entire app and close the live activity drawer.
+        watch: { ignored: ['**/data/**'] },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1412,7 +1640,7 @@ async function startServer() {
       if (temporalMonitorRunning) return;
       temporalMonitorRunning = true;
       try {
-        const result = await runTemporalMonitoring(Math.max(1, Number(process.env.TEMPORAL_MONITOR_BATCH_SIZE || 25)));
+        const result = await runTemporalMonitoring(Math.max(1, Number(process.env.TEMPORAL_MONITOR_BATCH_SIZE || 25)), (message, data) => emitTrace({ runId: 'temporal-monitor', agent: 'enrichment', status: data?.status === 'failed' ? 'failed' : 'info', message, data }));
         logger.info({ checked: result.checked, triggers: result.triggers.length, errors: result.errors.length }, '[TemporalMonitoring] Scheduled check completed');
       } catch (err: any) {
         logger.error({ err: err.message }, '[TemporalMonitoring] Scheduled check failed');

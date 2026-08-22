@@ -10,20 +10,29 @@ import {
   WebsiteAuditDimension,
   WebsiteAuditScore,
   ConversionOpportunity,
+  ContactDiscoveryEvidence,
+  BestContactRoute,
+  JsonLdBusinessData,
 } from '../src/types';
 import { Type } from '@google/genai';
 import { chromium, Browser } from 'playwright';
-import { assertSafeRemoteUrl, isSafeRemoteUrlSyntax } from '../lib/remoteUrlSecurity';
+import net from 'node:net';
+import { assertSafeRemoteUrl, isSafeRemoteUrlSyntax, pinnedPlaywrightRequest, resolveSafeRemoteUrl, safeRemoteFetch } from '../lib/remoteUrlSecurity';
 import { safePromptData, sanitizeUntrustedText } from '../lib/untrustedContent';
 import { collectCustomerIntentSignals } from '../lib/customerIntent';
-import { analyzeReviewIntelligence, buildDigitalPainOpportunity } from '../lib/reviewIntelligence';
+import { analyzeReviewIntelligence, buildDigitalPainOpportunity, synthesizePersonalizedOutreachHook } from '../lib/reviewIntelligence';
 import { crawlWebsiteWithFirecrawl, ExternalWebsiteEvidence, WebsitePageEvidence } from '../lib/websiteCrawl';
-import { fetchTavilySearchResults } from './webSearchFinder';
+import { fetchTavilySearch } from './webSearchFinder';
+import { extractJsonLdData } from '../lib/jsonLdParser';
+import { isLinkHubUrl, expandLinkHub } from '../lib/linkHubExpander';
+import { extractWhatsAppNumber, extractWhatsAppLinksFromHtml } from '../lib/whatsappNormalization';
+import { synthesizeBestContactRoute } from '../lib/bestContactRoute';
+import { normalizeAddress, normalizeE164Phone } from '../lib/dedupe';
 
 export interface ScrapedSignals {
   hasWebsite: boolean;
   websiteExistenceStatus: WebsiteExistenceStatus;
-  sslStatus: 'https' | 'http_only' | 'none' | 'unknown';
+  sslStatus: 'https' | 'https_invalid_certificate' | 'http_only' | 'none' | 'unknown';
   sslVerified?: boolean;
   fetchSucceeded: boolean;
   statusCode?: number;
@@ -32,9 +41,22 @@ export interface ScrapedSignals {
   staleYearDetected: number | null;
   hasBookingOrPayment: boolean;
   bookingDetectionStatus?: 'present' | 'not_detected' | 'uncertain';
+  bookingProvider?: string | null;
   detectedSocials: string[];
+  detectedSocialUrls?: string[];
   detectedEmail: string | null;
   emailEvidence?: string[];
+  contactDiscovery?: {
+    emails: ContactDiscoveryEvidence[];
+    phones: ContactDiscoveryEvidence[];
+    contactPages: string[];
+    contactForms: string[];
+    whatsappLinks: string[];
+    researchedAt: string;
+  };
+  serviceOfferings?: string[];
+  jsonLdData?: JsonLdBusinessData | null;
+  bestContactRoute?: BestContactRoute;
   rawTextSample: string;
   heuristicFlags: string[];
   features: EnrichmentFeatureDetections;
@@ -49,11 +71,48 @@ export interface ScrapedSignals {
   detectedEcommercePlatform: string | null;
   hiringSignal: boolean;
   socialPlatformCount: number;
+  linkHubWebsite?: string | null;
+  pageCount?: number;
+  pageTypes?: string[];
+  internalLinkCount?: number;
+  accessibilityScore?: number;
+  accessibilityDeficiencies?: string[];
   promptInjectionDetected?: boolean;
   securityWarnings?: string[];
   contentLanguage?: 'english' | 'mixed' | 'non_english_or_unknown';
   featureDetectionConfidence?: number;
   featureDetectionWarning?: string;
+  performanceTiming?: {
+    responseMs: number;
+    domContentLoadedMs: number;
+    totalMs: number;
+  };
+  pageSpeed?: {
+    performanceScore?: number;
+    accessibilityScore?: number;
+    seoScore?: number;
+    bestPracticesScore?: number;
+    fetchedAt: string;
+  };
+}
+
+const websiteInspectionCache = new Map<string, { expiresAt: number; result: ScrapedSignals }>();
+const WEBSITE_CACHE_TTL_MS = Math.max(60_000, Number(process.env.WEBSITE_INSPECTION_CACHE_TTL_MS || 48 * 60 * 60 * 1000));
+const WEBSITE_FAILURE_CACHE_TTL_MS = Math.max(60_000, Number(process.env.WEBSITE_FAILURE_CACHE_TTL_MS || 6 * 60 * 60 * 1000));
+
+function websiteCacheKey(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value.startsWith('http') ? value : `https://${value}`);
+    // Cache the canonical origin and path/query-free URL, not only the
+    // hostname. Multi-tenant and language-prefixed sites can expose different
+    // content at different paths; sharing one hostname result caused audits
+    // for one tenant/page to leak into another.
+    const pathname = url.pathname.replace(/\/+$/, '') || '/';
+    return `${url.protocol}//${url.hostname.replace(/^www\./i, '').toLowerCase()}${pathname}`;
+  } catch {
+    return null;
+  }
 }
 
 function auditDimension(max: number, score: number, status: WebsiteAuditDimension['status'], confidence: WebsiteAuditDimension['confidence'], deficiencies: string[], evidence: string[]): WebsiteAuditDimension {
@@ -66,15 +125,25 @@ export function buildWebsiteAuditScore(scraped: ScrapedSignals, scoredAt = new D
   const unavailable = ['none', 'suspicious_domain'].includes(scraped.websiteExistenceStatus);
   const unknown = (max: number, reason: string) => auditDimension(max, Math.round(max / 2), 'unknown', 'low', [reason], ['This dimension was not reliably measurable from the captured page']);
   const dimensions = {
-    performance: unknown(10, 'Core Web Vitals and real-user performance were not measured'),
+    performance: scraped.performanceTiming
+      ? auditDimension(10, scraped.pageSpeed?.performanceScore !== undefined ? scraped.pageSpeed.performanceScore / 10 : scraped.performanceTiming.domContentLoadedMs <= 1500 ? 10 : scraped.performanceTiming.domContentLoadedMs <= 3000 ? 7 : scraped.performanceTiming.domContentLoadedMs <= 5000 ? 4 : 1, 'observed', scraped.pageSpeed ? 'high' : 'medium', scraped.performanceTiming.domContentLoadedMs > 3000 ? [`DOM content loaded after ${scraped.performanceTiming.domContentLoadedMs}ms`] : [], [`Initial response in ${scraped.performanceTiming.responseMs}ms`, `DOM content loaded in ${scraped.performanceTiming.domContentLoadedMs}ms`, ...(scraped.pageSpeed?.performanceScore !== undefined ? [`PageSpeed mobile performance score ${scraped.pageSpeed.performanceScore}/100`] : [])])
+      : unknown(10, 'Page timing was not captured'),
     mobileUx: uncertain ? unknown(10, 'Mobile layout could not be fully verified') : auditDimension(10, scraped.mobileOptimizedHint ? 10 : 3, 'observed', 'high', scraped.mobileOptimizedHint ? [] : ['Missing reliable responsive mobile layout'], scraped.mobileOptimizedHint ? ['Responsive viewport and layout heuristics passed'] : ['Viewport/layout heuristics failed']),
-    accessibility: unknown(8, 'Accessibility requires a dedicated semantic/contrast audit'),
+    accessibility: uncertain || (scraped.accessibilityScore === undefined && scraped.pageSpeed?.accessibilityScore === undefined)
+      ? unknown(8, 'Accessibility could not be measured from the captured page')
+      : auditDimension(8, scraped.accessibilityScore ?? ((scraped.pageSpeed?.accessibilityScore || 0) / 100 * 8), 'observed', 'medium', scraped.accessibilityDeficiencies || [], ['Basic image alt text, form-label, heading-order, landmark, or PageSpeed accessibility checks inspected']),
     seo: uncertain ? unknown(10, 'SEO signals could not be fully verified') : auditDimension(10, [scraped.seoData.title, scraped.seoData.metaDescription, scraped.seoData.h1, scraped.seoData.hasCanonical, scraped.seoData.hasSchemaOrg].filter(Boolean).length * 2, 'observed', 'medium', [!scraped.seoData.metaDescription ? 'Missing meta description' : '', !scraped.seoData.hasCanonical ? 'Missing canonical link' : '', !scraped.seoData.hasSchemaOrg ? 'Missing LocalBusiness Schema.org markup' : ''].filter(Boolean), ['Title, description, H1, canonical, and structured-data presence inspected']),
-    contentQuality: uncertain ? unknown(10, 'Content quality could not be fully verified') : auditDimension(10, Math.min(10, (scraped.rawTextSample.length > 500 ? 4 : 1) + Number(Boolean(scraped.seoData.title)) * 2 + Number(Boolean(scraped.seoData.h1)) * 2 + Number(Boolean(scraped.features.hasPricingOrMenu)) * 2), 'observed', 'medium', [scraped.rawTextSample.length <= 500 ? 'Thin visible service content' : '', !scraped.seoData.h1 ? 'Missing clear H1 service heading' : ''].filter(Boolean), ['Visible text, title, H1, and service/pricing cues inspected']),
+    contentQuality: uncertain ? unknown(10, 'Content quality could not be fully verified') : (() => {
+      const words = scraped.rawTextSample.trim().split(/\s+/).filter(Boolean).length;
+      const base = words < 200 ? 1 : words < 800 ? 4 : words < 2000 ? 7 : 9;
+      const depthBonus = Math.min(1, Math.max(0, (scraped.pageCount || 1) - 1) * 0.25);
+      const score = Math.min(10, base + depthBonus + Number(Boolean(scraped.seoData.title)) * 0.5 + Number(Boolean(scraped.seoData.h1)) * 0.5);
+      return auditDimension(10, score, 'observed', 'medium', [words < 200 ? `Thin visible content (${words} words inspected)` : '', !scraped.seoData.h1 ? 'Missing clear H1 service heading' : '', (scraped.pageCount || 1) <= 1 ? 'Only one page was inspected; service depth is unverified' : ''].filter(Boolean), [`${words} visible words inspected across ${scraped.pageCount || 1} page(s)`, `Page types inspected: ${(scraped.pageTypes || ['home']).join(', ')}`]);
+    })(),
     conversionUx: uncertain ? unknown(12, 'Conversion paths could not be fully verified') : auditDimension(12, Math.min(12, Number(scraped.features.hasPhoneCta) * 2 + Number(scraped.features.hasWhatsAppCta) * 2 + Number(scraped.features.hasContactForm) * 3 + Number(scraped.features.hasQuoteRequest) * 2 + Number(scraped.features.hasPricingOrMenu) * 1 + Number(scraped.features.hasLocationAddress) * 1 + Number(scraped.features.hasOpeningHours) * 1), 'observed', 'medium', [!scraped.features.hasContactForm ? 'No contact or quote form detected' : '', !scraped.features.hasPhoneCta && !scraped.features.hasWhatsAppCta ? 'No direct call or WhatsApp CTA detected' : ''].filter(Boolean), ['Phone, WhatsApp, form, quote, pricing, hours, and address signals inspected']),
     trust: uncertain ? unknown(8, 'Trust signals could not be fully verified') : auditDimension(8, Number(scraped.features.hasTestimonialsOrReviews) * 3 + Number(scraped.features.hasTeamInfo) * 2 + Number(scraped.features.hasCertificationsOrBadges) * 2 + Number(scraped.features.hasLocationAddress), 'observed', 'medium', [!scraped.features.hasTestimonialsOrReviews ? 'No testimonials or review proof detected' : '', !scraped.features.hasCertificationsOrBadges ? 'No credentials or trust badges detected' : ''].filter(Boolean), ['Testimonials, team, credentials, and location signals inspected']),
     modernity: uncertain ? unknown(8, 'Modernity could not be fully verified') : auditDimension(8, Math.max(0, 8 - Number(Boolean(scraped.staleYearDetected)) * 3 - Number(scraped.websiteExistenceStatus === 'legacy_hosting') * 3 - Number(scraped.features.isFreeBuilder) * 2), 'observed', 'medium', [scraped.staleYearDetected ? `Outdated copyright year ${scraped.staleYearDetected}` : '', scraped.websiteExistenceStatus === 'legacy_hosting' ? 'Legacy hosting signal detected' : ''].filter(Boolean), ['Copyright, hosting, and responsive-layout signals inspected']),
-    security: uncertain ? unknown(8, 'Security could not be fully verified') : auditDimension(8, scraped.sslStatus === 'https' ? 8 : 2, 'observed', 'high', scraped.sslStatus === 'https' ? [] : ['Site is HTTP-only or lacks verified HTTPS'], [`SSL status observed as ${scraped.sslStatus}`]),
+    security: uncertain ? unknown(8, 'Security could not be fully verified') : auditDimension(8, scraped.sslStatus === 'https' ? 8 : scraped.sslStatus === 'https_invalid_certificate' ? 0 : 2, 'observed', 'high', scraped.sslStatus === 'https' ? [] : [scraped.sslStatus === 'https_invalid_certificate' ? 'HTTPS certificate validation failed' : 'Site is HTTP-only or lacks verified HTTPS'], [`SSL status observed as ${scraped.sslStatus}`]),
     bookingCapability: uncertain ? unknown(6, 'Booking capability could not be fully verified') : auditDimension(6, scraped.bookingDetectionStatus === 'present' ? 6 : 0, 'observed', 'medium', scraped.bookingDetectionStatus === 'present' ? [] : ['No online booking, scheduling, or ordering capability detected'], ['Booking links, CTAs, and ordering markers inspected']),
     ecommerceCapability: uncertain ? unknown(4, 'E-commerce capability could not be fully verified') : auditDimension(4, scraped.detectedEcommercePlatform || scraped.features.hasOnlineOrderingOrShop ? 4 : 0, 'observed', 'medium', scraped.detectedEcommercePlatform || scraped.features.hasOnlineOrderingOrShop ? [] : ['No e-commerce or online ordering capability detected'], ['Cart, checkout, ordering, and commerce-platform markers inspected']),
     technicalHealth: unavailable ? auditDimension(6, 0, 'observed', 'high', ['Website is unreachable or technically unavailable'], ['Fetch did not complete successfully']) : uncertain ? unknown(6, 'Technical health could not be fully verified') : auditDimension(6, scraped.statusCode && scraped.statusCode < 400 ? 6 : 2, 'observed', 'high', scraped.statusCode && scraped.statusCode < 400 ? [] : [`HTTP status ${scraped.statusCode || 'unknown'}`], [`HTTP status ${scraped.statusCode || 'unknown'} and fetch success=${scraped.fetchSucceeded}`]),
@@ -87,8 +156,24 @@ export function buildWebsiteAuditScore(scraped: ScrapedSignals, scoredAt = new D
   const coverage = totalMax > 0 ? Math.round((observedMax / totalMax) * 100) : 0;
   // Unknown dimensions do not contribute a midpoint or penalty to the audit.
   // Coverage tells consumers how much of the score is actually supported.
-  const score = observedMax > 0 ? Math.round((rawScore / observedMax) * 100) : 0;
-  return { score, max: 100, coverage, dimensions, deficiencies: values.flatMap((dimension) => dimension.deficiencies).slice(0, 20), evidence: values.flatMap((dimension) => dimension.evidence).slice(0, 30), scoredAt };
+  const observedScore = observedMax > 0 ? Math.round((rawScore / observedMax) * 100) : 0;
+  // Do not let a partially observed website look as strong as a fully
+  // inspected one. The canonical score is coverage-adjusted; the observed
+  // score is retained separately for diagnosis and UI explanation.
+  const uncertaintyAdjustedScore = Math.round((rawScore / totalMax) * 100);
+  return {
+    score: uncertaintyAdjustedScore,
+    max: 100,
+    coverage,
+    rawScore,
+    observedMax,
+    uncertaintyAdjustedScore,
+    dimensions,
+    deficiencies: values.flatMap((dimension) => dimension.deficiencies).slice(0, 20),
+    evidence: values.flatMap((dimension) => dimension.evidence).slice(0, 30),
+    scoredAt,
+    ...(observedScore !== uncertaintyAdjustedScore ? { observedScore } : {}),
+  };
 }
 
 /** Detects concrete customer-conversion losses from corroborated business and website signals. */
@@ -109,8 +194,8 @@ export function detectConversionOpportunities(lead: RawLeadData, scraped: Scrape
     add({ type: 'online_ordering', title: 'Online ordering funnel', severity: highReviewBusiness ? 'high' : 'medium', confidence: highReviewBusiness ? 0.88 : 0.72, evidence: ['Food-service business signals detected', activeSocial ? 'Active social presence detected' : 'Business has a public digital presence', 'No online ordering or checkout capability was detected'], recommendedSolution: 'Mobile-first online ordering and payment integration', outreachAngle: 'Turn social interest into direct orders instead of sending customers to phone-only ordering' });
   }
 
-  if (!uncertain && scraped.hasWebsite && !scraped.features.hasContactForm && !scraped.features.hasQuoteRequest && /dental|dentist|clinic|medical|law|legal|hvac|roof|contract|plumb|repair|agency|consult|gym|fitness|athletic|crossfit|yoga|pilates|wellness/.test(category)) {
-    add({ type: 'quote_intake', title: 'Quote or enquiry intake form', severity: highReviewBusiness ? 'high' : 'medium', confidence: highReviewBusiness ? 0.84 : 0.7, evidence: ['High-consideration service category detected', 'No verified quote request or enquiry form was detected', scraped.features.hasPhoneCta || lead.phone ? 'Primary conversion path is phone-based' : 'No direct conversion path was detected'], recommendedSolution: 'Short service-specific quote or consultation intake form', outreachAngle: 'Capture enquiries from visitors who are not ready to call immediately' });
+  if (!uncertain && scraped.hasWebsite && !scraped.features.hasContactForm && !scraped.features.hasQuoteRequest) {
+    add({ type: 'quote_intake', title: 'Quote or enquiry intake form', severity: highReviewBusiness ? 'high' : 'medium', confidence: highReviewBusiness ? 0.84 : 0.7, evidence: ['A public business website was inspected', 'No verified quote request or enquiry form was detected', scraped.features.hasPhoneCta || lead.phone ? 'Primary conversion path is phone-based' : 'No direct conversion path was detected'], recommendedSolution: 'Short service-specific quote or consultation intake form', outreachAngle: 'Capture enquiries from visitors who are not ready to call immediately' });
   }
 
   if (!uncertain && scraped.hasWebsite && activeSocial && !scraped.hasBookingOrPayment && !scraped.features.hasContactForm) {
@@ -166,16 +251,19 @@ function normalizeEvidenceItems(
     if (!claim || !evidence || claimHasUnsupportedPromise(`${claim} ${evidence}`)) return null;
     const claimTokens = (claim.toLowerCase().match(/[a-z0-9]{4,}/g) || []).filter((t: string) => !['website', 'business', 'detected', 'present'].includes(t));
     const overlap = claimTokens.filter((token: string) => observedCorpus.includes(token)).length;
+    const evidenceTokens = new Set(evidence.toLowerCase().match(/[a-z0-9]{4,}/g) || []);
     // A generated evidence item must be anchored to at least two observed
-    // terms; otherwise it is omitted rather than presented as verified.
-    if (overlap < Math.min(2, claimTokens.length || 2)) return null;
+    // terms and the evidence text must share a meaningful claim term;
+    // otherwise unrelated snippets elsewhere on the page can accidentally
+    // validate a claim.
+    if (overlap < Math.min(2, claimTokens.length || 2) || !claimTokens.some((token: string) => evidenceTokens.has(token))) return null;
     return {
       claim,
       claimType: inferClaimType(claim),
       category: ['technical', 'mobile', 'conversion', 'trust', 'local_seo', 'commercial'].includes(item?.category) ? item.category : 'technical',
       evidence,
       source,
-      sourceUrl: lead.website || null,
+      sourceUrl: typeof item?.sourceUrl === 'string' && /^https?:\/\//i.test(item.sourceUrl) ? item.sourceUrl : null,
       observedAt: new Date().toISOString(),
       detector: 'enrichment_post_validation',
       confidence: ['low', 'medium', 'high'].includes(item?.confidence) ? item.confidence : 'low',
@@ -301,7 +389,7 @@ async function robotsAllowed(url: URL): Promise<boolean> {
   const timer = setTimeout(() => controller.abort(), 2000);
   let allowed = true;
   try {
-    const response = await fetch(`${key}/robots.txt`, {
+    const response = await safeRemoteFetch(`${key}/robots.txt`, {
       signal: controller.signal,
       redirect: 'manual',
       headers: { 'User-Agent': 'ProsperaBot/2.0' },
@@ -352,12 +440,14 @@ async function getHeadlessBrowser(): Promise<Browser> {
 export interface HeadlessBrowserResult {
   html: string;
   finalUrl: string;
+  tlsError?: boolean;
+  performanceTiming?: ScrapedSignals['performanceTiming'];
 }
 
 export async function fetchWithHeadlessBrowser(url: string): Promise<HeadlessBrowserResult | null> {
   const releasePageSlot = await browserPageLimiter.acquire();
   try {
-    await assertSafeRemoteUrl(url);
+    await resolveSafeRemoteUrl(url);
     const browser = await getHeadlessBrowser();
     const context = await browser.newContext({
       userAgent:
@@ -368,6 +458,11 @@ export async function fetchWithHeadlessBrowser(url: string): Promise<HeadlessBro
     try {
       page.setDefaultNavigationTimeout(8000);
       page.setDefaultTimeout(8000);
+      const navigationStartedAt = Date.now();
+      let responseMs = 0;
+      page.on('response', (response) => {
+        if (!responseMs && response.request().resourceType() === 'document') responseMs = Date.now() - navigationStartedAt;
+      });
       await page.route('**/*', async (route) => {
         const resourceType = route.request().resourceType();
         if (['image', 'font', 'media', 'websocket', 'eventsource'].includes(resourceType)) {
@@ -378,7 +473,13 @@ export async function fetchWithHeadlessBrowser(url: string): Promise<HeadlessBro
           await route.abort('blockedbyclient');
           return;
         }
-        await route.continue();
+        try {
+          const target = await resolveSafeRemoteUrl(route.request().url());
+          const pinned = pinnedPlaywrightRequest(target);
+          await route.continue({ url: pinned.url, headers: { ...route.request().headers(), ...pinned.headers } });
+        } catch {
+          await route.abort('blockedbyclient');
+        }
       });
       await page.goto(url, {
         timeout: 8000,
@@ -394,14 +495,30 @@ export async function fetchWithHeadlessBrowser(url: string): Promise<HeadlessBro
       if (Buffer.byteLength(content, 'utf8') > MAX_HTML_BYTES) {
         throw new Error(`Rendered HTML exceeded ${MAX_HTML_BYTES} bytes`);
       }
-      return { html: content, finalUrl: page.url() || url };
+      const observedFinalUrl = page.url() || url;
+      let finalUrl = url;
+      try {
+        finalUrl = net.isIP(new URL(observedFinalUrl).hostname) ? url : observedFinalUrl;
+      } catch {
+        finalUrl = url;
+      }
+      const completedAt = Date.now();
+      return {
+        html: content,
+        finalUrl,
+        performanceTiming: {
+          responseMs: responseMs || completedAt - navigationStartedAt,
+          domContentLoadedMs: completedAt - navigationStartedAt,
+          totalMs: completedAt - navigationStartedAt,
+        },
+      };
     } finally {
       await page.close().catch(() => {});
       await context.close().catch(() => {});
     }
   } catch (err: any) {
     logger.warn({ err: err?.message, url }, 'Headless browser rendering failed or timed out');
-    return null;
+    return { html: '', finalUrl: url, tlsError: /CERT_|SSL_|TLS|ERR_SSL/i.test(String(err?.message || '')) };
   } finally {
     releasePageSlot();
   }
@@ -453,22 +570,140 @@ export function shouldRenderWithHeadlessBrowser(html: string, statusCode: number
  * Extracts and filters clean contact emails from HTML, ignoring web assets & placeholders.
  */
 function extractEmailFromHtml(html: string, websiteHost?: string): string | null {
-  const candidates = [
-    ...(html.match(/mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi) || []).map((v) => v.replace(/^mailto:/i, '')),
-    ...(html.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,7}\b/g) || []),
-  ]
-    .map((email) => email.toLowerCase().trim())
-    .filter((email, index, all) => all.indexOf(email) === index && !isIgnoredEmail(email));
-
+  const candidates = extractEmailsFromHtml(html);
   if (!candidates.length) return null;
   const host = (websiteHost || '').toLowerCase().replace(/^www\./, '');
-  // Prefer an address on the inspected business domain. Generic role inboxes
-  // remain valid, but no-reply/test addresses are never sales contacts.
   return candidates.sort((a, b) => {
     const domainA = a.split('@')[1] || '';
     const domainB = b.split('@')[1] || '';
     return Number(domainB === host) - Number(domainA === host);
   })[0] || null;
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&commat;|&#64;|&#x40;/gi, '@')
+    .replace(/&period;|&#46;|&#x2e;/gi, '.')
+    .replace(/&colon;|&#58;|&#x3a;/gi, ':')
+    .replace(/&sol;|&#47;|&#x2f;/gi, '/');
+}
+
+function extractEmailsFromHtml(html: string): string[] {
+  const decoded = decodeHtmlEntities(html);
+  const obfuscated = decoded
+    .replace(/\s*\[\s*at\s*\]\s*|\s*\(\s*at\s*\)\s*|\s+at\s+/gi, '@')
+    .replace(/\s*\[\s*dot\s*\]\s*|\s*\(\s*dot\s*\)\s*|\s+dot\s+/gi, '.');
+  const cloudflareEmails: string[] = [];
+  for (const match of decoded.matchAll(/(?:data-cfemail|data-wp-email)=["']([a-f0-9]+)["']/gi)) {
+    const encoded = match[1];
+    if (!encoded || encoded.length < 4 || encoded.length % 2 !== 0) continue;
+    const key = Number.parseInt(encoded.slice(0, 2), 16);
+    if (!Number.isFinite(key)) continue;
+    let value = '';
+    for (let index = 2; index < encoded.length; index += 2) {
+      const byte = Number.parseInt(encoded.slice(index, index + 2), 16);
+      if (!Number.isFinite(byte)) { value = ''; break; }
+      value += String.fromCharCode(byte ^ key);
+    }
+    if (/^[^\s@]+@[^\s@]+\.[A-Za-z]{2,24}$/.test(value)) cloudflareEmails.push(value);
+  }
+  return [
+    ...(decoded.match(/mailto:([^"'\s>]+@[^"'\s>]+\.[A-Za-z]{2,})/gi) || []).map((v) => v.replace(/^mailto:/i, '')),
+    ...(decoded.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,24}\b/g) || []),
+    ...(obfuscated.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,24}\b/g) || []),
+    ...cloudflareEmails,
+  ]
+    .map((email) => email.toLowerCase().trim())
+    .filter((email, index, all) => all.indexOf(email) === index && !isIgnoredEmail(email));
+}
+
+function extractSocialLinksFromHtml(html: string): Array<{ platform: 'instagram' | 'facebook' | 'linkedin' | 'tiktok' | 'youtube' | 'x'; label: string; url: string }> {
+  const decoded = decodeHtmlEntities(html).replace(/\\\//g, '/');
+  const found: Array<{ platform: 'instagram' | 'facebook' | 'linkedin' | 'tiktok' | 'youtube' | 'x'; label: string; url: string }> = [];
+  const pattern = /(?:https?:\/\/)?(?:www\.)?(instagram|facebook|linkedin|tiktok|youtube|twitter|x)\.com\/[^"'<>\s)]+/gi;
+  for (const match of decoded.matchAll(pattern)) {
+    const platform = match[1].toLowerCase();
+    const label = platform === 'x' || platform === 'twitter' ? 'X' : platform.charAt(0).toUpperCase() + platform.slice(1);
+    const raw = match[0].replace(/[.,;]+$/, '');
+    found.push({ platform: platform === 'twitter' ? 'x' : platform as 'instagram' | 'facebook' | 'linkedin' | 'tiktok' | 'youtube' | 'x', label, url: raw.startsWith('http') ? raw : `https://${raw}` });
+  }
+  return found.filter((item, index, all) => all.findIndex((other) => other.label === item.label && other.url === item.url) === index);
+}
+
+function mergeScrapedContactEvidence(primary: ScrapedSignals, fallback: ScrapedSignals): ScrapedSignals {
+  const primaryDiscovery = primary.contactDiscovery;
+  const fallbackDiscovery = fallback.contactDiscovery;
+  const mergeByValue = <T extends { value: string }>(left: T[] = [], right: T[] = []) =>
+    [...left, ...right].filter((item, index, all) => all.findIndex((other) => other.value === item.value) === index);
+  return {
+    ...fallback,
+    detectedEmail: primary.detectedEmail || fallback.detectedEmail,
+    detectedSocials: [...(primary.detectedSocials || []), ...(fallback.detectedSocials || [])].filter((value, index, all) => all.indexOf(value) === index),
+    detectedSocialUrls: [...(primary.detectedSocialUrls || []), ...(fallback.detectedSocialUrls || [])].filter((value, index, all) => all.indexOf(value) === index),
+    emailEvidence: [...(primary.emailEvidence || []), ...(fallback.emailEvidence || [])].filter((value, index, all) => all.indexOf(value) === index),
+    socialPlatformCount: new Set([...(primary.detectedSocials || []), ...(fallback.detectedSocials || [])]).size,
+    contactDiscovery: primaryDiscovery || fallbackDiscovery ? {
+      emails: mergeByValue(primaryDiscovery?.emails, fallbackDiscovery?.emails),
+      phones: mergeByValue(primaryDiscovery?.phones, fallbackDiscovery?.phones),
+      contactPages: [...(primaryDiscovery?.contactPages || []), ...(fallbackDiscovery?.contactPages || [])].filter((value, index, all) => all.indexOf(value) === index),
+      contactForms: [...(primaryDiscovery?.contactForms || []), ...(fallbackDiscovery?.contactForms || [])].filter((value, index, all) => all.indexOf(value) === index),
+      whatsappLinks: [...(primaryDiscovery?.whatsappLinks || []), ...(fallbackDiscovery?.whatsappLinks || [])].filter((value, index, all) => all.indexOf(value) === index),
+      researchedAt: new Date().toISOString(),
+    } : undefined,
+  };
+}
+
+function deriveWebsiteQuality(scraped: ScrapedSignals, modelQuality: WebsiteQuality, audit: WebsiteAuditScore): { quality: WebsiteQuality; evidence: string[] } {
+  if (!scraped.hasWebsite || ['none', 'suspicious_domain'].includes(scraped.websiteExistenceStatus)) {
+    return { quality: 'none', evidence: ['No usable owned website was verified.'] };
+  }
+  if (['inaccessible', 'js_rendered_uncertain'].includes(scraped.websiteExistenceStatus)) {
+    return { quality: 'decent', evidence: ['Website quality is provisional because the page could not be fully inspected; model quality claims were capped to avoid treating unverified features as observed.'] };
+  }
+  const severeTechnicalFailure = scraped.sslStatus === 'http_only' || scraped.sslStatus === 'https_invalid_certificate' || scraped.statusCode === undefined || scraped.statusCode >= 500 || scraped.websiteExistenceStatus === 'legacy_hosting';
+  if (severeTechnicalFailure) return { quality: 'poor', evidence: audit.deficiencies.slice(0, 4) };
+  if (audit.score >= 80 && scraped.mobileOptimizedHint && scraped.sslStatus === 'https') return { quality: 'excellent', evidence: ['HTTPS, responsive layout, and strong measured website signals were observed.'] };
+  if (audit.score >= 65 && scraped.mobileOptimizedHint && scraped.sslStatus === 'https') return { quality: 'good', evidence: ['Website is reachable over HTTPS with responsive layout; remaining gaps are optimization opportunities.'] };
+  if (audit.score >= 45 && scraped.sslStatus === 'https') return { quality: 'decent', evidence: ['Website is functional and secure, with measurable SEO, trust, or conversion gaps.'] };
+  return { quality: modelQuality === 'excellent' ? 'decent' : modelQuality, evidence: audit.deficiencies.slice(0, 4) };
+}
+
+async function fetchPageSpeedInsights(url: string): Promise<ScrapedSignals['pageSpeed'] | undefined> {
+  if (process.env.PAGESPEED_INSIGHTS_ENABLED !== 'true') return undefined;
+  const apiKey = process.env.PAGESPEED_INSIGHTS_API_KEY?.trim();
+  const endpoint = new URL('https://www.googleapis.com/pagespeedonline/v5/runPagespeed');
+  endpoint.searchParams.set('url', url);
+  endpoint.searchParams.set('strategy', 'mobile');
+  endpoint.searchParams.append('category', 'performance');
+  endpoint.searchParams.append('category', 'accessibility');
+  endpoint.searchParams.append('category', 'seo');
+  if (apiKey) endpoint.searchParams.set('key', apiKey);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const response = await fetch(endpoint, { signal: controller.signal });
+    if (!response.ok) return undefined;
+    const payload = await response.json() as any;
+    const categories = payload?.lighthouseResult?.categories || {};
+    const score = (name: string) => typeof categories[name]?.score === 'number' ? Math.round(categories[name].score * 100) : undefined;
+    return { performanceScore: score('performance'), accessibilityScore: score('accessibility'), seoScore: score('seo'), bestPracticesScore: score('best-practices'), fetchedAt: new Date().toISOString() };
+  } catch (error) {
+    logger.warn({ url, err: error instanceof Error ? error.message : String(error) }, '[PageSpeed] Optional audit failed');
+    return undefined;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function extractPhoneCandidates(html: string): string[] {
+  const values = [
+    ...(html.match(/(?:tel:)([^"'\s>]+)/gi) || []).map((value) => value.replace(/^tel:/i, '')),
+    ...(html.match(/(?:\+?\d[\d().\s-]{6,}\d)/g) || []),
+  ];
+  return values.map((value) => value.trim()).filter((value, index, all) => {
+    const digits = value.replace(/\D/g, '');
+    return digits.length >= 7 && digits.length <= 15 && !all.slice(0, index).some((previous) => previous.replace(/\D/g, '') === digits);
+  });
 }
 
 function isIgnoredEmail(email: string): boolean {
@@ -508,7 +743,8 @@ export async function parseFeaturesAndSignals(
   isFreeSubdomain: boolean,
   isLegacyHosting: boolean,
   statusCode: number = 200,
-  isUncertain: boolean = false
+  isUncertain: boolean = false,
+  performanceTiming?: ScrapedSignals['performanceTiming']
 ): Promise<ScrapedSignals> {
   const lowerHtml = html.toLowerCase();
   // The URL passed by callers is the resolved browser/native URL whenever
@@ -551,9 +787,11 @@ export async function parseFeaturesAndSignals(
     else if (isLegacyHosting) existenceStatus = 'legacy_hosting';
   }
 
-  // 2. SEO & Head Meta Extraction
+  // 2. JSON-LD Structured Data & Head Meta Extraction
+  const jsonLdData = extractJsonLdData(html);
+
   const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-  const title = titleMatch && titleMatch[1] ? titleMatch[1].trim() : null;
+  const title = titleMatch && titleMatch[1] ? titleMatch[1].trim() : jsonLdData?.name || null;
 
   const metaDescMatch =
     html.match(/<meta[^>]*name=["']description["'][^>]*content=["']([^"']*)["']/i) ||
@@ -565,6 +803,7 @@ export async function parseFeaturesAndSignals(
 
   const hasCanonical = /<link[^>]*rel=["']canonical["']/i.test(html);
   const hasSchemaOrg =
+    Boolean(jsonLdData) ||
     /application\/ld\+json/i.test(html) ||
     /schema\.org\/(?:LocalBusiness|Store|Restaurant|Dentist|MedicalBusiness|Organization)/i.test(html);
 
@@ -572,7 +811,10 @@ export async function parseFeaturesAndSignals(
   const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(html);
   const hasFixedDesktopTable = /<table[^>]*width=["'](?:9[0-9]{2}|1[0-9]{3})["']/i.test(html);
   const hasFrameset = /<frameset/i.test(html);
-  const isMobileResponsive = hasViewport && !hasFixedDesktopTable && !hasFrameset;
+  const hasResponsiveCss = /@media\b|max-width\s*:|width\s*:\s*100%|bootstrap|tailwind/i.test(html);
+  const hasFixedCssWidth = /(?:width|min-width)\s*:\s*(?:9\d{2}|1\d{3})px/i.test(html);
+  const hasHorizontalOverflowCue = /overflow-x\s*:\s*(?:auto|scroll)|white-space\s*:\s*nowrap/i.test(html);
+  const isMobileResponsive = !hasFixedDesktopTable && !hasFrameset && !hasFixedCssWidth && !hasHorizontalOverflowCue && (hasViewport || hasResponsiveCss);
 
   // 4. Conversion CTA Patterns
   const hasPhoneCta = /href=["']tel:[^"']+["']/i.test(html) || /call (?:us|now|today)/i.test(lowerVisibleText);
@@ -587,7 +829,8 @@ export async function parseFeaturesAndSignals(
   const hasPricingOrMenu =
     /menu|pricing|our rates|treatment fees|service packages/i.test(lowerVisibleText);
 
-  // 5. Booking / Payment / E-commerce hooks
+  // 5. Booking / Payment / E-commerce hooks (including iframes)
+  let bookingProvider: string | null = null;
   const bookingPatterns = [
     'calendly.com',
     'acuityscheduling.com',
@@ -597,6 +840,12 @@ export async function parseFeaturesAndSignals(
     'zocdoc.com',
     'schedulista.com',
     'fresha.com',
+    'vagaro.com',
+    'mindbodyonline.com',
+    'jane.app',
+    'setmore.com',
+    'resy.com',
+    'sevenrooms.com',
     'book online',
     'book an appointment',
     'schedule appointment',
@@ -607,8 +856,42 @@ export async function parseFeaturesAndSignals(
   const hasBookingLink = bookingPatterns.some((pattern) =>
     new RegExp(`(?:href|src)=["'][^"']*${pattern.replace('.', '\\.')}`, 'i').test(html)
   );
+
+  // Booking Iframe & Embedded Widget Detection
+  const iframeSources = Array.from(html.matchAll(/<iframe\b[^>]*src=["']([^"']+)["'][^>]*>/gi))
+    .map((m) => m[1]?.trim())
+    .filter(Boolean);
+  const BOOKING_IFRAME_PATTERNS = [
+    { domain: 'calendly.com', name: 'calendly' },
+    { domain: 'acuityscheduling.com', name: 'acuity' },
+    { domain: 'square.site', name: 'square' },
+    { domain: 'squareup.com', name: 'square' },
+    { domain: 'fresha.com', name: 'fresha' },
+    { domain: 'booksy.com', name: 'booksy' },
+    { domain: 'mindbodyonline.com', name: 'mindbody' },
+    { domain: 'vagaro.com', name: 'vagaro' },
+    { domain: 'jane.app', name: 'jane' },
+    { domain: 'setmore.com', name: 'setmore' },
+    { domain: 'opentable.com', name: 'opentable' },
+    { domain: 'resy.com', name: 'resy' },
+    { domain: 'sevenrooms.com', name: 'sevenrooms' },
+    { domain: 'toasttab.com', name: 'toast' },
+    { domain: 'chownow.com', name: 'chownow' },
+    { domain: 'zocdoc.com', name: 'zocdoc' },
+    { domain: 'doctolib', name: 'doctolib' },
+  ];
+  for (const src of iframeSources) {
+    const lowerSrc = src.toLowerCase();
+    for (const p of BOOKING_IFRAME_PATTERNS) {
+      if (lowerSrc.includes(p.domain)) {
+        bookingProvider = p.name;
+        break;
+      }
+    }
+  }
+
   const hasBookingCta = /<(?:a|button)[^>]*>[^<]*(?:book|schedule|reserve|appointment|consultation)[^<]*<\/(?:a|button)>/i.test(html);
-  const hasBookingOrSchedule = hasBookingLink || hasBookingCta;
+  const hasBookingOrSchedule = hasBookingLink || hasBookingCta || Boolean(bookingProvider);
 
   const shopPatterns = [
     'shopify',
@@ -633,11 +916,34 @@ export async function parseFeaturesAndSignals(
   const hasCertificationsOrBadges =
     /certified|accredited|bbb accredited|licensed & insured|award-winning|board certified/i.test(lowerVisibleText);
 
-  // 7. Local Presence Signals
+  // 7. Local Presence Signals (incorporating JSON-LD)
   const hasOpeningHours =
+    Boolean(jsonLdData?.openingHours?.length) ||
     /opening hours|business hours|mon\s*-\s*fri|open daily|hours of operation/i.test(lowerVisibleText);
   const hasLocationAddress =
+    Boolean(jsonLdData?.address) ||
     /google\.com\/maps|directions|find us|our address|service area/i.test(lowerVisibleText);
+
+  // Accessibility-lite checks
+  const imageTags = Array.from(html.matchAll(/<img\b[^>]*>/gi)).map((match) => match[0]);
+  const missingAltImages = imageTags.filter((tag) => !/\balt\s*=\s*["'][^"']*["']/i.test(tag)).length;
+  const formInputs = Array.from(html.matchAll(/<(?:input|textarea|select)\b[^>]*>/gi)).map((match) => match[0]).filter((tag) => !/type\s*=\s*["'](?:hidden|submit|button|reset)["']/i.test(tag));
+  const labelCount = (html.match(/<label\b/gi) || []).length;
+  const missingFormLabels = Math.max(0, formInputs.length - labelCount);
+  const headingLevels = Array.from(html.matchAll(/<h([1-6])\b/gi)).map((match) => Number(match[1]));
+  const headingOrderIssue = headingLevels.length > 0 && (headingLevels[0] !== 1 || headingLevels.some((level, index) => index > 0 && level - headingLevels[index - 1] > 1));
+  const hasLandmark = /<(?:main|nav|header|footer)\b/i.test(html);
+  const accessibilityDeficiencies = [
+    missingAltImages > 0 ? `${missingAltImages} image(s) lack explicit alt text` : '',
+    missingFormLabels > 0 ? `${missingFormLabels} form control(s) may lack associated labels` : '',
+    headingOrderIssue ? 'Heading hierarchy skips levels or does not begin with H1' : '',
+    !hasLandmark ? 'No semantic layout landmark was detected' : '',
+  ].filter(Boolean);
+  const accessibilityScore = Math.max(0, Math.min(8,
+    (imageTags.length === 0 ? 2 : Math.max(0, 3 - Math.min(3, missingAltImages))) +
+    (formInputs.length === 0 ? 2 : Math.max(0, 2 - Math.min(2, missingFormLabels))) +
+    (headingOrderIssue ? 0 : 1) + (hasLandmark ? 1 : 0)
+  ));
 
   // 8. Copyright Year Detection
   const copyrightMatch = lowerVisibleText.match(/(?:©|&copy;|copyright)\s*(?:[a-z0-9., -]+)?(20\d{2}|19\d{2})/i);
@@ -650,15 +956,29 @@ export async function parseFeaturesAndSignals(
     }
   }
 
-  // 9. Social Links
-  const socials: string[] = [];
-  if (/href=["'][^"']*instagram\.com\//i.test(html)) socials.push('Instagram');
-  if (/href=["'][^"']*facebook\.com\//i.test(html)) socials.push('Facebook');
-  if (/href=["'][^"']*tiktok\.com\//i.test(html)) socials.push('TikTok');
+  // 9. Social Links (incorporating JSON-LD sameAs)
+  const socialLinks = extractSocialLinksFromHtml(html);
+  if (jsonLdData?.sameAs) {
+    for (const url of jsonLdData.sameAs) {
+      const lowerUrl = url.toLowerCase();
+      if (lowerUrl.includes('instagram.com') && !socialLinks.some((s) => s.platform === 'instagram')) {
+        socialLinks.push({ platform: 'instagram', url, label: 'Instagram' });
+      } else if (lowerUrl.includes('facebook.com') && !socialLinks.some((s) => s.platform === 'facebook')) {
+        socialLinks.push({ platform: 'facebook', url, label: 'Facebook' });
+      } else if (lowerUrl.includes('tiktok.com') && !socialLinks.some((s) => s.platform === 'tiktok')) {
+        socialLinks.push({ platform: 'tiktok', url, label: 'TikTok' });
+      } else if (lowerUrl.includes('youtube.com') && !socialLinks.some((s) => s.platform === 'youtube')) {
+        socialLinks.push({ platform: 'youtube', url, label: 'YouTube' });
+      } else if (lowerUrl.includes('linkedin.com') && !socialLinks.some((s) => s.platform === 'linkedin')) {
+        socialLinks.push({ platform: 'linkedin', url, label: 'LinkedIn' });
+      } else if ((lowerUrl.includes('x.com') || lowerUrl.includes('twitter.com')) && !socialLinks.some((s) => s.platform === 'x')) {
+        socialLinks.push({ platform: 'x', url, label: 'X' });
+      }
+    }
+  }
+  const socials: string[] = socialLinks.map((item) => item.label);
   if (hasWhatsAppCta) socials.push('WhatsApp');
-  if (/href=["'][^"']*linkedin\.com\//i.test(html)) socials.push('LinkedIn');
-  if (/href=["'][^"']*youtube\.com\//i.test(html)) socials.push('YouTube');
-  if (/href=["'][^"']*(?:twitter\.com|x\.com)\//i.test(html)) socials.push('X');
+  let uniqueSocials = socials.filter((value, index, all) => all.indexOf(value) === index);
 
   // 10. Commercial Intent & Budget Proxies
   const hasGtm = /<(?:script|iframe)[^>]+(?:googletagmanager\.com|gtag\.js)[^>]*>/i.test(html);
@@ -686,43 +1006,155 @@ export async function parseFeaturesAndSignals(
   const hiringSignal = hiringRegex.test(lowerVisibleText);
   const socialPlatformCount = socials.length;
 
-  // 11. Email Detection (Homepage + /contact subpage)
-  let detectedEmail = extractEmailFromHtml(html, new URL(normalizedUrl).hostname);
-  if (!detectedEmail && !isUncertain) {
-    try {
-      const contactHrefMatch = Array.from(html.matchAll(/href=["']([^"']*(?:contact|about|reach-us|contact-us)[^"']*)["']/gi))
-        .map((match) => match[1])
-        .find((href) => href && !/^javascript:|^mailto:|^tel:/i.test(href));
-      if (contactHrefMatch) {
-        const parsedBase = new URL(normalizedUrl);
-        const subpageUrl = new URL(contactHrefMatch, parsedBase.origin).toString();
-        if (new URL(subpageUrl).hostname === parsedBase.hostname) {
-          const subController = new AbortController();
-          const subTimeout = setTimeout(() => subController.abort(), 3500);
-          const subRes = await fetch(subpageUrl, {
-            signal: subController.signal,
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 ProsperaBot/2.0',
-            },
-          });
-          clearTimeout(subTimeout);
-          if (subRes.ok) {
-            const subHtml = await subRes.text();
-            detectedEmail = extractEmailFromHtml(subHtml, parsedBase.hostname);
-          }
-          if (!detectedEmail) {
-            const renderedContact = await fetchWithHeadlessBrowser(subpageUrl);
-            if (renderedContact && new URL(renderedContact.finalUrl).hostname === parsedBase.hostname) {
-              detectedEmail = extractEmailFromHtml(renderedContact.html, parsedBase.hostname);
-            }
-          }
-        }
-      }
-    } catch {
-      // Subpage lookup is best-effort
+  // 11. Service Offerings Extraction
+  const serviceOfferings: string[] = [];
+  if (jsonLdData?.serviceOfferings) {
+    serviceOfferings.push(...jsonLdData.serviceOfferings);
+  }
+  const headingMatches = Array.from(html.matchAll(/<h[23]\b[^>]*>([\s\S]*?)<\/h[23]>/gi))
+    .map((m) => m[1]?.replace(/<[^>]+>/g, '').trim())
+    .filter(Boolean);
+  const genericHeadingTerms = /^(?:home|about(?:\s+us)?|contact(?:\s+us)?|services|our\s+services|menu|reviews|testimonials|faq|privacy(?:\s+policy)?|terms(?:\s+of\s+service)?|follow\s+us|get\s+in\s+touch|quick\s+links|navigation|location|welcome|gallery|blog|news|hours|open\s+hours|why\s+choose\s+us)$/i;
+  for (const h of headingMatches) {
+    const clean = h.replace(/\s+/g, ' ').trim();
+    if (clean.length >= 3 && clean.length <= 45 && !genericHeadingTerms.test(clean) && !serviceOfferings.includes(clean)) {
+      serviceOfferings.push(clean);
+      if (serviceOfferings.length >= 8) break;
     }
   }
+
+  // 12. Email & Phone & WhatsApp Detection (Homepage + Bounded 2-3 subpage crawl)
+  const parsedWebsiteUrl = new URL(normalizedUrl);
+  const websiteHost = parsedWebsiteUrl.hostname.replace(/^www\./, '').toLowerCase();
+  const discoveredEmails = new Set(extractEmailsFromHtml(html));
+  const discoveredPhones = new Set(extractPhoneCandidates(html));
+  const contactPages = new Set<string>();
+  const contactForms = new Set<string>();
+  const whatsappLinks = new Set<string>();
+  const linkHubUrls = new Set<string>();
+  const linkHubEmails = new Set<string>();
+  const linkHubPhones = new Set<string>();
+  const linkHubWhatsApp = new Set<string>();
+
+  // Incorporate JSON-LD direct contacts
+  if (jsonLdData?.email) discoveredEmails.add(jsonLdData.email);
+  if (jsonLdData?.telephone) discoveredPhones.add(jsonLdData.telephone);
+
+  for (const href of Array.from(html.matchAll(/href=["']([^"']+)["']/gi)).map((match) => match[1])) {
+    const lowerHref = href.toLowerCase();
+    if (/contact|reach-us|about|team|staff|locations?|doctors?|booking|appointment|schedule|services?|menu/.test(lowerHref)) {
+      try {
+        const full = new URL(href, parsedWebsiteUrl.origin).toString();
+        if (new URL(full).hostname === parsedWebsiteUrl.hostname) {
+          contactPages.add(full);
+        }
+      } catch { /* ignore malformed links */ }
+    }
+    if (/form|contact/.test(lowerHref) && !/^mailto:|^tel:/i.test(href)) contactForms.add(href);
+    if (/wa\.me|whatsapp/i.test(lowerHref)) {
+      whatsappLinks.add(href);
+      const waNum = extractWhatsAppNumber(href);
+      if (waNum) discoveredPhones.add(waNum);
+    }
+    if (isLinkHubUrl(href)) linkHubUrls.add(href);
+  }
+
+  let detectedEmail = extractEmailFromHtml(html, websiteHost) || jsonLdData?.email || null;
+
+  // Bounded Subpage Crawl (2-3 extra pages max) when contact/booking signals are missing
+  const needsSubpageAudit = (!detectedEmail || discoveredPhones.size === 0 || !hasBookingOrPayment) && !isUncertain;
+  if (needsSubpageAudit) {
+    const guessedSubpages = ['/booking', '/appointments', '/about', '/team', '/locations']
+      .map((path) => new URL(path, parsedWebsiteUrl.origin).toString());
+    const candidateSubpageUrls = Array.from(new Set([...contactPages, ...guessedSubpages]))
+      .filter((url) => {
+        try {
+          return new URL(url).hostname === parsedWebsiteUrl.hostname && url !== normalizedUrl;
+        } catch {
+          return false;
+        }
+      })
+      .sort((a, b) => {
+        // Prioritize contact and booking subpages
+        const aScore = /contact|reach-us|booking|appointment/i.test(a) ? 2 : /about|team|locations/i.test(a) ? 1 : 0;
+        const bScore = /contact|reach-us|booking|appointment/i.test(b) ? 2 : /about|team|locations/i.test(b) ? 1 : 0;
+        return bScore - aScore;
+      })
+      .slice(0, 3); // Capped strictly at 3 extra pages
+
+    for (const subpageUrl of candidateSubpageUrls) {
+      try {
+        await assertSafeRemoteUrl(subpageUrl);
+        const subController = new AbortController();
+        const subTimeout = setTimeout(() => subController.abort(), 3500);
+        const subRes = await safeRemoteFetch(subpageUrl, {
+          signal: subController.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 ProsperaBot/2.0',
+          },
+        });
+        clearTimeout(subTimeout);
+
+        if (subRes.ok) {
+          const subHtml = await subRes.text();
+          extractEmailsFromHtml(subHtml).forEach((e) => discoveredEmails.add(e));
+          extractPhoneCandidates(subHtml).forEach((p) => discoveredPhones.add(p));
+          extractWhatsAppLinksFromHtml(subHtml).forEach((w) => {
+            whatsappLinks.add(w.url);
+            if (w.number) discoveredPhones.add(w.number);
+          });
+          if (!detectedEmail) {
+            detectedEmail = extractEmailFromHtml(subHtml, websiteHost);
+          }
+        }
+      } catch {
+        // Subpage lookup is best effort
+      }
+    }
+  }
+
+  // Expand at most one link hub per inspected page. Link hubs are a common
+  // primary contact surface for social-first businesses, but remain indirect
+  // evidence until the destination is independently corroborated.
+  let linkHubWebsite: string | null = null;
+  for (const linkHubUrl of Array.from(linkHubUrls).slice(0, 1)) {
+    const expanded = await expandLinkHub(linkHubUrl, normalizedUrl);
+    if (expanded.discoveredWebsite && !linkHubWebsite) linkHubWebsite = expanded.discoveredWebsite;
+    if (expanded.email) { discoveredEmails.add(expanded.email); linkHubEmails.add(expanded.email); }
+    if (expanded.phone) { discoveredPhones.add(expanded.phone); linkHubPhones.add(expanded.phone); }
+    if (expanded.whatsappUrl) { whatsappLinks.add(expanded.whatsappUrl); linkHubWhatsApp.add(expanded.whatsappUrl); }
+    if (expanded.bookingUrl) contactPages.add(expanded.bookingUrl);
+    for (const social of expanded.socialLinks) {
+      const label = social.platform === 'x' ? 'X' : social.platform.charAt(0).toUpperCase() + social.platform.slice(1);
+      if (!socialLinks.some((existing) => existing.platform === social.platform && existing.url === social.url)) socialLinks.push({ platform: social.platform, url: social.url, label });
+    }
+  }
+  uniqueSocials = socialLinks.map((item) => item.label).concat(hasWhatsAppCta ? ['WhatsApp'] : []).filter((value, index, all) => all.indexOf(value) === index);
+
+  const contactDiscovery = {
+    emails: Array.from(discoveredEmails).map((value): ContactDiscoveryEvidence => ({
+      value,
+      kind: 'email',
+      sourceUrl: normalizedUrl,
+      source: linkHubEmails.has(value) ? 'link_hub' : 'official_site',
+      observedAt: new Date().toISOString(),
+      match: value.split('@')[1] === websiteHost ? 'official_domain' : 'unverified',
+    })),
+    phones: Array.from(discoveredPhones).map((value): ContactDiscoveryEvidence => ({
+      value,
+      kind: 'phone',
+      sourceUrl: normalizedUrl,
+      source: linkHubPhones.has(value) || linkHubWhatsApp.has(value) ? 'link_hub' : 'official_site',
+      observedAt: new Date().toISOString(),
+      match: 'unverified',
+      viaWhatsApp: Array.from(whatsappLinks).some((w) => w.includes(value.replace(/\D/g, ''))),
+    })),
+    contactPages: Array.from(contactPages),
+    contactForms: Array.from(contactForms),
+    whatsappLinks: Array.from(whatsappLinks),
+    researchedAt: new Date().toISOString(),
+  };
 
   // 12. Heuristic & Opportunity Flags
   const heuristicFlags: string[] = [];
@@ -737,6 +1169,8 @@ export async function parseFeaturesAndSignals(
     if (!hasViewport) heuristicFlags.push('Missing responsive meta viewport tag (broken mobile viewport scaling)');
     if (hasFixedDesktopTable) heuristicFlags.push('Uses fixed-width desktop table layout (horizontal scrolling on phones)');
     if (hasFrameset) heuristicFlags.push('Uses legacy HTML <frameset> architecture from the early 2000s');
+    if (hasFixedCssWidth) heuristicFlags.push('Fixed CSS width may cause horizontal scrolling on mobile');
+    if (hasHorizontalOverflowCue) heuristicFlags.push('Horizontal overflow/nowrap CSS cue detected; mobile layout needs verification');
     if (staleYear) heuristicFlags.push(`Stale copyright footer from ${staleYear} indicates unmaintained website`);
     if (!hasBookingOrPayment && !textDetectionUncertain) heuristicFlags.push('No direct online appointment booking, scheduling, or ordering funnel detected');
     if (!hasContactForm && !textDetectionUncertain) heuristicFlags.push('No interactive contact or quote intake form on landing page');
@@ -749,7 +1183,7 @@ export async function parseFeaturesAndSignals(
 
     // Commercial intent & budget flags
     if (detectedAdSpend) {
-      heuristicFlags.push('Actively spending on digital ads (GTM / Meta Pixel / Google Ads tag detected) — verified marketing budget');
+      heuristicFlags.push('Marketing instrumentation observed (GTM / Meta Pixel / Google Ads tag); active campaigns and spend were not independently verified');
     }
     if (hiringSignal) {
       heuristicFlags.push('Active hiring signals detected on site (careers / jobs / now hiring) — business in growth mode with expansion budget');
@@ -790,7 +1224,7 @@ export async function parseFeaturesAndSignals(
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 1500);
+    .slice(0, 6000);
   const injectionCheck = sanitizeUntrustedText(
     `${title || ''} ${metaDescription || ''} ${h1 || ''} ${textSample}`
   );
@@ -798,7 +1232,7 @@ export async function parseFeaturesAndSignals(
   return {
     hasWebsite: true,
     websiteExistenceStatus: existenceStatus,
-    sslStatus: effectiveIsHttps ? 'https' : isUncertain ? 'unknown' : 'http_only',
+    sslStatus: isUncertain ? 'unknown' : effectiveIsHttps ? 'https' : 'http_only',
     sslVerified: effectiveIsHttps && !isUncertain,
     fetchSucceeded: true,
     statusCode,
@@ -807,9 +1241,11 @@ export async function parseFeaturesAndSignals(
     staleYearDetected: staleYear,
     hasBookingOrPayment,
     bookingDetectionStatus: isUncertain || textDetectionUncertain ? 'uncertain' : hasBookingOrPayment ? 'present' : 'not_detected',
-    detectedSocials: socials,
+    detectedSocials: uniqueSocials,
+    detectedSocialUrls: socialLinks.map((item) => item.url),
     detectedEmail,
-    emailEvidence: detectedEmail ? ['Email extracted from the inspected homepage or contact page'] : [],
+    emailEvidence: discoveredEmails.size ? Array.from(discoveredEmails).map((email) => `${email} observed on official-site HTML`) : [],
+    contactDiscovery,
     rawTextSample: textSample || 'Blank or script-only page body',
     heuristicFlags,
     features,
@@ -821,21 +1257,26 @@ export async function parseFeaturesAndSignals(
       hasSchemaOrg,
     },
     promptInjectionDetected: injectionCheck.injectionDetected,
-    securityWarnings: injectionCheck.warnings,
-    contentLanguage,
+    bookingProvider,
+    serviceOfferings,
+    jsonLdData,
     featureDetectionConfidence,
     featureDetectionWarning,
+    performanceTiming,
+    accessibilityScore,
+    accessibilityDeficiencies,
     detectedAdSpend,
     detectedEcommercePlatform,
     hiringSignal,
-    socialPlatformCount,
+    socialPlatformCount: uniqueSocials.length,
+    linkHubWebsite,
   };
 }
 
 /**
  * Deep HTML and network inspector extracting technical, conversion, trust, local & SEO signals.
  */
-export async function inspectWebsite(websiteUrl: string | null): Promise<ScrapedSignals> {
+async function inspectWebsiteUncached(websiteUrl: string | null): Promise<ScrapedSignals> {
   const emptyFeatures: EnrichmentFeatureDetections = {
     hasPhoneCta: false,
     hasWhatsAppCta: false,
@@ -940,8 +1381,9 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
     }
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 6000);
+    const nativeStartedAt = Date.now();
 
-    const response = await fetch(normalizedUrl, {
+    const response = await safeRemoteFetch(normalizedUrl, {
       signal: controller.signal,
       redirect: 'manual',
       headers: {
@@ -951,10 +1393,15 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
       },
     });
     clearTimeout(timeoutId);
+    const nativeTiming: ScrapedSignals['performanceTiming'] = {
+      responseMs: Date.now() - nativeStartedAt,
+      domContentLoadedMs: Date.now() - nativeStartedAt,
+      totalMs: Date.now() - nativeStartedAt,
+    };
 
     // Judge the final URL after redirects; an HTTP listing that safely
     // redirects to HTTPS should not be reported as HTTP-only.
-    const effectiveIsHttps = response.url.toLowerCase().startsWith('https://');
+    const effectiveIsHttps = (response.url || normalizedUrl).toLowerCase().startsWith('https://');
 
     // Do not follow an unvalidated redirect. Treat it as inconclusive rather
     // than allowing a scraped business URL to reach an internal service.
@@ -973,14 +1420,15 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
           isFreeSubdomain,
           isLegacyHosting,
           200,
-          false
+          false,
+          renderedRedirect.performanceTiming
         );
       }
       return {
         hasWebsite: true,
         websiteExistenceStatus: 'inaccessible',
-        sslStatus: effectiveIsHttps ? 'https' : 'unknown',
-        sslVerified: effectiveIsHttps,
+        sslStatus: renderedRedirect?.tlsError ? 'https_invalid_certificate' : effectiveIsHttps ? 'https' : 'unknown',
+        sslVerified: effectiveIsHttps && !renderedRedirect?.tlsError,
         fetchSucceeded: false,
         statusCode: response.status,
         mobileOptimizedHint: false,
@@ -1005,15 +1453,15 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
       const renderedHtml = await fetchWithHeadlessBrowser(normalizedUrl);
       if (renderedHtml && !shouldRenderWithHeadlessBrowser(renderedHtml.html, 200)) {
         // Headless browser succeeded and bypassed protection
-        return await parseFeaturesAndSignals(renderedHtml.html, renderedHtml.finalUrl, renderedHtml.finalUrl.toLowerCase().startsWith('https://'), isFreeSubdomain, isLegacyHosting, response.status, false);
+        return await parseFeaturesAndSignals(renderedHtml.html, renderedHtml.finalUrl, renderedHtml.finalUrl.toLowerCase().startsWith('https://'), isFreeSubdomain, isLegacyHosting, response.status, false, renderedHtml.performanceTiming);
       }
 
       // Persistent bot challenge or thin content
       return {
         hasWebsite: true,
         websiteExistenceStatus: 'js_rendered_uncertain',
-        sslStatus: effectiveIsHttps ? 'https' : 'unknown',
-        sslVerified: effectiveIsHttps,
+        sslStatus: renderedHtml?.tlsError ? 'https_invalid_certificate' : effectiveIsHttps ? 'https' : 'unknown',
+        sslVerified: effectiveIsHttps && !renderedHtml?.tlsError,
         fetchSucceeded: false,
         statusCode: response.status,
         mobileOptimizedHint: false,
@@ -1071,20 +1519,20 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
       logger.info({ url: normalizedUrl, reason: preferHeadless ? 'headless-first' : 'thin-or-SPA-html' }, 'Attempting headless browser website audit');
       const renderedHtml = await fetchWithHeadlessBrowser(normalizedUrl);
       if (renderedHtml && !shouldRenderWithHeadlessBrowser(renderedHtml.html, 200)) {
-        return await parseFeaturesAndSignals(renderedHtml.html, renderedHtml.finalUrl, renderedHtml.finalUrl.toLowerCase().startsWith('https://'), isFreeSubdomain, isLegacyHosting, response.status, false);
+        return await parseFeaturesAndSignals(renderedHtml.html, renderedHtml.finalUrl, renderedHtml.finalUrl.toLowerCase().startsWith('https://'), isFreeSubdomain, isLegacyHosting, response.status, false, renderedHtml.performanceTiming);
       }
 
       // Headless render still thin or timed out
       const fallbackHtml = renderedHtml?.html || html;
-      return await parseFeaturesAndSignals(fallbackHtml, response.url || normalizedUrl, effectiveIsHttps, isFreeSubdomain, isLegacyHosting, response.status, true);
+      return await parseFeaturesAndSignals(fallbackHtml, response.url || normalizedUrl, effectiveIsHttps, isFreeSubdomain, isLegacyHosting, response.status, true, renderedHtml?.performanceTiming);
     }
 
-    return await parseFeaturesAndSignals(html, response.url || normalizedUrl, effectiveIsHttps, isFreeSubdomain, isLegacyHosting, response.status, false);
+    return await parseFeaturesAndSignals(html, response.url || normalizedUrl, effectiveIsHttps, isFreeSubdomain, isLegacyHosting, response.status, false, nativeTiming);
   } catch (err: any) {
     return {
       hasWebsite: true,
       websiteExistenceStatus: 'inaccessible',
-      sslStatus: 'unknown',
+      sslStatus: /CERT_|SSL_|TLS|ERR_SSL/i.test(String(err?.message || '')) && normalizedUrl.toLowerCase().startsWith('https://') ? 'https_invalid_certificate' : 'unknown',
       fetchSucceeded: false,
       mobileOptimizedHint: false,
       staleYearDetected: null,
@@ -1104,6 +1552,22 @@ export async function inspectWebsite(websiteUrl: string | null): Promise<Scraped
       socialPlatformCount: 0,
     };
   }
+}
+
+/** Short-lived domain cache prevents duplicate website audits across runs. */
+export async function inspectWebsite(websiteUrl: string | null): Promise<ScrapedSignals> {
+  const key = websiteCacheKey(websiteUrl);
+  if (key) {
+    const cached = websiteInspectionCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) return structuredClone(cached.result);
+    if (cached) websiteInspectionCache.delete(key);
+  }
+  const result = await inspectWebsiteUncached(websiteUrl);
+  if (key) {
+    const ttl = result.fetchSucceeded ? WEBSITE_CACHE_TTL_MS : WEBSITE_FAILURE_CACHE_TTL_MS;
+    websiteInspectionCache.set(key, { expiresAt: Date.now() + ttl, result: structuredClone(result) });
+  }
+  return result;
 }
 
 /**
@@ -1139,6 +1603,10 @@ export async function runEnrichmentAgent(
     ? { provider: scraped.fetchSucceeded ? (cachedDiscoveryEvidence ? 'firecrawl' : 'native') : 'none', status: scraped.fetchSucceeded ? (cachedDiscoveryEvidence ? 'partial' : 'complete') : 'inconclusive', pagesInspected: scraped.fetchSucceeded ? 1 : 0, pageTypes: scraped.fetchSucceeded ? ['home'] : [], sourceUrls: scraped.fetchSucceeded ? [cachedDiscoveryEvidence ? lead.discoveryWebsiteEvidence!.sourceUrl : lead.website] : [], pages: websitePages, observedAt: new Date().toISOString(), reason: scraped.fetchSucceeded ? (cachedDiscoveryEvidence ? 'Reused recent Firecrawl discovery evidence.' : undefined) : 'Initial website inspection was inconclusive.' }
     : { provider: 'none', status: 'not_attempted', pagesInspected: 0, pageTypes: [], sourceUrls: [], pages: [], observedAt: new Date().toISOString(), reason: 'No website URL was available.' };
   let externalWebsiteEvidence: ExternalWebsiteEvidence[] = [];
+  if (scraped.pageCount === undefined && scraped.fetchSucceeded) {
+    scraped.pageCount = 1;
+    scraped.pageTypes = ['home'];
+  }
 
   // Firecrawl is reserved for inconclusive or low-coverage sites. Native
   // fetch and Playwright remain the free first path for every lead.
@@ -1153,7 +1621,14 @@ export async function runEnrichmentAgent(
     const firecrawl = await crawlWebsiteWithFirecrawl(lead.website);
     if (firecrawl?.html) {
       const firecrawlIsHttps = firecrawl.finalUrl.toLowerCase().startsWith('https://');
-      scraped = await parseFeaturesAndSignals(firecrawl.html, firecrawl.finalUrl, firecrawlIsHttps, false, false, 200, false);
+      const firecrawlSignals = await parseFeaturesAndSignals(firecrawl.html, firecrawl.finalUrl, firecrawlIsHttps, false, false, 200, false);
+      // Firecrawl is a fallback, not a replacement for evidence already
+      // captured by native fetch/Playwright. Rendered HTML/markdown can omit
+      // mailto links and social hrefs, so preserve and merge both passes.
+      scraped = mergeScrapedContactEvidence(scraped, firecrawlSignals);
+      scraped.pageCount = firecrawl.pages.length;
+      scraped.pageTypes = firecrawl.pages.map((page) => page.pageType);
+      scraped.internalLinkCount = firecrawl.internalLinkCount;
       websitePages = firecrawl.pages;
       websiteCrawl = {
         provider: 'firecrawl',
@@ -1175,7 +1650,8 @@ export async function runEnrichmentAgent(
   // Tavily is external corroboration only; it never proves a website feature.
   if (lead.website && (needsDeepFallback || websiteCrawl?.provider === 'firecrawl') && process.env.TAVILY_ENRICHMENT_ENABLED !== 'false') {
     onProgress?.(`Tavily is checking external website identity corroboration for "${lead.name}".`, { provider: 'tavily' });
-    const tavilyResults = await fetchTavilySearchResults(`"${lead.name}" "${lead.city || lead.address || ''}" official website`);
+    const tavilyResponse = await fetchTavilySearch(`"${lead.name}" "${lead.city || lead.address || ''}" official website`);
+    const tavilyResults = tavilyResponse.status === 'success' ? tavilyResponse.results : [];
     let websiteHost = '';
     try { websiteHost = new URL(lead.website).hostname.replace(/^www\./, '').toLowerCase(); } catch { /* remain unverified */ }
     const normalizedName = lead.name.toLowerCase();
@@ -1197,6 +1673,10 @@ export async function runEnrichmentAgent(
     if (!scraped.detectedSocials.includes(label)) scraped.detectedSocials.push(label);
   }
   scraped.socialPlatformCount = scraped.detectedSocials.length;
+  if (lead.website && scraped.fetchSucceeded) {
+    const pageSpeed = await fetchPageSpeedInsights(lead.website);
+    if (pageSpeed) scraped.pageSpeed = pageSpeed;
+  }
   const websiteAudit = buildWebsiteAuditScore(scraped);
   const conversionOpportunities = detectConversionOpportunities(lead, scraped);
 
@@ -1215,11 +1695,13 @@ export async function runEnrichmentAgent(
   ].filter(Boolean);
   const socialAudit: EnrichmentOutput['socialAudit'] = socialProfile
     ? {
-        handle: socialProfile.platform === 'instagram' ? socialProfile.handle || lead.socialDiscovery?.instagramHandle || null : null,
+        handle: socialProfile.handle || (socialProfile.platform === 'instagram' ? lead.socialDiscovery?.instagramHandle || null : null),
         source: socialProfile.dataSource === 'instaloader_local'
           ? 'instaloader_local'
           : socialProfile.dataSource === 'apify'
           ? 'apify'
+          : socialProfile.dataSource === 'lobstr'
+          ? 'lobstr'
           : 'social_search',
         followerCount: socialProfile.followerCount ?? null,
         profileVerified: socialProfile.isVerified ?? null,
@@ -1232,9 +1714,9 @@ export async function runEnrichmentAgent(
         commercialSignals,
         evidence: socialProfile.identityEvidence || [],
       }
-    : lead.socialDiscovery?.instagramHandle
+    : (lead.socialDiscovery?.instagramHandle || lead.socialDiscovery?.facebookHandle)
     ? {
-        handle: lead.socialDiscovery.instagramHandle,
+        handle: lead.socialDiscovery.instagramHandle || lead.socialDiscovery.facebookHandle || null,
         source: lead.socialDiscovery.hasLinktree ? 'social_search' : 'website_link',
         followerCount: null,
         profileVerified: null,
@@ -1244,22 +1726,38 @@ export async function runEnrichmentAgent(
           ? 'matched'
           : 'not_scraped',
         identityConfidence: lead.socialDiscovery.identityConfidence || 0,
-        bio: null,
-        lastPostDate: null,
+        bio: lead.socialDiscovery.extractedBio || null,
+        lastPostDate: lead.socialDiscovery.lastActivityDate || null,
         lastPostAgeDays: null,
         externalUrl: null,
-        commercialSignals: lead.socialDiscovery.hasLinktree ? ['Link-in-bio funnel detected'] : [],
-        evidence: lead.socialDiscovery.identityEvidence || ['Instagram handle discovered but profile was not scraped'],
+        commercialSignals: [
+          lead.socialDiscovery.hasLinktree ? 'Link-in-bio funnel detected' : '',
+          lead.socialDiscovery.extractedContactLinks?.some((l) => l.type === 'whatsapp') ? 'Direct WhatsApp contact route discovered' : '',
+          lead.socialDiscovery.extractedContactLinks?.some((l) => l.type === 'booking_or_order') ? 'Direct booking/order route discovered' : '',
+        ].filter(Boolean),
+        evidence: lead.socialDiscovery.identityEvidence || ['Social profile discovered through social search'],
       }
     : undefined;
 
   // Integrate social discovery signals if discovered
   if (lead.socialDiscovery?.instagramHandle || lead.socialProfile?.platform === 'instagram') {
+    const handle = lead.socialDiscovery?.instagramHandle || lead.socialProfile?.handle || '';
     scraped.heuristicFlags.push(
-      `Active Instagram presence discovered (@${lead.socialDiscovery.instagramHandle}) — high engagement potential but no conversion funnel`
+      `Active Instagram presence discovered (@${handle}) — high engagement potential but no conversion funnel`
     );
     if (!scraped.detectedSocials.includes('Instagram')) {
       scraped.detectedSocials.push('Instagram');
+      scraped.socialPlatformCount = scraped.detectedSocials.length;
+    }
+  }
+
+  if (lead.socialDiscovery?.facebookHandle || lead.socialProfile?.platform === 'facebook') {
+    const handle = lead.socialDiscovery?.facebookHandle || lead.socialProfile?.handle || '';
+    scraped.heuristicFlags.push(
+      `Active Facebook presence discovered (${handle}) — social presence without owned conversion funnel`
+    );
+    if (!scraped.detectedSocials.includes('Facebook')) {
+      scraped.detectedSocials.push('Facebook');
       scraped.socialPlatformCount = scraped.detectedSocials.length;
     }
   }
@@ -1279,9 +1777,10 @@ export async function runEnrichmentAgent(
 
   const isUncertain = ['js_rendered_uncertain', 'inaccessible'].includes(scraped.websiteExistenceStatus);
   const adSpendObserved = scraped.detectedAdSpend === true && !isUncertain;
-  const removeUnsupportedAdSpendClaim = (value: string) => adSpendObserved
-    ? value
-    : value.replace(/[^.!?]*(?:actively spending on digital ads|has budget for marketing|verified marketing budget|active digital ad spend)[^.!?]*[.!?]?/gi, '').replace(/\s{2,}/g, ' ').trim();
+  const removeUnsupportedAdSpendClaim = (value: string) => {
+    if (!/(?:actively spending on digital ads|active digital ad spend|has budget for marketing|verified marketing budget|wasting (?:their|the|marketing) budget|paid traffic|wasted marketing|lost leads from ads|leaking paid)/i.test(value)) return value;
+    return 'Ad-tracking or marketing instrumentation was observed; active campaigns, spend, and conversion loss were not independently verified.';
+  };
   const safeRawTextSample = safePromptData('scraped_text', scraped.rawTextSample);
   const safeBusinessName = safePromptData('business_name', lead.name);
   const safeCategory = safePromptData('category', lead.category || 'Local Business');
@@ -1364,7 +1863,7 @@ AUDIT CATEGORIES TO EVALUATE
    - Directory social links: ${(lead.socialLinks || []).map((link) => `${link.platform}: ${link.url}`).join('; ') || 'None found'}
    - Contact Email: ${scraped.detectedEmail || 'None discovered'}
 7. COMMERCIAL INTENT & BUDGET PROXIES
-   - Active Ad Spend: ${scraped.detectedAdSpend ? 'YES (GTM / Google Ads / Meta Pixel detected - actively paying for marketing)' : 'None detected'}
+   - Marketing instrumentation: ${scraped.detectedAdSpend ? 'OBSERVED (GTM / Google Ads / Meta Pixel detected; this does not prove active campaigns or spend)' : 'None detected'}
    - Hiring Signals: ${scraped.hiringSignal ? 'YES (Careers / Jobs / We Are Hiring found - growth mode with budget)' : 'None'}
    - E-Commerce Platform: ${scraped.detectedEcommercePlatform || 'None'}
   - Social Platform Count: ${scraped.socialPlatformCount} (${scraped.detectedSocials.join(', ') || 'None'})
@@ -1400,14 +1899,14 @@ EVIDENCE GROUNDING & BUDGET RULES
 - Distinguish between OBSERVED FACTS (e.g. "No online booking form found") and INFERENCES (e.g. "Clients must call during working hours to book").
 - Do NOT invent numbers or claims that lack evidence.
 - If and only if the deterministic detector says detectedAdSpend is true, note observed marketing instrumentation in 'signals'. Never infer ad spend, budget, or ability to pay from a website, rating, or incomplete crawl.
-- If hiringSignal is true: Explicitly note "Currently hiring/growing — likely in expansion mode with budget".
+- If hiringSignal is true: Explicitly note hiring or growth activity as an observed business signal. Do not infer budget, ability to pay, or purchasing intent from hiring alone.
 - If detectedEcommercePlatform exists: Factor it into websiteQuality (Shopify + custom domain = decent/good, Wix free subdomain = poor).
 
 ==================================================
 CLASSIFICATION CRITERIA (websiteQuality)
 ==================================================
-- 'none': No website exists or domain is dead/inaccessible.
-- 'poor': Outdated, lacks mobile responsiveness, missing HTTPS, stale copyright (>3 years old), or lacks essential customer conversion features.
+- 'none': No website exists or the domain is confirmed dead/parked.
+- 'poor': Confirmed severe technical failure, insecure HTTP-only delivery, or a clearly unusable/empty site. Missing one SEO tag, form, or booking feature alone is not enough to call a reachable site poor.
 - 'decent': Functional with basic info and SSL, but has noticeable conversion or trust gaps (or unverified JS/bot-protected site).
 - 'good': Modern, responsive, clear contact pathways, active SSL, but room for bespoke optimizations.
 - 'excellent': State-of-the-art e-commerce / automated booking funnel, flawless mobile UX, rich proof, fast.
@@ -1476,7 +1975,7 @@ CLASSIFICATION CRITERIA (websiteQuality)
       },
       detectedAdSpend: {
         type: Type.BOOLEAN,
-        description: 'Whether digital ad tracking or pixels were detected on page',
+        description: 'Whether digital marketing instrumentation or ad-tracking pixels were detected on page; this is not proof of active spend',
       },
       detectedEcommercePlatform: {
         type: Type.STRING,
@@ -1529,11 +2028,8 @@ CLASSIFICATION CRITERIA (websiteQuality)
     ? 'poor'
     : 'none';
   const activeWebsite = scraped.hasWebsite;
-  const safeWebsiteQuality: WebsiteQuality = !activeWebsite
-    ? 'none'
-    : isUncertain
-    ? websiteQuality === 'none' ? 'poor' : websiteQuality
-    : websiteQuality;
+  const derivedQuality = deriveWebsiteQuality(scraped, websiteQuality, websiteAudit);
+  const safeWebsiteQuality: WebsiteQuality = derivedQuality.quality;
   const featureUncertain = (scraped.featureDetectionConfidence ?? 1) < 0.7;
   const safeGaps = (values: string[] | undefined, fallback: string[]) =>
     isUncertain ? [] : featureUncertain ? ['Automated text-based feature detection was inconclusive because page-language coverage is limited.'] : Array.isArray(values)
@@ -1590,12 +2086,15 @@ CLASSIFICATION CRITERIA (websiteQuality)
     // must not overwrite it with a guess based on the audit narrative.
     websiteExistenceStatus: scraped.websiteExistenceStatus,
     websiteAudit,
+    websiteQualityEvidence: derivedQuality.evidence,
+    websiteQualityStatus: ['inaccessible', 'js_rendered_uncertain'].includes(scraped.websiteExistenceStatus) ? 'provisional' : 'measured',
     conversionOpportunities,
     signals: socialOnlySignal ? [socialOnlySignal, ...safeSignals].slice(0, 8) : safeSignals,
     summary: socialOnlySignal
       ? `No independent owned website was verified, but ${lead.socialLinks!.map((link) => link.platform).join(' and ')} presence was found in directory data. ${removeUnsupportedAdSpendClaim(rawResult.summary || 'The social profile remains a customer-facing digital channel.')}`
       : removeUnsupportedAdSpendClaim(rawResult.summary || 'Enrichment audit completed.'),
     detectedSocials: scraped.detectedSocials,
+    detectedSocialUrls: scraped.detectedSocialUrls || [],
     detectedEmail: scraped.detectedEmail,
     sslStatus: scraped.sslStatus,
     mobileOptimizedHint: scraped.mobileOptimizedHint,
@@ -1623,6 +2122,7 @@ CLASSIFICATION CRITERIA (websiteQuality)
     mobileDetectionStatus: scraped.mobileDetectionStatus,
     bookingDetectionStatus: scraped.bookingDetectionStatus,
     emailEvidence: scraped.emailEvidence || [],
+    contactDiscovery: scraped.contactDiscovery,
     staleDetectionStatus: isUncertain ? 'uncertain' : scraped.staleYearDetected ? 'stale_signal' : 'no_stale_signal',
     seoDetectionStatus: isUncertain ? 'uncertain' : 'audited',
     evidence,
@@ -1642,11 +2142,107 @@ CLASSIFICATION CRITERIA (websiteQuality)
     contentLanguage: scraped.contentLanguage,
     featureDetectionConfidence: scraped.featureDetectionConfidence,
     featureDetectionWarning: scraped.featureDetectionWarning,
+    pageSpeed: scraped.pageSpeed,
     websiteCrawl: { ...websiteCrawl, pages: websitePages },
     externalWebsiteEvidence,
+    bookingProvider: scraped.bookingProvider || null,
+    serviceOfferings: scraped.serviceOfferings || [],
+    jsonLdData: scraped.jsonLdData || null,
+    linkHubWebsite: scraped.linkHubWebsite || null,
   };
   output.customerIntentSignals = await collectCustomerIntentSignals(lead, output);
   output.reviewIntelligence = analyzeReviewIntelligence(lead);
+  if (output.reviewIntelligence) {
+    const reviewIntel = output.reviewIntelligence;
+    const themeSummary = reviewIntel.themes.length
+      ? reviewIntel.themes.slice(0, 4).map((theme) => `${theme.theme.replace(/_/g, ' ')} (${theme.count})`).join(', ')
+      : 'no repeated complaint theme detected';
+    output.signals = [...output.signals, `Google Reviews analyzed: ${reviewIntel.analyzedReviewCount} sampled review(s); ${themeSummary}.`].slice(0, 10);
+    output.evidence = [
+      ...(output.evidence || []),
+      {
+        claim: `${reviewIntel.analyzedReviewCount} sampled Google Review${reviewIntel.analyzedReviewCount === 1 ? '' : 's'} analyzed for customer pain and owner responses`,
+        category: 'commercial',
+        evidence: [
+          `Review source: ${reviewIntel.source}`,
+          `Complaint themes: ${themeSummary}`,
+          `${reviewIntel.unansweredNegativeReviewCount || 0} negative review(s) without an observed owner response`,
+          ...(reviewIntel.reviewEntityWarning ? [reviewIntel.reviewEntityWarning] : []),
+        ].join('; '),
+        source: 'google_reviews',
+        sourceUrl: lead.googleMapsUrl || null,
+        observedAt: reviewIntel.observedAt,
+        detector: 'review_intelligence',
+        claimType: 'observed_fact',
+        confidence: reviewIntel.coverageConfidence >= 0.8 ? 'high' : 'medium',
+      },
+    ];
+
+    // 1-line grounded outreach hook from review intelligence
+    output.personalizedOutreachHook = synthesizePersonalizedOutreachHook(output.reviewIntelligence, lead.name);
+    if (output.personalizedOutreachHook) {
+      output.signals = [`Outreach Hook: "${output.personalizedOutreachHook}"`, ...output.signals].slice(0, 10);
+    }
+  }
+
+  // Website vs Google Maps Listing Identity Cross-Check
+  if (lead.website && (lead.phone || lead.address)) {
+    const sitePhones = (scraped.contactDiscovery?.phones || []).map((p) => p.value.replace(/\D/g, ''));
+    const listingPhoneDigits = (lead.phone || '').replace(/\D/g, '');
+    const phoneMatched = listingPhoneDigits.length >= 7 && sitePhones.some((p) => p.includes(listingPhoneDigits) || listingPhoneDigits.includes(p));
+
+    if (phoneMatched) {
+      output.evidence = [
+        ...(output.evidence || []),
+        {
+          claim: 'Website identity confirmed against Google Maps listing phone number',
+          category: 'technical',
+          evidence: `Website phone matches Google Maps listing phone (${lead.phone})`,
+          source: 'website_cross_check',
+          sourceUrl: lead.website,
+          observedAt: new Date().toISOString(),
+          detector: 'identity_cross_check',
+          claimType: 'observed_fact',
+          confidence: 'high',
+        },
+      ];
+    }
+    const siteAddress = scraped.jsonLdData?.address?.formatted || [scraped.jsonLdData?.address?.streetAddress, scraped.jsonLdData?.address?.addressLocality, scraped.jsonLdData?.address?.addressRegion].filter(Boolean).join(', ');
+    const listingAddress = lead.address || '';
+    const normalizedSiteAddress = normalizeAddress(siteAddress || '');
+    const normalizedListingAddress = normalizeAddress(listingAddress);
+    const addressTokens = (value: string) => value.match(/[a-z0-9]{4,}/g) || [];
+    const sharedAddressTokens = addressTokens(normalizedSiteAddress).filter((token) => normalizedListingAddress.includes(token));
+    const addressMatched = Boolean(normalizedSiteAddress && normalizedListingAddress && sharedAddressTokens.length >= 2);
+    if (addressMatched) {
+      output.evidence = [
+        ...(output.evidence || []),
+        {
+          claim: 'Website identity supported by address match against Google Maps listing',
+          category: 'technical',
+          evidence: `Structured website address shares ${sharedAddressTokens.slice(0, 4).join(', ')} with the listing address`,
+          source: 'website_cross_check',
+          sourceUrl: lead.website,
+          observedAt: new Date().toISOString(),
+          detector: 'identity_cross_check',
+          claimType: 'observed_fact',
+          confidence: 'medium',
+        },
+      ];
+    }
+  }
+
+  // Best Contact Route Synthesis
+  output.bestContactRoute = synthesizeBestContactRoute({
+    phone: lead.phone || scraped.contactDiscovery?.phones?.[0]?.value,
+    email: lead.email || scraped.detectedEmail || scraped.contactDiscovery?.emails?.[0]?.value,
+    website: lead.website,
+    whatsappNumber: scraped.contactDiscovery?.phones?.find((p) => p.viaWhatsApp)?.value,
+    socialProfile: lead.socialProfile,
+    socialProfiles: lead.socialProfiles,
+    contactDiscovery: scraped.contactDiscovery,
+  });
+
   output.digitalPainOpportunity = buildDigitalPainOpportunity(output.reviewIntelligence, websiteAudit, conversionOpportunities);
   return output;
 }

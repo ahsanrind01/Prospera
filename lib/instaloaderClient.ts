@@ -5,6 +5,7 @@ import { logger } from './logger';
 import { InstagramProfileData } from './apifySocialClient';
 
 let hasLoggedNotInstalledWarning = false;
+const PARSER_VERSION = '2';
 const profileCache = new Map<string, { expiresAt: number; value: InstagramProfileData | null }>();
 
 function cacheTtlMs(success: boolean): number {
@@ -38,14 +39,15 @@ export async function scrapeInstagramProfileLocal(
 
   if (!cleanUsername) return null;
 
-  const cacheKey = cleanUsername.toLowerCase();
+  const sessionFile = process.env.INSTALOADER_SESSION_FILE?.trim();
+  const sessionClass = sessionFile ? 'session' : 'anonymous';
+  const cacheKey = `${cleanUsername.toLowerCase()}:${PARSER_VERSION}:${sessionClass}`;
   const cached = profileCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.value ? { ...cached.value } : null;
   }
 
   const scriptPath = path.join(process.cwd(), 'scripts', 'instaloaderFetch.py');
-  const sessionFile = process.env.INSTALOADER_SESSION_FILE?.trim();
   const args = [scriptPath, cleanUsername];
   if (sessionFile) {
     args.push(sessionFile);
@@ -94,16 +96,19 @@ export async function scrapeInstagramProfileLocal(
             logger.warn({ handle: cleanUsername, error: parsed.error }, '[Instaloader] Profile scrape error');
           }
         } else {
+          const strictBoolean = (value: unknown): boolean | undefined => typeof value === 'boolean' ? value : typeof value === 'string' && /^(true|false)$/i.test(value) ? value.toLowerCase() === 'true' : undefined;
+          const count = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 2_000_000_000 ? Math.floor(value) : undefined;
+          const date = typeof parsed.lastPostDate === 'string' ? new Date(parsed.lastPostDate) : null;
           profileData = {
-            handle: parsed.handle || cleanUsername,
-            followerCount: typeof parsed.followerCount === 'number' ? parsed.followerCount : undefined,
-            followingCount: typeof parsed.followingCount === 'number' ? parsed.followingCount : undefined,
-            postCount: typeof parsed.postCount === 'number' ? parsed.postCount : undefined,
-            bio: parsed.bio || undefined,
-            isVerified: Boolean(parsed.isVerified),
-            externalUrl: parsed.externalUrl || undefined,
-            profilePicUrl: parsed.profilePicUrl || undefined,
-            lastPostDate: parsed.lastPostDate || undefined,
+            handle: typeof parsed.handle === 'string' && parsed.handle.trim() ? parsed.handle.trim() : cleanUsername,
+            followerCount: count(parsed.followerCount),
+            followingCount: count(parsed.followingCount),
+            postCount: count(parsed.postCount),
+            bio: typeof parsed.bio === 'string' ? parsed.bio : undefined,
+            isVerified: strictBoolean(parsed.isVerified),
+            externalUrl: typeof parsed.externalUrl === 'string' ? parsed.externalUrl : undefined,
+            profilePicUrl: typeof parsed.profilePicUrl === 'string' ? parsed.profilePicUrl : undefined,
+            lastPostDate: date && Number.isFinite(date.getTime()) && date.getTime() <= Date.now() + 86_400_000 ? date.toISOString() : undefined,
           };
           logger.info(
             { handle: cleanUsername, followers: profileData.followerCount },

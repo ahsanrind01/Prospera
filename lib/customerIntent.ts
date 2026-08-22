@@ -1,5 +1,5 @@
 import { CustomerIntentSignal, EnrichmentOutput, RawLeadData } from '../src/types';
-import { fetchSearchResults } from '../agents/webSearchFinder';
+import { fetchDuckDuckGoSearch } from '../agents/webSearchFinder';
 import { logger } from './logger';
 
 const probes = [
@@ -36,7 +36,8 @@ export async function collectCustomerIntentSignals(lead: RawLeadData, enrichment
   for (const probe of relevantProbes(lead, enrichment).slice(0, 3)) {
     const query = `"${lead.name}" ${probe.suffix}`;
     try {
-      const results = await fetchSearchResults(query);
+      const response = await fetchDuckDuckGoSearch(query);
+      const results = response.status === 'success' ? response.results : [];
       if (!results.length) continue;
       const first = results[0];
       signals.push({ intent: probe.intent, query, source: 'search_probe', evidence: [`Public search results were returned for the branded intent probe "${query}"`, first.snippet ? `Result snippet: ${first.snippet.slice(0, 240)}` : 'A public result matched the branded query'], capabilityGap: probe.capability, confidence: results.length >= 3 ? 0.72 : 0.62, observedAt: now, sourceUrl: first.url || null });

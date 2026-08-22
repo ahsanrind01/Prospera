@@ -6,6 +6,7 @@ import {
   OutreachChannel,
   OutreachTouch,
   RawLeadData,
+  ContactStrategyOutput,
 } from '../src/types';
 import { Type } from '@google/genai';
 
@@ -22,6 +23,7 @@ function buildEvidenceCorpus(lead: RawLeadData, enrichment: EnrichmentOutput): s
     ...(enrichment.seoGaps || []),
     enrichment.summary,
     enrichment.websiteOpportunitySummary,
+    ...(lead.competitiveContext?.comparisonEvidence || []),
     ...(enrichment.evidence || []).flatMap((item) => [item.claim, item.evidence]),
   ]
     .filter(Boolean)
@@ -35,6 +37,28 @@ function normalizeWords(value: string): string[] {
 
 function wordCount(value: string): number {
   return normalizeWords(value).length;
+}
+
+function compressDraftMessage(message: string, maxWords: number): string {
+  let compressed = message.trim().replace(/\s+/g, ' ');
+  const fillerPatterns = [
+    /I just wanted to reach out to you about/gi,
+    /I wanted to reach out to you about/gi,
+    /at this point in time/gi,
+    /in order to/gi,
+    /if you are interested in hearing more/gi,
+    /please feel free to/gi,
+  ];
+  for (const pattern of fillerPatterns) compressed = compressed.replace(pattern, (match) => match.includes('reach out') ? 'About' : '');
+  compressed = compressed.replace(/\s+([,.!?])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+  if (wordCount(compressed) <= maxWords) return compressed;
+
+  const sentences = compressed.match(/[^.!?]+[.!?]*/g)?.map((sentence) => sentence.trim()).filter(Boolean) || [compressed];
+  while (sentences.length > 1 && wordCount(sentences.join(' ')) > maxWords) sentences.pop();
+  compressed = sentences.join(' ').trim();
+  if (wordCount(compressed) <= maxWords) return compressed;
+  const words = compressed.split(/\s+/).slice(0, maxWords);
+  return `${words.join(' ').replace(/[,:;]$/, '')}.`;
 }
 
 function meaningfulOverlap(left: string, right: string): number {
@@ -147,7 +171,8 @@ export async function runDraftingAgent(
   retryFeedback?: string,
   overrideChannel?: OutreachChannel,
   buyerIntelligence?: BuyerIntelligenceOutput,
-  temperatureOverride?: number
+  temperatureOverride?: number,
+  contactStrategy?: ContactStrategyOutput
 ): Promise<DraftingOutput> {
   const isPakistan =
     /pakistan|lahore|karachi|islamabad|rawalpindi|faisalabad|multan|peshawar|quetta|\+92/i.test(
@@ -173,6 +198,9 @@ export async function runDraftingAgent(
 - Commercial Problems to Solve: ${buyerIntelligence.commercialProblems.join('; ')}
 - Proposed Solution / Opportunity: ${buyerIntelligence.websiteOpportunity}`
     : '';
+  const contactStrategyPrompt = contactStrategy
+    ? `\nCONTACT STRATEGY (follow this route; do not invent a different identity):\n- Target role: ${contactStrategy.targetRole}\n- Recommended channel: ${contactStrategy.recommendedChannel}\n- Sender: ${contactStrategy.senderMode} / ${contactStrategy.senderIdentity}\n- Approach: ${contactStrategy.approach}\n- Strongest angle: ${contactStrategy.strongestAngle}\n- Strategy risks: ${(contactStrategy.risks || []).join('; ') || 'none listed'}`
+    : '';
 
   let prompt = `
 You are the DRAFTING agent for Prospera.
@@ -187,7 +215,7 @@ TARGET PROFILE:
 - Verified WhatsApp capability: ${hasVerifiedWhatsApp ? 'Yes' : 'No'}
 - Stated Website: ${lead.website || 'No website registered'}
 - Evaluated Lead Priority Score: ${finalScore}/100
-- Score Assessment: "${scoreReasoning}"${buyerIntelPrompt}
+- Score Assessment: "${scoreReasoning}"${buyerIntelPrompt}${contactStrategyPrompt}
 
 ENRICHMENT FINDINGS TO CITE:
 - Website Quality: ${enrichment.websiteQuality}
@@ -195,6 +223,8 @@ ENRICHMENT FINDINGS TO CITE:
 - Website Audit Deficiencies: ${enrichment.websiteAudit?.deficiencies.join('; ') || 'None recorded'}
 - Conversion Opportunities: ${enrichment.conversionOpportunities?.map((item) => `${item.title}: ${item.outreachAngle} Evidence: ${item.evidence.join('; ')}`).join(' | ') || 'None detected'}
 - Review Intelligence: ${enrichment.reviewIntelligence?.themes.map((theme) => `${theme.theme} (${theme.count} matching reviews) — ${theme.examples[0] || ''}`).join(' | ') || 'No review text analyzed'}
+- Owner-response evidence: ${enrichment.reviewIntelligence?.ownerResponseEvidence?.join('; ') || 'No owner-response sample analyzed'}
+- Same-run competitive context: ${lead.competitiveContext?.comparisonEvidence.join('; ') || 'No same-run comparison available'}
 - Customer Pain Opportunity: ${enrichment.digitalPainOpportunity ? `${enrichment.digitalPainOpportunity.score}/100 — ${enrichment.digitalPainOpportunity.evidence.slice(0, 3).join('; ')}` : 'Not available'}
 - Key Specific Signals:
 ${enrichment.signals.map((s) => `  * ${s}`).join('\n')}
@@ -217,7 +247,7 @@ You must write a coherent, 3-touch outreach sequence:
 2. TOUCH 2 (Day 4):
    - A value-add follow-up.
    - NEVER say "just checking in" or "following up on my last message".
-   - Instead, share a NEW concrete insight or angle they can use immediately (e.g., "Ran a quick mobile audit — here's why mobile users drop off before calling" or "Noticed competitor search traffic in your area is capturing booking demand").
+   - Instead, share a NEW concrete insight or angle they can use immediately (e.g., "Ran a quick mobile audit — here's the observed issue" or "Compared the same-run peer sample and found that most had a listed website while this one did not").
    - Softer, conversational CTA.
 
 3. TOUCH 3 (Day 8):
@@ -244,6 +274,7 @@ LENGTH & FORMAT RULES:
 - BANNED generic openers: "Hope this email finds you well", "I came across your business", "I wanted to reach out", "Just following up".
 - DO NOT include placeholder brackets like "[Your Name]" or "[Link]". Sign as "Team Prospera" or "Prospera Digital Studio".
 - Every factual claim must appear in the evidence ledger or the specific findings above. Do not invent percentages, performance multipliers, customer counts, competitors, or losses.
+- Only mention competitors or peer comparisons when the supplied same-run competitive context explicitly supports them; otherwise describe the observed digital gap without attributing customer loss to anyone.
 - Do not address an individual by name unless that exact name appears in the verified target evidence; address the team instead.
 - If there is not enough evidence for a claim, use a hypothesis framing such as "may" or "could" and keep it tied to the observed finding.
 `;
@@ -354,13 +385,16 @@ LENGTH & FORMAT RULES:
     delayDays: 8,
   };
 
-  const touch1Message = rawResult?.sequence?.touch1?.message || rawResult?.message || defaultTouch1.message;
-  const touch2Message = rawResult?.sequence?.touch2?.message || defaultTouch2.message;
-  const touch3Message = rawResult?.sequence?.touch3?.message || defaultTouch3.message;
-
   const maxWords = targetChannel === 'email' ? 99 : 79;
+  const touch1Candidate = rawResult?.sequence?.touch1 ? { ...rawResult.sequence.touch1, message: compressDraftMessage(rawResult.sequence.touch1.message || '', maxWords) } : null;
+  const touch2Candidate = rawResult?.sequence?.touch2 ? { ...rawResult.sequence.touch2, message: compressDraftMessage(rawResult.sequence.touch2.message || '', maxWords) } : null;
+  const touch3Candidate = rawResult?.sequence?.touch3 ? { ...rawResult.sequence.touch3, message: compressDraftMessage(rawResult.sequence.touch3.message || '', maxWords) } : null;
+  const touch1Message = touch1Candidate?.message || rawResult?.message || defaultTouch1.message;
+  const touch2Message = touch2Candidate?.message || defaultTouch2.message;
+  const touch3Message = touch3Candidate?.message || defaultTouch3.message;
+
   const touch1Accepted = validTouch(
-    rawResult?.sequence?.touch1,
+    touch1Candidate,
     targetChannel,
     enrichment,
     evidenceCorpus,
@@ -368,7 +402,7 @@ LENGTH & FORMAT RULES:
     true
   );
   const touch2Accepted = validTouch(
-    rawResult?.sequence?.touch2,
+    touch2Candidate,
     targetChannel,
     enrichment,
     evidenceCorpus,
@@ -376,7 +410,7 @@ LENGTH & FORMAT RULES:
     true
   ) && meaningfulOverlap(touch1Message, touch2Message) < Math.max(3, Math.floor(wordCount(touch2Message) * 0.65));
   const touch3Accepted = validTouch(
-    rawResult?.sequence?.touch3,
+    touch3Candidate,
     targetChannel,
     enrichment,
     evidenceCorpus,
@@ -385,19 +419,19 @@ LENGTH & FORMAT RULES:
   ) && meaningfulOverlap(touch2Message, touch3Message) < Math.max(5, Math.floor(wordCount(touch3Message) * 0.8));
 
   const touch1: OutreachTouch = {
-    subject: targetChannel === 'email' ? (rawResult?.sequence?.touch1?.subject || rawResult?.subject || defaultTouch1.subject) : null,
+    subject: targetChannel === 'email' ? (touch1Candidate?.subject || rawResult?.subject || defaultTouch1.subject) : null,
     message: touch1Accepted ? touch1Message : defaultTouch1.message,
     delayDays: 0,
   };
 
   const touch2: OutreachTouch = {
-    subject: targetChannel === 'email' ? (rawResult?.sequence?.touch2?.subject || defaultTouch2.subject) : null,
+    subject: targetChannel === 'email' ? (touch2Candidate?.subject || defaultTouch2.subject) : null,
     message: touch2Accepted ? touch2Message : defaultTouch2.message,
     delayDays: 4,
   };
 
   const touch3: OutreachTouch = {
-    subject: targetChannel === 'email' ? (rawResult?.sequence?.touch3?.subject || defaultTouch3.subject) : null,
+    subject: targetChannel === 'email' ? (touch3Candidate?.subject || defaultTouch3.subject) : null,
     message: touch3Accepted ? touch3Message : defaultTouch3.message,
     delayDays: 8,
   };

@@ -29,7 +29,7 @@ const transitions: Record<LeadStatus, readonly LeadStatus[]> = {
   scoring: ['scoring', 'scored', 'verification_required', 'rejected', 'failed'],
   scored: ['arbitrating', 'verification_required', 'rejected', 'failed'],
   arbitrating: ['arbitrating', 'arbitrated', 'verification_required', 'rejected', 'failed'],
-  arbitrated: ['drafting', 'qualified_no_contact', 'verification_required', 'rejected', 'failed'],
+  arbitrated: ['drafting', 'awaiting_approval', 'qualified_no_contact', 'verification_required', 'rejected', 'failed'],
   drafting: ['drafting', 'drafted', 'awaiting_approval', 'qualified_no_contact', 'verification_required', 'rejected', 'failed'],
   drafted: ['awaiting_approval', 'verification_required', 'rejected', 'failed'],
   awaiting_approval: ['approved', 'rejected', 'verification_required'],

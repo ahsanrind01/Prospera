@@ -1,3 +1,22 @@
 {
-  "2026-08": 2.1222
+  "2026-08": {
+    "accounts": {
+      "ahsan": {
+        "used": 0.91025,
+        "reserved": 0.075
+      },
+      "ehtasham": {
+        "used": 0.15,
+        "reserved": 0
+      }
+    },
+    "reservations": {
+      "apify_ahsan_1787370404173_mz33zo": {
+        "account": "ahsan",
+        "amount": 0.075,
+        "createdAt": 1787370404173
+      }
+    },
+    "unattributed": 2.1222
+  }
 }

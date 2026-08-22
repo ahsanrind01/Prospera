@@ -32,6 +32,7 @@ const testCases: TestCase[] = [
     },
     enrichment: {
       hasWebsite: false,
+      websiteExistenceStatus: 'none',
       websiteQuality: 'none',
       signals: [
         'No official domain registered in directory listing',

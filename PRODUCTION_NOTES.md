@@ -94,8 +94,7 @@ Human review sessions are recorded in `human_reviews`. Opening an awaiting-appro
    - Run migrations if needed (`npx drizzle-kit migrate` or allow automatic table initialization on server start).
 2. **Server Environment Variables**:
    - `GEMINI_API_KEY`: Google AI Studio Gemini API key.
-   - `GEOAPIFY_PLACES_KEY`: Geoapify Places Search & Geocoding API key.
-   - `GEOAPIFY_DETAILS_KEY`: Geoapify Place Details API key.
+   - `APIFY_AHSAN_API_TOKEN` (or `APIFY_API_TOKEN`): Primary Apify token for Google Maps discovery & reviews.
    - `ADMIN_TOKEN`: Secret token required for destructive reset and admin LLM actions in production.
    - `PORT`: Web server port (defaults to 3000).
    - `NODE_ENV`: Set to `production` for production builds (`npm run build && npm start`).

@@ -219,7 +219,7 @@ function evaluateTargetAccuracy(
     if (mobileMatch) matchedFields++;
   }
 
-  const accuracy = (matchedFields / totalCheckedFields) * 100;
+  const accuracy = totalCheckedFields > 0 ? (matchedFields / totalCheckedFields) * 100 : 0;
 
   return {
     hasWebsiteMatch,
@@ -277,7 +277,7 @@ async function runEnrichmentAccuracyHarness() {
   // Aggregate Metrics
   const totalChecked = reports.reduce((sum, r) => sum + r.fieldAccuracy.totalCheckedFields, 0);
   const totalMatched = reports.reduce((sum, r) => sum + r.fieldAccuracy.matchedFields, 0);
-  const overallAccuracy = ((totalMatched / totalChecked) * 100).toFixed(1);
+  const overallAccuracy = totalChecked > 0 ? ((totalMatched / totalChecked) * 100).toFixed(1) : '0.0';
 
   console.log(`\n========================================================================`);
   console.log(` ENRICHMENT FACTUAL ACCURACY EVALUATION SUMMARY`);
@@ -308,7 +308,7 @@ async function runEnrichmentAccuracyHarness() {
   }
   console.log(`------------------------------------------------------------------------\n`);
 
-  if (parseFloat(overallAccuracy) < 75) {
+  if (reports.length === 0 || totalChecked === 0 || parseFloat(overallAccuracy) < 75) {
     console.error(`[Enrichment Accuracy Test] Accuracy dropped below 75% threshold (${overallAccuracy}%)`);
     process.exit(1);
   }

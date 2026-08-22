@@ -24,6 +24,12 @@ import {
   Filter,
 } from 'lucide-react';
 import { LeadRecord } from '../types';
+import {
+  apiClient,
+  salesMetricsSchema,
+  agentMetricsSchema,
+  rejectionFeedbackSchema,
+} from '../lib/apiClient';
 
 interface SalesDashboardModalProps {
   isOpen: boolean;
@@ -91,32 +97,42 @@ interface MetricsData {
     runsInWindow?: number;
     agentSuccessRate?: number | null;
     llmCostUsd?: number;
+    channelOutcomes?: Array<{ channel: string; attempts: number; simulatedAttempts: number; measuredAttempts: number; replies: number; meetings: number; won: number; replyRate: number | null; meetingRate: number | null; winRate: number | null; note?: string }>;
+    channelSelections?: Array<{ channel: string; selected: number; positiveOutcomes: number }>;
   };
   arbiterMetrics?: {
     evaluated: number;
     disagreements: number;
     disagreementRate: number | null;
-    arithmeticCorrections: number;
-    scoreCorrections: number;
   };
-  unitEconomics?: {
-    knownCostUsd: number; costCompleteness: string; costPerDiscoveredLead: number | null;
-    costPerQualifiedLead: number | null; costPerMeeting: number | null; costPerCustomer: number | null; note: string;
+  verification?: {
+    totalPhoneVerified: number;
+    totalEmailVerified: number;
+    totalWhatsAppVerified: number;
   };
+  evidenceCoverage?: { buyerHighImpactClaims?: { total: number; linked: number; coverageRate: number | null }; outreachDrafts?: { total: number; linked: number; coverageRate: number | null }; scoringDimensions?: { total: number; linked: number; coverageRate: number | null } };
+  dataCoverage?: { reviewText?: { coverageRate: number | null }; matchedSocialProfile?: { coverageRate: number | null }; verifiedEmail?: { coverageRate: number | null }; ownerResponseSignal?: { amongReviewSamples: number | null } };
+  humanGateMetrics?: { verificationRequired: number; rate: number | null; reasons: Record<string, { count: number; rate: number | null }> };
+  providerReliability?: Record<string, { attempts: number; successRate: number | null; failureRate: number | null; timeoutRate: number | null }>;
+  promptPolicyContract?: { ok: boolean };
+  securityPosture?: { controls: Array<{ control: string; status: string }> };
+  verticalCalibration?: Array<Record<string, any>> | Record<string, any>;
+  arbiterTrend?: Array<{ runId: string; startedAt: string; evaluated: number; disagreements: number; disagreementRate: number | null }>;
 }
 
 interface AgentMetric { agent: string; executions: number; successRate: number | null; averageLatencyMs: number | null; p95LatencyMs: number | null; averageCostUsd: number | null; costCoverage: number; }
 
 interface CohortStats {
-  total: number;
+  count: number;
+  total?: number;
   contacted: number;
   replies: number;
   meetings: number;
-  proposals: number;
+  proposals?: number;
   won: number;
   replyRate: number | null;
   meetingRate: number | null;
-  proposalRate: number | null;
+  proposalRate?: number | null;
   winRate: number | null;
 }
 
@@ -132,27 +148,76 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   const [agentMetrics, setAgentMetrics] = useState<AgentMetric[]>([]);
   const [rejectionFeedback, setRejectionFeedback] = useState<{ total: number; withReason: number; reasons: { reason: string; count: number }[] } | null>(null);
 
+  const fetchMetricsData = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [data, telemetry, feedback] = await Promise.all([
+        apiClient.get<any>(
+          `/api/sales/metrics?windowHours=${windowHours}`,
+          undefined,
+          salesMetricsSchema
+        ),
+        apiClient
+          .get<any>('/api/agent-metrics', undefined, agentMetricsSchema)
+          .catch(() => null),
+        apiClient
+          .get<any>('/api/evaluation/rejection-feedback', undefined, rejectionFeedbackSchema)
+          .catch(() => null),
+      ]);
+      setMetrics(data);
+      setAgentMetrics(telemetry?.agents || []);
+      setRejectionFeedback(feedback?.feedback || null);
+    } catch (err: any) {
+      console.error('Error fetching sales metrics:', err);
+      setError(err?.message || 'Sales metrics could not be loaded.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
-      setLoading(true);
-      setError(null);
-      Promise.all([
-        fetch(`/api/sales/metrics?windowHours=${windowHours}`).then((r) => { if (!r.ok) throw new Error('Metrics request failed'); return r.json(); }),
-        fetch('/api/agent-metrics').then((r) => r.ok ? r.json() : null),
-        fetch('/api/evaluation/rejection-feedback').then((r) => r.ok ? r.json() : null),
-      ]).then(([data, telemetry, feedback]) => {
-          setMetrics(data);
-          setAgentMetrics(telemetry?.agents || []);
-          setRejectionFeedback(feedback?.feedback || null);
-          setLoading(false);
-        })
-        .catch((err) => {
-          console.error('Error fetching sales metrics:', err);
-          setError('Sales metrics could not be loaded. Try reopening this dashboard.');
-          setLoading(false);
-        });
+      void fetchMetricsData();
     }
   }, [isOpen, leads, windowHours]);
+
+  const exportAsJson = () => {
+    const dataStr = JSON.stringify({ metrics, agentMetrics, rejectionFeedback, leads }, null, 2);
+    const blob = new Blob([dataStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `prospera_analytics_${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportAsCsv = () => {
+    const headers = ['Lead ID', 'Name', 'Category', 'City', 'Score', 'Priority', 'Yield Band', 'Eligibility', 'Status', 'Channel', 'Verified Route', 'Revenue'];
+    const rows = leads.map((l) => [
+      l.id,
+      `"${(l.raw.name || '').replace(/"/g, '""')}"`,
+      `"${(l.raw.category || '').replace(/"/g, '""')}"`,
+      `"${(l.raw.city || l.raw.address || '').replace(/"/g, '""')}"`,
+      l.finalScore ?? l.scoring?.score ?? '',
+      l.priority || '',
+      l.raw.yieldAssessment?.yieldBand || '',
+      l.raw.eligibilityDecision || l.raw.commercialEligibility || '',
+      l.status,
+      l.draft?.channel || '',
+      l.raw.contactVerification?.hasActuallyVerifiedPath ? 'true' : 'false',
+      l.salesOutcome?.revenueAmount || ''
+    ]);
+    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `prospera_leads_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   if (!isOpen) return null;
 
@@ -187,16 +252,39 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
               </div>
             </div>
 
-            <button
-              onClick={onClose}
-              className="h-8 w-8 rounded-full border border-[#E6E0D4] dark:border-[#30363d] flex items-center justify-center text-[#8C8478] dark:text-[#8b949e] hover:text-[#2C2924] dark:hover:text-[#f0f6fc] hover:bg-[#FAF8F4] dark:hover:bg-[#21262d] transition-colors cursor-pointer"
-              title="Close (Esc)"
-            >
-              <X className="h-4 w-4" />
-            </button>
-            <select value={windowHours} onChange={(e) => setWindowHours(Number(e.target.value))} className="rounded-full border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] px-3 py-1.5 text-[11.5px] text-[#58524A] dark:text-[#c9d1d9]" aria-label="Analytics time window">
-              <option value={24}>Last 24 hours</option><option value={168}>Last 7 days</option><option value={720}>Last 30 days</option>
-            </select>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={exportAsCsv}
+                className="px-2.5 py-1 text-[11.5px] rounded-lg border border-[#E6E0D4] dark:border-[#30363d] hover:bg-[#FAF8F4] dark:hover:bg-[#21262d] text-[#58524A] dark:text-[#c9d1d9] transition-colors"
+              >
+                Export CSV
+              </button>
+              <button
+                type="button"
+                onClick={exportAsJson}
+                className="px-2.5 py-1 text-[11.5px] rounded-lg border border-[#E6E0D4] dark:border-[#30363d] hover:bg-[#FAF8F4] dark:hover:bg-[#21262d] text-[#58524A] dark:text-[#c9d1d9] transition-colors"
+              >
+                Export JSON
+              </button>
+              <select
+                value={windowHours}
+                onChange={(e) => setWindowHours(Number(e.target.value))}
+                className="rounded-full border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] px-3 py-1.5 text-[11.5px] text-[#58524A] dark:text-[#c9d1d9]"
+                aria-label="Analytics time window"
+              >
+                <option value={24}>Last 24 hours</option>
+                <option value={168}>Last 7 days</option>
+                <option value={720}>Last 30 days</option>
+              </select>
+              <button
+                onClick={onClose}
+                className="h-8 w-8 rounded-full border border-[#E6E0D4] dark:border-[#30363d] flex items-center justify-center text-[#8C8478] dark:text-[#8b949e] hover:text-[#2C2924] dark:hover:text-[#f0f6fc] hover:bg-[#FAF8F4] dark:hover:bg-[#21262d] transition-colors cursor-pointer"
+                title="Close (Esc)"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           {/* Segmented Tab Navigation */}
@@ -249,9 +337,16 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
               <span>Loading saved pipeline metrics…</span>
             </div>
           ) : error ? (
-            <div role="alert" className="py-20 text-center text-[#A85F4F] dark:text-[#ff7b72] text-[13px] space-y-1">
+            <div role="alert" className="py-20 text-center text-[#A85F4F] dark:text-[#ff7b72] text-[13px] space-y-3">
               <AlertTriangle className="h-6 w-6 mx-auto text-[#A85F4F]" />
               <p>{error}</p>
+              <button
+                type="button"
+                onClick={() => void fetchMetricsData()}
+                className="px-4 py-1.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E7B8B0] text-[12px] font-medium text-[#A85F4F] hover:bg-[#FFF4F1] transition-colors"
+              >
+                Retry Loading
+              </button>
             </div>
           ) : !metrics ? (
             <div className="py-20 text-center text-[#8C8478] dark:text-[#8b949e] text-[13px]">
@@ -434,6 +529,16 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
               {/* TAB 2: SCORING & CALIBRATION */}
               {activeTab === 'calibration' && (
                 <div className="space-y-5">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 space-y-3">
+                      <div className="flex items-center justify-between"><span className="font-semibold text-[12px] uppercase tracking-wider">Vertical calibration</span><span className="text-[10.5px] text-[#8C8478]">Observed outcomes only</span></div>
+                      {metrics.verticalCalibration ? <div className="space-y-1.5 text-[11px]">{Object.entries(metrics.verticalCalibration).slice(0, 8).map(([name, value]: [string, any]) => <div key={name} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2"><span className="capitalize truncate">{name.replace(/_/g, ' ')}</span><span className="text-[#5C7690] dark:text-[#79c0ff]">{typeof value === 'object' ? `${value.total ?? value.count ?? '—'} records` : String(value)}</span></div>)}</div> : <p className="text-[11px] text-[#8C8478]">No vertical outcome data yet.</p>}
+                    </div>
+                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 space-y-3">
+                      <div className="flex items-center justify-between"><span className="font-semibold text-[12px] uppercase tracking-wider">Arbiter disagreement trend</span><span className="text-[10.5px] text-[#8C8478]">Run history</span></div>
+                      {(metrics.arbiterTrend || []).length > 0 ? <div className="space-y-1.5 text-[11px]">{metrics.arbiterTrend?.slice(-8).reverse().map((row) => <div key={row.runId} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2"><span className="truncate">{new Date(row.startedAt).toLocaleDateString()}</span><span>{row.evaluated} reviewed · <strong className={row.disagreements ? 'text-[#A85F4F]' : 'text-[#5B7F63]'}>{row.disagreementRate == null ? '—' : `${row.disagreementRate}%`}</strong> disagreement</span></div>)}</div> : <p className="text-[11px] text-[#8C8478]">No arbiter history yet.</p>}
+                    </div>
+                  </div>
                   {/* Benchmarks & Velocity */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
@@ -479,6 +584,10 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                       <div><span className="text-[#8C8478] dark:text-[#8b949e] block">Agent success</span><strong>{metrics.operationalMetrics?.agentSuccessRate == null ? '—' : `${Math.round(metrics.operationalMetrics.agentSuccessRate * 100)}%`}</strong></div>
                       <div><span className="text-[#8C8478] dark:text-[#8b949e] block">Recorded LLM cost</span><strong>{metrics.operationalMetrics?.llmCostUsd == null ? '—' : `$${metrics.operationalMetrics.llmCostUsd.toFixed(4)}`}</strong></div>
                     </div>
+                  </div>
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Evidence and coverage</span><div className="grid grid-cols-2 gap-2 text-[11px]"><div><span className="text-[#8C8478] block">Scoring claims</span><strong>{metrics.evidenceCoverage?.scoringDimensions?.coverageRate == null ? '—' : `${metrics.evidenceCoverage.scoringDimensions.coverageRate}%`}</strong></div><div><span className="text-[#8C8478] block">Buyer claims</span><strong>{metrics.evidenceCoverage?.buyerHighImpactClaims?.coverageRate == null ? '—' : `${metrics.evidenceCoverage.buyerHighImpactClaims.coverageRate}%`}</strong></div><div><span className="text-[#8C8478] block">Draft evidence</span><strong>{metrics.evidenceCoverage?.outreachDrafts?.coverageRate == null ? '—' : `${metrics.evidenceCoverage.outreachDrafts.coverageRate}%`}</strong></div><div><span className="text-[#8C8478] block">Review text</span><strong>{metrics.dataCoverage?.reviewText?.coverageRate == null ? '—' : `${metrics.dataCoverage.reviewText.coverageRate}%`}</strong></div><div><span className="text-[#8C8478] block">Matched social</span><strong>{metrics.dataCoverage?.matchedSocialProfile?.coverageRate == null ? '—' : `${metrics.dataCoverage.matchedSocialProfile.coverageRate}%`}</strong></div><div><span className="text-[#8C8478] block">Verified email</span><strong>{metrics.dataCoverage?.verifiedEmail?.coverageRate == null ? '—' : `${metrics.dataCoverage.verifiedEmail.coverageRate}%`}</strong></div></div></div>
+                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Operational gates</span><div className="grid grid-cols-2 gap-2 text-[11px]"><div><span className="text-[#8C8478] block">Verification gate</span><strong>{metrics.humanGateMetrics?.rate == null ? '—' : `${metrics.humanGateMetrics.rate}%`}</strong></div><div><span className="text-[#8C8478] block">Policy contract</span><strong className={metrics.promptPolicyContract?.ok === false ? 'text-[#A85F4F]' : 'text-[#5B7F63]'}>{metrics.promptPolicyContract?.ok === false ? 'Drift risk' : 'OK'}</strong></div><div><span className="text-[#8C8478] block">Review response sample</span><strong>{metrics.dataCoverage?.ownerResponseSignal?.amongReviewSamples == null ? '—' : `${metrics.dataCoverage.ownerResponseSignal.amongReviewSamples}%`}</strong></div><div><span className="text-[#8C8478] block">Security controls</span><strong>{metrics.securityPosture?.controls?.filter((control) => control.status === 'implemented').length ?? 0} implemented</strong></div></div>{metrics.humanGateMetrics?.reasons && <div className="flex flex-wrap gap-1.5">{Object.entries(metrics.humanGateMetrics.reasons).slice(0, 6).map(([reason, value]) => <span key={reason} className="rounded-full bg-[#FAF8F4] dark:bg-[#21262d] px-2 py-1 text-[10px]">{reason.replace(/_/g, ' ')} · {(value as { count: number }).count}</span>)}</div>}</div>
                   </div>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs">
@@ -529,6 +638,27 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                                 <td className="py-2.5 px-2 text-right font-bold text-[#5B7F63] dark:text-[#7ee787]">{cohort.winRate === null ? '—' : `${cohort.winRate}%`}</td>
                               </tr>
                             ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {(metrics.operationalMetrics?.channelSelections || []).filter((row) => row.selected > 0).map((row) => (
+                        <span key={row.channel} className="rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] px-2.5 py-1 text-[10.5px] capitalize">
+                          {row.channel.replace(/_/g, ' ')} selected {row.selected} · positive outcomes {row.positiveOutcomes}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
+                    <div>
+                      <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc] block">Channel outcome history</span>
+                      <p className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e] mt-0.5">Non-simulated provider states and manually recorded actions are used for rates. Simulated bookkeeping is shown separately.</p>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[12px]">
+                        <thead><tr className="border-b border-[#F0EBE0] dark:border-[#30363d] text-[#8C8478] text-[11px] uppercase"><th className="pb-2 px-2">Channel</th><th className="pb-2 px-2">Attempts</th><th className="pb-2 px-2">Measured</th><th className="pb-2 px-2">Replies</th><th className="pb-2 px-2">Meetings</th><th className="pb-2 px-2 text-right">Reply rate</th></tr></thead>
+                        <tbody className="divide-y divide-[#F0EBE0] dark:divide-[#30363d]">
+                          {(metrics.operationalMetrics?.channelOutcomes || []).filter((row) => row.attempts > 0).map((row) => <tr key={row.channel}><td className="py-2.5 px-2 capitalize">{row.channel.replace(/_/g, ' ')}</td><td className="py-2.5 px-2">{row.attempts}{row.simulatedAttempts ? ` (${row.simulatedAttempts} simulated)` : ''}</td><td className="py-2.5 px-2">{row.measuredAttempts}</td><td className="py-2.5 px-2">{row.replies}</td><td className="py-2.5 px-2">{row.meetings}</td><td className="py-2.5 px-2 text-right">{row.replyRate == null ? '—' : `${row.replyRate}%`}</td></tr>)}
                         </tbody>
                       </table>
                     </div>

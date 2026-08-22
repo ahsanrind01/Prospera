@@ -6,16 +6,59 @@ import {
   ScoringOutput,
   ScoringBreakdown,
   SalesPriority,
+  EvidenceTier,
+  VisualAuditOutput,
 } from '../src/types';
 import { getIndustryProfile } from '../lib/industryProfiles';
 import { computeWeightedTotal } from '../lib/scoringMath';
-import { applyScoreCap, applyScoringGuardrails, isGovOrEnterprise } from '../lib/scoringGuardrails';
+import { applyScoreCap, applyScoringGuardrails, isGovOrEnterprise, SCORING_POLICY, SCORING_POLICY_PROMPT } from '../lib/scoringGuardrails';
 import { Type } from '@google/genai';
+import { canPursueLead } from './eligibility';
 
 function clamp(val: any, min: number, max: number, fallback: number = min): number {
   const num = typeof val === 'number' && !isNaN(val) ? val : Number(val);
   if (isNaN(num)) return fallback;
   return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+/**
+ * Applies the independent visual audit as a deterministic constraint on the
+ * website-opportunity dimension. Visual evidence can prevent an implausibly
+ * low score for a visibly broken site and can cap a high need score when the
+ * rendered site is clearly modern; it cannot affect unrelated dimensions.
+ */
+export function applyVisualWebsiteQuality(
+  score: number,
+  visualAudit?: VisualAuditOutput
+): { score: number; evidence: string[]; adjustment?: string } {
+  if (!visualAudit || visualAudit.status !== 'completed') return { score, evidence: [] };
+  let adjusted = clamp(score, 0, 25, 0);
+  const evidence: string[] = [];
+  let adjustment: string | undefined;
+
+  if (visualAudit.visualQuality === 'modern_professional' && visualAudit.layoutUsabilityIssues.length === 0 && visualAudit.mobileSpecificProblems.length === 0) {
+    if (adjusted > 5) {
+      adjusted = 5;
+      adjustment = 'Visual audit capped website opportunity at 5/25 for a modern, usable rendered site.';
+    }
+    evidence.push(`Visual audit: modern/professional rendered site — ${visualAudit.visualQualityReason}`);
+  } else if (visualAudit.visualQuality === 'broken_unprofessional' || visualAudit.layoutUsabilityIssues.some((item) => item.severity === 'critical')) {
+    if (adjusted < 13) {
+      adjusted = 13;
+      adjustment = 'Visual audit raised website opportunity to at least 13/25 for a visibly broken or critically unusable layout.';
+    }
+    evidence.push(`Visual audit: broken or critically unusable layout — ${visualAudit.visualQualityReason}`);
+  } else {
+    evidence.push(`Visual audit: ${visualAudit.visualQuality} — ${visualAudit.visualQualityReason}`);
+  }
+
+  for (const finding of visualAudit.textBakedIntoImages) {
+    evidence.push(`Visual audit: ${finding.category} text is baked into an image (${finding.locationInScreenshot}); ${finding.relevanceToScoring}`);
+  }
+  for (const issue of visualAudit.mobileSpecificProblems.slice(0, 3)) {
+    evidence.push(`Visual audit mobile issue: ${issue}`);
+  }
+  return { score: adjusted, evidence, adjustment };
 }
 
 /**
@@ -66,29 +109,17 @@ export function calculateEvidenceConfidence(
   ) {
     // An uncertain account is a review signal, not proof that the business
     // owns the profile. It contributes no reputation confidence.
-  } else if (
-    lead.isEstimatedFromHeuristic &&
-    lead.discoverySource !== 'apify_google_maps' &&
-    lead.socialProfile?.dataSource !== 'apify' &&
-    lead.socialProfile?.dataSource !== 'instaloader_local'
-  ) {
-    // Heuristic estimates from social/web-search discovery award at most +10 (lowest directory tier)
-    if (lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null) {
-      confidence += 10;
-    }
   } else if (lead.userRatingsTotal && lead.userRatingsTotal >= 10) {
     confidence += 25;
   } else if (lead.rating && lead.rating > 0) {
     confidence += 15;
   } else if (lead.userRatingsTotal && lead.userRatingsTotal > 0) {
     confidence += 15;
-  } else if (lead.estimatedPopularity !== undefined && lead.estimatedPopularity !== null) {
-    confidence += 10;
   }
 
   // 4. Independently confirmed contact / email / decision maker data (up to 25 pts)
   if (enrichment.detectedEmail) {
-    confidence += 15;
+    confidence += lead.contactVerification?.email === 'provider_verified' || lead.contactVerification?.email === 'operator_verified' ? 15 : 5;
   }
   // A category archetype is a routing hint, not independent decision-maker evidence.
   if (buyerIntelligence?.likelyDecisionMakerRole && buyerIntelligence.decisionMakerConfidence >= 70) {
@@ -98,14 +129,19 @@ export function calculateEvidenceConfidence(
   }
 
   // 5. Commercial Intent & Budget Proxies
-  if (enrichment.detectedAdSpend === true) {
-    confidence += 15;
-  }
-  if (enrichment.hiringSignal === true) {
-    confidence += 10;
-  }
+  // Hiring is a single corroborated timing/budget proxy, not two independent
+  // pieces of evidence. Double-counting it inflated confidence by 20 points.
+  if (enrichment.hiringSignal === true) confidence += 10;
 
-  return Math.min(100, Math.max(10, confidence));
+  // Zero is meaningful: no verified evidence must not look like weak evidence.
+  return Math.min(100, Math.max(0, confidence));
+}
+
+export function computeEvidenceTier(confidence: number): EvidenceTier {
+  if (confidence >= 70) return 'verified';
+  if (confidence >= 50) return 'supported';
+  if (confidence > 0) return 'thin';
+  return 'unknown';
 }
 
 /**
@@ -115,17 +151,24 @@ export function calculateEvidenceConfidence(
 export function calculateSalesPriority(
   score: number,
   confidence: number,
-  isDisqualified: boolean = false
+  isDisqualified: boolean = false,
+  minViableScore: number = Number(process.env.REJECT_BELOW_SCORE ?? 45)
 ): SalesPriority {
-  if (isDisqualified || score < 30) return 'REJECT';
+  // The industry-aware viability floor is the single source of truth for
+  // survival. P4 remains a legacy enum value but is no longer produced for a
+  // score below the canonical floor.
+  if (isDisqualified || score < minViableScore) return 'REJECT';
   if (score >= 75 && confidence >= 60) return 'P1';
-  if (score >= 60) return 'P2';
+  // P2 is actionable for a solo operator, so it requires a minimum evidence
+  // floor. Critical evidence warnings are capped at 40 elsewhere and must not
+  // remain in the strong-action bucket.
+  if (score >= 60 && confidence >= 50) return 'P2';
   if (score >= 45 || (score >= 75 && confidence < 60)) return 'P3';
   return 'P4';
 }
 
 /**
- * Upgraded Scoring Agent: Evaluates lead attractiveness using a strict 7-dimension 100-point sales opportunity model
+ * Executes the full LLM scoring agent pass with 100-point 7-dimension evaluation,
  * calibrated with dynamic industry profiles and budget weightings.
  */
 export async function runScoringAgent(
@@ -135,6 +178,44 @@ export async function runScoringAgent(
   retryFeedback?: string,
   temperatureOverride?: number
 ): Promise<ScoringOutput> {
+  const pursuit = canPursueLead(lead);
+  if (pursuit.decision === 'suppress') {
+    const zeroDim = (max: number, reason: string) => ({
+      score: 0,
+      max,
+      reasoning: reason,
+      evidence: [pursuit.reason],
+      confidence: 'high' as const,
+    });
+    return {
+      needScore: 0,
+      viabilityScore: 0,
+      reachabilityScore: 0,
+      fitScore: 0,
+      timingScore: 0,
+      websiteOpportunityScore: 0,
+      commercialValueScore: 0,
+      abilityToPayScore: 0,
+      buyingIntentTimingScore: 0,
+      directReachabilityScore: 0,
+      decisionMakerAccessScore: 0,
+      serviceFitScore: 0,
+      score: 0,
+      evidenceConfidence: 0,
+      reasoning: `Excluded entity (${pursuit.reason}); commercial scoring is suppressed.`,
+      breakdown: {
+        websiteOpportunity: zeroDim(25, 'Excluded from commercial scoring'),
+        commercialValue: zeroDim(20, 'Excluded from commercial scoring'),
+        abilityToPay: zeroDim(15, 'Excluded from commercial scoring'),
+        buyingIntentTiming: zeroDim(15, 'Excluded from commercial scoring'),
+        reachability: zeroDim(10, 'Excluded from commercial scoring'),
+        decisionMakerAccess: zeroDim(10, 'Excluded from commercial scoring'),
+        serviceFit: zeroDim(5, 'Excluded from commercial scoring'),
+      },
+      priority: 'P4',
+    };
+  }
+
   const profile = getIndustryProfile(lead.category || '');
   const buyerIntelligence: BuyerIntelligenceOutput | undefined =
     typeof retryFeedbackOrIntelligence === 'object' ? retryFeedbackOrIntelligence : undefined;
@@ -157,6 +238,19 @@ export async function runScoringAgent(
 - Estimated Commercial Potential: ${buyerIntelligence.estimatedCommercialPotential}
 - Urgency: ${buyerIntelligence.urgency}
 - Strongest Sales Angle: "${buyerIntelligence.strongestSalesAngle}"`
+    : '';
+
+  const visualAudit = lead.visualAudit;
+  const visualAuditPrompt = visualAudit && visualAudit.status === 'completed'
+    ? `\nVISUAL AUDIT FINDINGS (from standalone visual screenshot inspection):
+- Visual Quality: ${visualAudit.visualQuality} (${visualAudit.visualQualityReason})
+- Maintenance Status: ${visualAudit.maintenanceStatus} (${visualAudit.maintenanceReason})
+- Layout & Usability Issues: ${visualAudit.layoutUsabilityIssues.map((i) => `${i.issue} (${i.severity} on ${i.viewport})`).join('; ') || 'none'}
+- Mobile Specific Problems: ${visualAudit.mobileSpecificProblems.join('; ') || 'none'}
+- Text Baked Into Images: ${visualAudit.textBakedIntoImages.map((t) => `"${t.textSnippet}" (${t.category} at ${t.locationInScreenshot}) — ${t.relevanceToScoring}`).join(' | ') || 'none observed'}
+- Photography: ${visualAudit.photographyType} (${visualAudit.photographyReason})
+- Visual Branding: ${visualAudit.brandingConsistency} (${visualAudit.brandingReason})
+- Visual Trust Badges: ${visualAudit.visualTrustBadges.map((b) => `${b.badgeName} (${b.category})`).join(', ') || 'none'}`
     : '';
 
   const industryContextPrompt = profile
@@ -226,8 +320,7 @@ G. Service Fit (0–5 points) — Match with agency website services
 ==================================================
 HARD DETERMINISTIC GUARDRAILS
 ==================================================
-- Government / Municipal / Public Sector: Set Service Fit <= 1, Decision Maker <= 1, and CAP total score <= 20.
-- Modern Excellent Website: Set Website Opportunity <= 4 and CAP total score <= 35.
+${SCORING_POLICY_PROMPT}
 - Unverified / Dormant / Invalid Phone: Set Ability to Pay <= 4, Reachability <= 3.
 
 LEAD DETAILS:
@@ -267,7 +360,7 @@ ENRICHMENT FINDINGS:
 - Key Signals:
 ${enrichment.signals.map((s) => `  * ${s}`).join('\n')}
 - Summary: ${enrichment.summary}
-${buyerIntelText}
+${buyerIntelText}${visualAuditPrompt}
 
 TASK:
 1. Score all 7 dimensions individually.
@@ -318,7 +411,9 @@ TASK:
   };
 
   const rawResult = await LLMClient.generate<any>('scoring', prompt, schema, {
-    temperature: temperatureOverride ?? 0.2,
+    // Numeric scoring must be reproducible. Variance belongs in qualitative
+    // drafting, not in the values that determine qualification and priority.
+    temperature: temperatureOverride ?? 0,
     systemInstruction:
       'You are the SCORING agent in Prospera. You evaluate lead quality using an additive 7-dimension 100-point sales opportunity model. Always return valid JSON.',
   });
@@ -344,7 +439,13 @@ TASK:
     decisionMakerAccess: dmAccess,
     serviceFit: srvFit,
   }, profile, new Date(), buyerIntelligence?.buyingTriggerStrength?.score);
-  const freshnessAdjustment = lead.businessFreshness?.status === 'recently_opened' ? 3 : 0;
+  const visualWebsite = applyVisualWebsiteQuality(guarded.websiteOpportunity, lead.visualAudit);
+  guarded.websiteOpportunity = visualWebsite.score;
+  const freshnessAdjustment = {
+    websiteOpportunity: lead.businessFreshness?.status === 'recently_opened' ? SCORING_POLICY.freshness.recentlyOpenedWebsiteOpportunity : 0,
+    buyingIntentTiming: lead.businessFreshness?.status === 'recently_opened' ? SCORING_POLICY.freshness.recentlyOpenedBuyingIntentTiming : 0,
+    total: lead.businessFreshness?.status === 'recently_opened' ? SCORING_POLICY.freshness.recentlyOpenedWebsiteOpportunity + SCORING_POLICY.freshness.recentlyOpenedBuyingIntentTiming : 0,
+  };
 
   // Apply Dynamic Industry Rubric Weights
   let totalScore = computeWeightedTotal(
@@ -364,14 +465,17 @@ TASK:
   totalScore = applyScoreCap(totalScore, lead, guarded);
 
   const evidenceConfidence = calculateEvidenceConfidence(lead, enrichment, buyerIntelligence);
-  const priority = calculateSalesPriority(totalScore, evidenceConfidence, isGovOrEnterprise(lead));
+  const priority = calculateSalesPriority(totalScore, evidenceConfidence, isGovOrEnterprise(lead), profile?.minViableScore ?? Number(process.env.REJECT_BELOW_SCORE ?? 45));
 
   const breakdown: ScoringBreakdown = {
     websiteOpportunity: {
       score: guarded.websiteOpportunity,
       max: 25,
       reasoning: rawResult.websiteOpportunity?.reasoning || 'Evaluated digital gap.',
-      evidence: Array.isArray(rawResult.websiteOpportunity?.evidence) ? rawResult.websiteOpportunity.evidence : [],
+      evidence: [
+        ...(Array.isArray(rawResult.websiteOpportunity?.evidence) ? rawResult.websiteOpportunity.evidence : []),
+        ...visualWebsite.evidence,
+      ],
       confidence: rawResult.websiteOpportunity?.confidence || 'low',
     },
     commercialValue: {
@@ -420,9 +524,10 @@ TASK:
 
   const auditUncertain = ['js_rendered_uncertain', 'inaccessible'].includes(enrichment.websiteExistenceStatus || '') ||
     enrichment.websiteAudit?.coverage !== undefined && enrichment.websiteAudit.coverage < 70;
-  const evidenceWarnings = auditUncertain
-    ? ['Website audit was inconclusive; missing HTTPS, mobile, booking, and conversion features must remain unknown unless directly observed.']
-    : undefined;
+  const evidenceWarnings = [
+    ...(auditUncertain ? ['Website audit was inconclusive; missing HTTPS, mobile, booking, and conversion features must remain unknown unless directly observed.'] : []),
+    ...(visualWebsite.adjustment ? [visualWebsite.adjustment] : []),
+  ];
   if (auditUncertain) {
     breakdown.websiteOpportunity.reasoning = 'Website opportunity is bounded because the automated audit was inconclusive; specific deficiencies require manual verification.';
     breakdown.websiteOpportunity.evidence = ['Automated website audit was incomplete or blocked.'];
@@ -449,9 +554,10 @@ TASK:
     breakdown,
     score: totalScore,
     evidenceConfidence,
+    evidenceTier: computeEvidenceTier(evidenceConfidence),
     confidenceSemantics: 'evidence_strength_uncalibrated',
     priority,
-    industryProfile: profile ? profile.categoryKeywords[0] : undefined,
+    industryProfile: profile ? (profile.displayName || profile.categoryKeywords[0]) : undefined,
     seasonality: profile?.timingSeasonality ? {
       month: currentMonth,
       inSeason,
@@ -462,6 +568,6 @@ TASK:
     } : undefined,
     freshnessAdjustment,
     reasoning: rawResult.overallReasoning || 'Evaluated 100-point sales opportunity model.',
-    evidenceWarnings,
+    evidenceWarnings: evidenceWarnings.length ? evidenceWarnings : undefined,
   };
 }
