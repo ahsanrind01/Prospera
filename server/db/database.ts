@@ -1,9 +1,89 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { eq, desc, and, sql } from 'drizzle-orm';
+import { eq, desc, and, sql, inArray } from 'drizzle-orm';
 import pg from 'pg';
 import dotenv from 'dotenv';
-import { runs, leads, traceEvents, leadIdentities, leadStatusTransitions, leadTruthClaims, outreachAttempts } from './schema';
-import { AgentTelemetryRecord, CostLedgerEntry, HumanReviewRecord, LeadRecord, RunRecord, TraceEvent, LeadStatus, LeadIdentity, LeadTruthClaim, TemporalSnapshot, TemporalTrigger } from '../../src/types';
+import { randomUUID } from 'node:crypto';
+import {
+  runs,
+  leads,
+  traceEvents,
+  leadIdentities,
+  leadStatusTransitions,
+  leadTruthClaims,
+  outreachAttempts,
+  leadSignals,
+  offerAssessments,
+  clients,
+  clientChannels,
+  clientServices,
+  clientResources,
+  clientKnowledge,
+  conversations,
+  messages,
+  bookings,
+  inboundEvents,
+  escalations,
+  demoAgents,
+  proofAssets,
+  reviewRequests,
+  reviewResponses,
+  campaigns,
+  campaignRecipients,
+  calibrationReports,
+  signalWeightOverrides,
+  caseStudySnippets,
+} from './schema';
+import {
+  AgentTelemetryRecord,
+  CostLedgerEntry,
+  HumanReviewRecord,
+  LeadRecord,
+  RunRecord,
+  TraceEvent,
+  LeadStatus,
+  LeadIdentity,
+  LeadTruthClaim,
+  TemporalSnapshot,
+  TemporalTrigger,
+  LeadGenMode,
+  SignalHarvestOutput,
+  OfferAssessment,
+  HarvestedSignal,
+  RawLeadData,
+  ClientRecord,
+  ClientChannelRecord,
+  ClientServiceRecord,
+  ClientResourceRecord,
+  ClientKnowledgeRecord,
+  ConversationRecord,
+  MessageRecord,
+  BookingRecord,
+  InboundEventRecord,
+  EscalationRecord,
+  ClientStatus,
+  AgentMode,
+  ChannelPlatform,
+  ChannelStatus,
+  ConversationState,
+  MessageDirection,
+  MessageRole,
+  MessageStatus,
+  BookingStatus,
+  KnowledgeKind,
+  BusinessHours,
+  ProofAssetRecord,
+  DemoAgentRecord,
+  DemoAgentStatus,
+  ReviewRequestStatus,
+  CampaignStatus,
+  CalibrationReport,
+  CaseStudySnippet,
+  ProofFact,
+  WeightProposal,
+  CalibrationStat,
+  MoneySignalType,
+  PainSignalType,
+} from '../../src/types';
 import { normalizeName, calculateHaversineDistance, isSyntheticPlaceId, normalizePhone, normalizeWebsiteHost, normalizeAddress } from '../../lib/dedupe';
 import { logger } from '../../lib/logger';
 import { assertLeadTransition } from '../../lib/leadStateMachine';
@@ -23,6 +103,20 @@ function validatePersistedLead(row: any): any {
   if (result.success) return row;
   logger.warn({ leadId: row.id, issues: result.error.issues.slice(0, 5) }, '[Database] Legacy or malformed lead envelope detected; applying safe defaults');
   return { ...row, raw: row.raw && typeof row.raw === 'object' ? row.raw : { placeId: row.placeId || '', name: 'Unknown business', address: '', phone: '', website: null } };
+}
+
+function cosineSimilarityHelper(a: number[], b: number[]): number {
+  if (!a || !b || a.length !== b.length || a.length === 0) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
 const connectionString =
@@ -75,6 +169,28 @@ class DatabaseService {
     truthClaims: {} as Record<string, LeadTruthClaim>,
     temporalSnapshots: [] as TemporalSnapshot[],
     temporalTriggers: [] as TemporalTrigger[],
+    leadSignals: {} as Record<string, HarvestedSignal[]>,
+    offerAssessments: {} as Record<string, OfferAssessment>,
+    // Multi-tenant client & conversation in-memory storage
+    clients: {} as Record<string, ClientRecord>,
+    clientChannels: {} as Record<string, ClientChannelRecord>,
+    clientServices: {} as Record<string, ClientServiceRecord>,
+    clientResources: {} as Record<string, ClientResourceRecord>,
+    clientKnowledge: {} as Record<string, ClientKnowledgeRecord>,
+    conversations: {} as Record<string, ConversationRecord>,
+    messages: {} as Record<string, MessageRecord>,
+    bookings: {} as Record<string, BookingRecord>,
+    inboundEvents: [] as InboundEventRecord[],
+    escalations: {} as Record<string, EscalationRecord>,
+    demoAgents: {} as Record<string, DemoAgentRecord>,
+    proofAssets: {} as Record<string, ProofAssetRecord>,
+    reviewRequests: {} as Record<string, any>,
+    reviewResponses: {} as Record<string, any>,
+    campaigns: {} as Record<string, any>,
+    campaignRecipients: {} as Record<string, any>,
+    calibrationReports: {} as Record<string, CalibrationReport>,
+    signalWeightOverrides: {} as Record<string, any>,
+    caseStudySnippets: {} as Record<string, CaseStudySnippet>,
   };
   private useMemoryFallback = false;
 
@@ -90,7 +206,9 @@ class DatabaseService {
   }
 
   constructor() {
-    this.init();
+    // Initialization is lazy and awaited by every public method. Starting it
+    // in the constructor created a race where the first write could fall
+    // back while the first read still queried an empty PostgreSQL connection.
   }
 
   private async init() {
@@ -367,6 +485,59 @@ class DatabaseService {
           );
           CREATE INDEX IF NOT EXISTS temporal_triggers_lead_status_idx ON temporal_triggers (lead_id, status, detected_at DESC);
 
+          -- Lead-gen modes, money/pain signal harvest, and the offer decider.
+          -- Additive only; defaults preserve the current website mode behaviour.
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'website';
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS mode TEXT;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS money_score INTEGER;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS pain_score INTEGER;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS signal_harvest JSONB;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS offer_assessment JSONB;
+
+          CREATE TABLE IF NOT EXISTS lead_signals (
+            id TEXT PRIMARY KEY,
+            lead_id TEXT NOT NULL REFERENCES leads(id),
+            run_id TEXT NOT NULL REFERENCES runs(id),
+            mode TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            signal_type TEXT NOT NULL,
+            strength TEXT NOT NULL,
+            weight INTEGER NOT NULL,
+            detail TEXT NOT NULL,
+            value JSONB,
+            source TEXT NOT NULL,
+            source_url TEXT,
+            observed_at TEXT NOT NULL,
+            corroborated BOOLEAN NOT NULL DEFAULT FALSE,
+            truth_claim_ids JSONB
+          );
+          CREATE INDEX IF NOT EXISTS lead_signals_lead_idx ON lead_signals (lead_id);
+          CREATE INDEX IF NOT EXISTS lead_signals_run_type_idx ON lead_signals (run_id, signal_type);
+          CREATE INDEX IF NOT EXISTS lead_signals_mode_kind_idx ON lead_signals (mode, kind);
+
+          CREATE TABLE IF NOT EXISTS offer_assessments (
+            id TEXT PRIMARY KEY,
+            lead_id TEXT NOT NULL REFERENCES leads(id),
+            run_id TEXT NOT NULL REFERENCES runs(id),
+            mode TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            offer_tier TEXT,
+            primary_offer TEXT NOT NULL,
+            pitch_angle TEXT NOT NULL,
+            proof_asset_spec JSONB,
+            estimated_deal_value INTEGER,
+            monthly_fee_target INTEGER,
+            money_score INTEGER,
+            pain_score INTEGER,
+            confidence INTEGER,
+            gate_results JSONB,
+            reasoning TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS offer_assessments_lead_idx ON offer_assessments (lead_id);
+          CREATE INDEX IF NOT EXISTS offer_assessments_run_verdict_idx ON offer_assessments (run_id, verdict);
+          CREATE INDEX IF NOT EXISTS offer_assessments_mode_tier_idx ON offer_assessments (mode, offer_tier);
+
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS place_id TEXT;
           ALTER TABLE trace_events ADD COLUMN IF NOT EXISTS execution_id TEXT;
           ALTER TABLE trace_events ADD COLUMN IF NOT EXISTS latency_ms INTEGER;
@@ -382,6 +553,24 @@ class DatabaseService {
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS possible_duplicate_unresolved BOOLEAN DEFAULT FALSE NOT NULL;
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS delivery_status TEXT DEFAULT 'not_sent';
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS delivery_attempt_key TEXT;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS disposition TEXT;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS contactability_grade TEXT;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS contact_routes JSONB;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS next_review_at TEXT;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS current_trigger TEXT;
+          CREATE TABLE IF NOT EXISTS lead_change_events (
+            id TEXT PRIMARY KEY,
+            lead_id TEXT NOT NULL REFERENCES leads(id),
+            run_id TEXT NOT NULL REFERENCES runs(id),
+            change_type TEXT NOT NULL,
+            previous_value JSONB,
+            current_value JSONB,
+            observed_at TEXT NOT NULL,
+            source TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS lead_change_events_lead_time_idx ON lead_change_events (lead_id, observed_at DESC);
+          CREATE INDEX IF NOT EXISTS lead_change_events_run_type_idx ON lead_change_events (run_id, change_type);
           ALTER TABLE agent_telemetry ADD COLUMN IF NOT EXISTS execution_id TEXT;
           ALTER TABLE runs ADD COLUMN IF NOT EXISTS raw_candidates_discovered INTEGER DEFAULT 0 NOT NULL;
           ALTER TABLE runs ADD COLUMN IF NOT EXISTS duplicates_skipped INTEGER DEFAULT 0 NOT NULL;
@@ -415,6 +604,365 @@ class DatabaseService {
             ('2026-08-18-db-hardening-v1', NOW()::TEXT),
             ('2026-08-18-lead-state-machine-v1', NOW()::TEXT)
           ON CONFLICT (version) DO NOTHING;
+
+          -- Multi-tenant client layer & conversation engine tables
+          CREATE TABLE IF NOT EXISTS clients (
+            id TEXT PRIMARY KEY,
+            business_name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            city TEXT NOT NULL,
+            country TEXT NOT NULL DEFAULT '',
+            timezone TEXT NOT NULL,
+            locale TEXT NOT NULL DEFAULT 'ur-PK',
+            status TEXT NOT NULL DEFAULT 'trial',
+            plan_tier TEXT,
+            monthly_fee INTEGER,
+            agent_mode TEXT NOT NULL DEFAULT 'assist',
+            source_lead_id TEXT REFERENCES leads(id),
+            escalation_phone TEXT,
+            escalation_email TEXT,
+            business_hours JSONB,
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS clients_status_idx ON clients (status);
+          CREATE INDEX IF NOT EXISTS clients_source_lead_id_idx ON clients (source_lead_id);
+
+          CREATE TABLE IF NOT EXISTS client_channels (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            platform TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            display_name TEXT,
+            credentials_encrypted TEXT NOT NULL,
+            webhook_verify_token TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            last_inbound_at TEXT,
+            last_outbound_at TEXT,
+            last_error_at TEXT,
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS client_channels_platform_external_id_unique_idx ON client_channels (platform, external_id);
+          CREATE INDEX IF NOT EXISTS client_channels_client_id_idx ON client_channels (client_id);
+
+          CREATE TABLE IF NOT EXISTS client_services (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            name TEXT NOT NULL,
+            description TEXT,
+            duration_minutes INTEGER NOT NULL,
+            price INTEGER,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            deposit_required INTEGER,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            sort_order INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS client_services_client_id_is_active_idx ON client_services (client_id, is_active);
+          ALTER TABLE client_services ALTER COLUMN currency SET DEFAULT 'USD';
+
+          CREATE TABLE IF NOT EXISTS client_resources (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            name TEXT NOT NULL,
+            type TEXT NOT NULL,
+            working_hours JSONB,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS client_resources_client_id_is_active_idx ON client_resources (client_id, is_active);
+
+          CREATE TABLE IF NOT EXISTS client_knowledge (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            kind TEXT NOT NULL,
+            title TEXT,
+            body TEXT NOT NULL,
+            structured JSONB,
+            language TEXT NOT NULL DEFAULT 'ur',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            version INTEGER NOT NULL DEFAULT 1,
+            embedding VECTOR(768),
+            embedding_model TEXT,
+            source_type TEXT NOT NULL DEFAULT 'operator',
+            updated_by TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS client_knowledge_client_id_is_active_idx ON client_knowledge (client_id, is_active);
+          CREATE INDEX IF NOT EXISTS client_knowledge_client_id_kind_idx ON client_knowledge (client_id, kind);
+
+          CREATE TABLE IF NOT EXISTS conversations (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            channel_id TEXT NOT NULL REFERENCES client_channels(id),
+            platform TEXT NOT NULL,
+            customer_external_id TEXT NOT NULL,
+            customer_name TEXT,
+            customer_phone TEXT,
+            locale TEXT,
+            state TEXT NOT NULL DEFAULT 'new',
+            detected_intent TEXT,
+            assigned_to TEXT,
+            first_inbound_at TEXT,
+            first_response_at TEXT,
+            last_inbound_at TEXT,
+            last_outbound_at TEXT,
+            human_takeover_at TEXT,
+            service_window_expires_at TEXT,
+            escalation_count INTEGER NOT NULL DEFAULT 0,
+            message_count INTEGER NOT NULL DEFAULT 0,
+            closed_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS conversations_channel_id_customer_external_id_unique_idx ON conversations (channel_id, customer_external_id);
+          CREATE INDEX IF NOT EXISTS conversations_client_id_state_idx ON conversations (client_id, state);
+          CREATE INDEX IF NOT EXISTS conversations_client_id_last_inbound_at_idx ON conversations (client_id, last_inbound_at);
+
+          CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL REFERENCES conversations(id),
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            direction TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            external_message_id TEXT,
+            role TEXT NOT NULL,
+            content_type TEXT NOT NULL DEFAULT 'text',
+            body TEXT,
+            media_url TEXT,
+            tool_calls JSONB,
+            grounded_facts JSONB,
+            status TEXT NOT NULL DEFAULT 'received',
+            approved_by TEXT,
+            approved_at TEXT,
+            sent_at TEXT,
+            failure_reason TEXT,
+            latency_ms INTEGER,
+            created_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS messages_platform_external_message_id_unique_idx ON messages (platform, external_message_id);
+          CREATE INDEX IF NOT EXISTS messages_conversation_id_created_at_idx ON messages (conversation_id, created_at);
+          CREATE INDEX IF NOT EXISTS messages_client_id_status_idx ON messages (client_id, status);
+
+          CREATE TABLE IF NOT EXISTS bookings (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            conversation_id TEXT REFERENCES conversations(id),
+            service_id TEXT NOT NULL REFERENCES client_services(id),
+            resource_id TEXT REFERENCES client_resources(id),
+            customer_name TEXT,
+            customer_phone TEXT,
+            start_at TEXT NOT NULL,
+            end_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'held',
+            hold_expires_at TEXT,
+            price_quoted INTEGER,
+            source TEXT NOT NULL DEFAULT 'ai_agent',
+            notes TEXT,
+            cancelled_reason TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS bookings_resource_id_start_at_unique_idx ON bookings (resource_id, start_at);
+          CREATE INDEX IF NOT EXISTS bookings_client_id_start_at_idx ON bookings (client_id, start_at);
+          CREATE INDEX IF NOT EXISTS bookings_client_id_status_idx ON bookings (client_id, status);
+          CREATE INDEX IF NOT EXISTS bookings_conversation_id_idx ON bookings (conversation_id);
+
+          CREATE TABLE IF NOT EXISTS inbound_events (
+            id TEXT PRIMARY KEY,
+            platform TEXT NOT NULL,
+            external_event_id TEXT NOT NULL,
+            signature_verified BOOLEAN NOT NULL,
+            channel_external_id TEXT,
+            payload JSONB NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            received_at TEXT NOT NULL,
+            processed_at TEXT
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS inbound_events_platform_external_event_id_unique_idx ON inbound_events (platform, external_event_id);
+          CREATE INDEX IF NOT EXISTS inbound_events_status_received_at_idx ON inbound_events (status, received_at);
+
+          CREATE TABLE IF NOT EXISTS escalations (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            conversation_id TEXT NOT NULL REFERENCES conversations(id),
+            reason TEXT NOT NULL,
+            triggered_by TEXT NOT NULL,
+            resolved_at TEXT,
+            resolved_by TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS escalations_client_id_resolved_at_idx ON escalations (client_id, resolved_at);
+
+          -- Operator Console, Proof, Reviews, Campaigns, Calibration additions
+          ALTER TABLE clients ADD COLUMN IF NOT EXISTS is_demo BOOLEAN DEFAULT FALSE NOT NULL;
+          CREATE INDEX IF NOT EXISTS clients_is_demo_status_idx ON clients (is_demo, status);
+
+          CREATE TABLE IF NOT EXISTS demo_agents (
+            id TEXT PRIMARY KEY,
+            lead_id TEXT NOT NULL REFERENCES leads(id),
+            demo_client_id TEXT NOT NULL REFERENCES clients(id),
+            slug TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'published',
+            business_name_snapshot TEXT NOT NULL,
+            service_count INTEGER NOT NULL DEFAULT 0,
+            knowledge_count INTEGER NOT NULL DEFAULT 0,
+            view_count INTEGER NOT NULL DEFAULT 0,
+            visitor_session_count INTEGER NOT NULL DEFAULT 0,
+            message_count INTEGER NOT NULL DEFAULT 0,
+            reached_booking_intent BOOLEAN NOT NULL DEFAULT FALSE,
+            first_viewed_at TEXT,
+            last_viewed_at TEXT,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS demo_agents_slug_unique_idx ON demo_agents (slug);
+          CREATE INDEX IF NOT EXISTS demo_agents_lead_id_idx ON demo_agents (lead_id);
+          CREATE INDEX IF NOT EXISTS demo_agents_status_expires_at_idx ON demo_agents (status, expires_at);
+
+          CREATE TABLE IF NOT EXISTS proof_assets (
+            id TEXT PRIMARY KEY,
+            lead_id TEXT NOT NULL REFERENCES leads(id),
+            mode TEXT NOT NULL,
+            asset_type TEXT NOT NULL,
+            slug TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'published',
+            headline TEXT NOT NULL,
+            facts JSONB NOT NULL,
+            html TEXT NOT NULL,
+            view_count INTEGER NOT NULL DEFAULT 0,
+            first_viewed_at TEXT,
+            last_viewed_at TEXT,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS proof_assets_slug_unique_idx ON proof_assets (slug);
+          CREATE INDEX IF NOT EXISTS proof_assets_lead_id_idx ON proof_assets (lead_id);
+          CREATE INDEX IF NOT EXISTS proof_assets_status_expires_at_idx ON proof_assets (status, expires_at);
+
+          CREATE TABLE IF NOT EXISTS review_requests (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            booking_id TEXT REFERENCES bookings(id),
+            conversation_id TEXT REFERENCES conversations(id),
+            customer_phone TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            channel TEXT NOT NULL DEFAULT 'whatsapp',
+            message_id TEXT REFERENCES messages(id),
+            public_review_url TEXT NOT NULL,
+            private_feedback_url TEXT NOT NULL,
+            sent_at TEXT,
+            clicked_at TEXT,
+            completed_at TEXT,
+            failure_reason TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS review_requests_client_phone_booking_unique_idx ON review_requests (client_id, customer_phone, booking_id);
+          CREATE INDEX IF NOT EXISTS review_requests_client_id_status_idx ON review_requests (client_id, status);
+
+          CREATE TABLE IF NOT EXISTS review_responses (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            external_review_id TEXT,
+            review_rating INTEGER NOT NULL,
+            review_text TEXT NOT NULL,
+            draft_response TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'drafted',
+            approved_by TEXT,
+            approved_at TEXT,
+            posted_at TEXT,
+            post_method TEXT NOT NULL DEFAULT 'manual',
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS review_responses_client_id_status_idx ON review_responses (client_id, status);
+
+          CREATE TABLE IF NOT EXISTS campaigns (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'reactivation',
+            status TEXT NOT NULL DEFAULT 'draft',
+            template_name TEXT NOT NULL,
+            template_language TEXT NOT NULL DEFAULT 'ur',
+            template_variables JSONB,
+            segment_definition JSONB,
+            recipient_count INTEGER NOT NULL DEFAULT 0,
+            estimated_cost INTEGER,
+            daily_send_cap INTEGER NOT NULL DEFAULT 100,
+            approved_by TEXT,
+            approved_at TEXT,
+            started_at TEXT,
+            completed_at TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS campaigns_client_id_status_idx ON campaigns (client_id, status);
+
+          CREATE TABLE IF NOT EXISTS campaign_recipients (
+            id TEXT PRIMARY KEY,
+            campaign_id TEXT NOT NULL REFERENCES campaigns(id),
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            customer_phone TEXT NOT NULL,
+            customer_name TEXT,
+            status TEXT NOT NULL DEFAULT 'queued',
+            message_id TEXT REFERENCES messages(id),
+            sent_at TEXT,
+            failure_reason TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS campaign_recipients_campaign_phone_unique_idx ON campaign_recipients (campaign_id, customer_phone);
+          CREATE INDEX IF NOT EXISTS campaign_recipients_campaign_id_status_idx ON campaign_recipients (campaign_id, status);
+
+          CREATE TABLE IF NOT EXISTS calibration_reports (
+            id TEXT PRIMARY KEY,
+            generated_at TEXT NOT NULL,
+            window_start TEXT NOT NULL,
+            window_end TEXT NOT NULL,
+            stats JSONB NOT NULL,
+            proposals JSONB NOT NULL,
+            deal_value_mae REAL,
+            status TEXT NOT NULL DEFAULT 'proposed',
+            applied_at TEXT,
+            applied_by TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS calibration_reports_status_generated_at_idx ON calibration_reports (status, generated_at);
+
+          CREATE TABLE IF NOT EXISTS signal_weight_overrides (
+            id TEXT PRIMARY KEY,
+            signal_type TEXT NOT NULL,
+            weight INTEGER NOT NULL,
+            version INTEGER NOT NULL,
+            source_report_id TEXT REFERENCES calibration_reports(id),
+            applied_by TEXT NOT NULL,
+            applied_at TEXT NOT NULL,
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS signal_weight_overrides_signal_type_is_active_idx ON signal_weight_overrides (signal_type, is_active);
+          CREATE INDEX IF NOT EXISTS signal_weight_overrides_version_idx ON signal_weight_overrides (version);
+
+          CREATE TABLE IF NOT EXISTS case_study_snippets (
+            id TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES clients(id),
+            category TEXT NOT NULL,
+            city TEXT NOT NULL,
+            anonymised_label TEXT NOT NULL,
+            metric_sentence TEXT NOT NULL,
+            window_start TEXT NOT NULL,
+            window_end TEXT NOT NULL,
+            approved_by TEXT,
+            approved_at TEXT,
+            is_active BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS case_study_snippets_category_city_is_active_idx ON case_study_snippets (category, city, is_active);
         `);
         logger.info('PostgreSQL connected and schema verified via Drizzle');
         this.useMemoryFallback = false;
@@ -460,6 +1008,7 @@ class DatabaseService {
         category: run.category,
         city: run.city,
         country: run.country,
+        mode: run.mode || 'website',
         limit: run.limit,
         status: run.status,
         totalLeadsFound: run.totalLeadsFound,
@@ -629,6 +1178,7 @@ class DatabaseService {
         category: r.category,
         city: r.city,
         country: r.country || '',
+        mode: (r.mode as LeadGenMode) || 'website',
         limit: r.limit,
         status: r.status as any,
         totalLeadsFound: r.totalLeadsFound,
@@ -669,6 +1219,7 @@ class DatabaseService {
       const updateData: Record<string, any> = {};
       if (updates.category !== undefined) updateData.category = updates.category;
       if (updates.city !== undefined) updateData.city = updates.city;
+      if (updates.mode !== undefined) updateData.mode = updates.mode;
       if (updates.limit !== undefined) updateData.limit = updates.limit;
       if (updates.status !== undefined) updateData.status = updates.status;
       if (updates.totalLeadsFound !== undefined) updateData.totalLeadsFound = updates.totalLeadsFound;
@@ -715,6 +1266,7 @@ class DatabaseService {
         category: r.category,
         city: r.city,
         country: r.country || '',
+        mode: (r.mode as LeadGenMode) || 'website',
         limit: r.limit,
         status: r.status as any,
         totalLeadsFound: r.totalLeadsFound,
@@ -801,27 +1353,30 @@ class DatabaseService {
     }
   }
 
-  async countRecentMarketOutreach(city: string, since: string): Promise<number | null> {
+  async countRecentMarketOutreach(city: string, since: string, category?: string): Promise<number | null> {
     await this.init();
     const cityToken = city.trim().toLowerCase().split(',')[0].trim();
+    const categoryToken = category?.trim().toLowerCase() || '';
     const statuses = ['sent', 'contacted', 'replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'];
     if (this.useMemoryFallback || !this.db) {
       return Object.values(this.memoryFallback.leads).filter((lead) => {
         const location = String(lead.raw?.city || '').toLowerCase();
-        return location.includes(cityToken) && new Date(lead.updatedAt).getTime() >= new Date(since).getTime() && statuses.includes(lead.status);
+        const leadCategory = String(lead.raw?.category || '').toLowerCase();
+        return location.includes(cityToken) && (!categoryToken || leadCategory.includes(categoryToken) || categoryToken.includes(leadCategory)) && new Date(lead.updatedAt).getTime() >= new Date(since).getTime() && statuses.includes(lead.status);
       }).length;
     }
     try {
       const result = await this.pool!.query(
         `SELECT COUNT(*)::int AS count FROM leads
          WHERE LOWER(COALESCE(raw->>'city', '')) LIKE $1
+           AND ($4 = '' OR LOWER(COALESCE(raw->>'category', '')) LIKE $4)
            AND updated_at >= $2
            AND status = ANY($3::text[])`,
-        [`%${cityToken}%`, since, statuses]
+        [`%${cityToken}%`, since, statuses, `%${categoryToken}%`]
       );
       return Number(result.rows[0]?.count || 0);
     } catch (err: any) {
-      logger.warn({ err: err.message, city }, 'Market outreach count failed; continuing without saturation block');
+      logger.warn({ err: err.message, city, category }, 'Market outreach count failed; continuing without saturation block');
       return null;
     }
   }
@@ -846,6 +1401,11 @@ class DatabaseService {
         runId: lead.runId,
         placeId,
         status: lead.status,
+        disposition: lead.disposition || null,
+        contactabilityGrade: lead.contactabilityGrade || null,
+        contactRoutes: lead.contactRoutes || null,
+        nextReviewAt: lead.nextReviewAt || null,
+        currentTrigger: lead.currentTrigger || null,
         raw: lead.raw,
         isSynthetic: Boolean(lead.isSynthetic ?? lead.raw?.isSynthetic),
         possibleDuplicateUnresolved,
@@ -854,6 +1414,11 @@ class DatabaseService {
         buyerIntelligence: lead.buyerIntelligence,
         scoring: lead.scoring,
         arbiter: lead.arbiter,
+        mode: (lead as any).mode || undefined,
+        moneyScore: (lead as any).moneyScore,
+        painScore: (lead as any).painScore,
+        signalHarvest: (lead as any).signalHarvest,
+        offerAssessment: (lead as any).offerAssessment,
         yieldScore: lead.yieldScore || lead.raw?.yieldAssessment?.yieldScore || null,
         yieldBand: lead.yieldBand || lead.raw?.yieldAssessment?.yieldBand || null,
         finalScore: lead.finalScore,
@@ -927,6 +1492,192 @@ class DatabaseService {
     } catch (err: any) {
       logger.error({ err: err.message, leadId }, 'Error listing lead truth claims');
       return Object.values(this.memoryFallback.truthClaims).filter((claim) => claim.leadId === leadId);
+    }
+  }
+
+  // --- Lead-Gen Modes: money/pain signals & the offer decider ---
+  async saveLeadSignals(leadId: string, runId: string, mode: LeadGenMode, harvest: SignalHarvestOutput): Promise<void> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      this.memoryFallback.leadSignals[leadId] = harvest.signals.map((signal) => ({ ...signal }));
+      const lead = this.memoryFallback.leads[leadId];
+      if (lead) {
+        (lead as any).mode = mode;
+        (lead as any).moneyScore = harvest.moneyScore;
+        (lead as any).painScore = harvest.painScore;
+        (lead as any).signalHarvest = harvest;
+      }
+      return;
+    }
+    try {
+      // Delete-then-insert keeps the table an exact mirror of the latest harvest:
+      // a re-harvest that emits fewer signals must not leave stale rows behind.
+      await this.pool.query('DELETE FROM lead_signals WHERE lead_id = $1', [leadId]);
+      for (let i = 0; i < harvest.signals.length; i++) {
+        const signal = harvest.signals[i];
+        await this.pool.query(
+          `INSERT INTO lead_signals
+            (id, lead_id, run_id, mode, kind, signal_type, strength, weight, detail, value, source, source_url, observed_at, corroborated, truth_claim_ids)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15::jsonb)
+           ON CONFLICT (id) DO UPDATE SET
+             run_id = EXCLUDED.run_id, mode = EXCLUDED.mode, kind = EXCLUDED.kind, signal_type = EXCLUDED.signal_type,
+             strength = EXCLUDED.strength, weight = EXCLUDED.weight, detail = EXCLUDED.detail, value = EXCLUDED.value,
+             source = EXCLUDED.source, source_url = EXCLUDED.source_url, observed_at = EXCLUDED.observed_at,
+             corroborated = EXCLUDED.corroborated, truth_claim_ids = EXCLUDED.truth_claim_ids`,
+          [`sig_${leadId}_${i}`, leadId, runId, mode, signal.kind, signal.type, signal.strength, signal.weight, signal.detail, JSON.stringify(signal.value ?? null), signal.source, signal.sourceUrl ?? null, signal.observedAt, signal.corroborated, JSON.stringify(signal.truthClaimIds ?? null)]
+        );
+      }
+      await this.pool.query(
+        `UPDATE leads SET mode = $2, money_score = $3, pain_score = $4, signal_harvest = $5::jsonb, updated_at = $6 WHERE id = $1`,
+        [leadId, mode, harvest.moneyScore, harvest.painScore, JSON.stringify(harvest), new Date().toISOString()]
+      );
+    } catch (err: any) {
+      logger.error({ err: err.message, leadId }, 'Error saving lead signals');
+      throw new Error(`Lead signal persistence failed: ${err.message}`);
+    }
+  }
+
+  async getLeadSignals(leadId: string): Promise<HarvestedSignal[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      return (this.memoryFallback.leadSignals[leadId] || []).map((signal) => ({ ...signal }));
+    }
+    try {
+      const result = await this.pool.query(
+        `SELECT kind, signal_type AS "signalType", strength, weight, detail, value, source, source_url AS "sourceUrl", observed_at AS "observedAt", corroborated, truth_claim_ids AS "truthClaimIds"
+         FROM lead_signals WHERE lead_id = $1 ORDER BY weight DESC`,
+        [leadId]
+      );
+      return result.rows.map((row: any) => ({
+        kind: row.kind as HarvestedSignal['kind'],
+        type: row.signalType,
+        strength: row.strength,
+        weight: row.weight,
+        detail: row.detail,
+        value: row.value ?? undefined,
+        source: row.source as HarvestedSignal['source'],
+        sourceUrl: row.sourceUrl,
+        observedAt: row.observedAt,
+        corroborated: row.corroborated,
+        truthClaimIds: row.truthClaimIds ?? undefined,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message, leadId }, 'Error getting lead signals');
+      return (this.memoryFallback.leadSignals[leadId] || []).map((signal) => ({ ...signal }));
+    }
+  }
+
+  async saveOfferAssessment(leadId: string, runId: string, assessment: OfferAssessment): Promise<void> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      this.memoryFallback.offerAssessments[leadId] = { ...assessment };
+      const lead = this.memoryFallback.leads[leadId];
+      if (lead) {
+        (lead as any).mode = assessment.mode;
+        (lead as any).moneyScore = assessment.moneyScore;
+        (lead as any).painScore = assessment.painScore;
+        (lead as any).offerAssessment = assessment;
+      }
+      return;
+    }
+    try {
+      await this.pool.query(
+        `INSERT INTO offer_assessments
+          (id, lead_id, run_id, mode, verdict, offer_tier, primary_offer, pitch_angle, proof_asset_spec, estimated_deal_value, monthly_fee_target, money_score, pain_score, confidence, gate_results, reasoning, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15::jsonb,$16,$17)
+         ON CONFLICT (id) DO UPDATE SET
+           run_id = EXCLUDED.run_id, mode = EXCLUDED.mode, verdict = EXCLUDED.verdict, offer_tier = EXCLUDED.offer_tier,
+           primary_offer = EXCLUDED.primary_offer, pitch_angle = EXCLUDED.pitch_angle, proof_asset_spec = EXCLUDED.proof_asset_spec,
+           estimated_deal_value = EXCLUDED.estimated_deal_value, monthly_fee_target = EXCLUDED.monthly_fee_target,
+           money_score = EXCLUDED.money_score, pain_score = EXCLUDED.pain_score, confidence = EXCLUDED.confidence,
+           gate_results = EXCLUDED.gate_results, reasoning = EXCLUDED.reasoning, created_at = EXCLUDED.created_at`,
+        [`offer_${leadId}`, leadId, runId, assessment.mode, assessment.verdict, assessment.offerTier, assessment.primaryOffer, assessment.pitchAngle, JSON.stringify(assessment.proofAssetSpec ?? null), assessment.estimatedDealValue, assessment.monthlyFeeTarget, assessment.moneyScore, assessment.painScore, assessment.confidence, JSON.stringify(assessment.gateResults ?? []), assessment.reasoning, assessment.assessedAt]
+      );
+      // Persist the full-fidelity assessment (incl. evidenceUsed/assessedAt not in
+      // the table) onto the lead row, and denormalize the scores for fast reads.
+      await this.pool.query(
+        `UPDATE leads SET offer_assessment = $2::jsonb, money_score = $3, pain_score = $4, mode = $5, updated_at = $6 WHERE id = $1`,
+        [leadId, JSON.stringify(assessment), assessment.moneyScore, assessment.painScore, assessment.mode, new Date().toISOString()]
+      );
+    } catch (err: any) {
+      logger.error({ err: err.message, leadId }, 'Error saving offer assessment');
+      throw new Error(`Offer assessment persistence failed: ${err.message}`);
+    }
+  }
+
+  async getOfferAssessment(leadId: string): Promise<OfferAssessment | null> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      return this.memoryFallback.offerAssessments[leadId] || null;
+    }
+    try {
+      // Read from leads.offer_assessment for full fidelity — the offer_assessments
+      // table intentionally omits evidenceUsed/assessedAt.
+      const result = await this.pool.query('SELECT offer_assessment AS "offerAssessment" FROM leads WHERE id = $1 LIMIT 1', [leadId]);
+      const value = result.rows[0]?.offerAssessment;
+      return (value as OfferAssessment) || null;
+    } catch (err: any) {
+      logger.error({ err: err.message, leadId }, 'Error getting offer assessment');
+      return this.memoryFallback.offerAssessments[leadId] || null;
+    }
+  }
+
+  async getRunCandidatesForCohort(runId: string): Promise<RawLeadData[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      return Object.values(this.memoryFallback.leads).filter((lead) => lead.runId === runId).map((lead) => lead.raw);
+    }
+    try {
+      const result = await this.pool.query('SELECT raw FROM leads WHERE run_id = $1', [runId]);
+      return result.rows.map((row: any) => row.raw as RawLeadData);
+    } catch (err: any) {
+      logger.error({ err: err.message, runId }, 'Error getting run candidates for cohort');
+      return Object.values(this.memoryFallback.leads).filter((lead) => lead.runId === runId).map((lead) => lead.raw);
+    }
+  }
+
+  async getModeMetrics(filters: { since?: string } = {}): Promise<Array<{ mode: LeadGenMode; total: number; qualified: number; contacted: number; replied: number; booked: number; closed: number }>> {
+    await this.init();
+    const MODES: LeadGenMode[] = ['website', 'ai_agent', 'instagram', 'facebook', 'reviews'];
+    const buckets: Record<LeadGenMode, { mode: LeadGenMode; total: number; qualified: number; contacted: number; replied: number; booked: number; closed: number }> =
+      Object.fromEntries(MODES.map((mode) => [mode, { mode, total: 0, qualified: 0, contacted: 0, replied: 0, booked: 0, closed: 0 }])) as Record<LeadGenMode, { mode: LeadGenMode; total: number; qualified: number; contacted: number; replied: number; booked: number; closed: number }>;
+
+    // Predicates mirror the ungrouped sales metrics in server.ts, verbatim.
+    const tally = (mode: LeadGenMode, status: string, finalScore: number | null | undefined, contactedAt: string | null | undefined) => {
+      const bucket = buckets[mode] || buckets.website;
+      bucket.total += 1;
+      if ((finalScore ?? 0) >= 60 && !['rejected', 'failed', 'verification_required'].includes(status)) bucket.qualified += 1;
+      if (Boolean(contactedAt) || ['sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'].includes(status)) bucket.contacted += 1;
+      if (['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(status)) bucket.replied += 1;
+      if (['meeting_booked', 'proposal_sent', 'won'].includes(status)) bucket.booked += 1;
+      if (status === 'won') bucket.closed += 1;
+    };
+
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      for (const lead of Object.values(this.memoryFallback.leads)) {
+        if (filters.since && lead.createdAt < filters.since) continue;
+        const mode = ((lead as any).mode as LeadGenMode) || this.memoryFallback.runs[lead.runId]?.mode || 'website';
+        tally(mode, lead.status, lead.finalScore, lead.salesOutcome?.contactedAt);
+      }
+      return MODES.map((mode) => buckets[mode]);
+    }
+    try {
+      const params: any[] = [];
+      let where = '';
+      if (filters.since) { params.push(filters.since); where = 'WHERE l.created_at >= $1'; }
+      // Legacy null-mode leads attribute to the run's mode, else the default 'website'.
+      const result = await this.pool.query(
+        `SELECT COALESCE(l.mode, r.mode, 'website') AS mode, l.status AS status, l.final_score AS "finalScore", l.sales_outcome AS "salesOutcome"
+         FROM leads l JOIN runs r ON l.run_id = r.id ${where}`,
+        params
+      );
+      for (const row of result.rows) {
+        tally((row.mode as LeadGenMode) || 'website', row.status, row.finalScore, row.salesOutcome?.contactedAt ?? null);
+      }
+      return MODES.map((mode) => buckets[mode]);
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error computing mode metrics');
+      return MODES.map((mode) => buckets[mode]);
     }
   }
 
@@ -1276,6 +2027,11 @@ class DatabaseService {
         runId: l.runId,
         placeId: l.placeId || l.raw?.placeId || undefined,
         status: l.status as LeadStatus,
+        disposition: (l as any).disposition || undefined,
+        contactabilityGrade: (l as any).contactabilityGrade || undefined,
+        contactRoutes: (l as any).contactRoutes || undefined,
+        nextReviewAt: (l as any).nextReviewAt || null,
+        currentTrigger: (l as any).currentTrigger || null,
         raw: l.raw,
         isSynthetic: l.isSynthetic,
         categoryUnverified: Boolean(l.raw?.categoryUnverified),
@@ -1291,6 +2047,11 @@ class DatabaseService {
         buyerIntelligence: l.buyerIntelligence || undefined,
         scoring: l.scoring || undefined,
         arbiter: l.arbiter || undefined,
+        mode: (l.mode as LeadGenMode) || undefined,
+        moneyScore: l.moneyScore ?? undefined,
+        painScore: l.painScore ?? undefined,
+        signalHarvest: l.signalHarvest || undefined,
+        offerAssessment: l.offerAssessment || undefined,
         finalScore: l.finalScore !== null ? l.finalScore : undefined,
         tier: (l.tier as any) || undefined,
         priority: (l.priority as any) || l.scoring?.priority || undefined,
@@ -1348,6 +2109,11 @@ class DatabaseService {
       if (updates.buyerIntelligence !== undefined) updateData.buyerIntelligence = updates.buyerIntelligence;
       if (updates.scoring !== undefined) updateData.scoring = updates.scoring;
       if (updates.arbiter !== undefined) updateData.arbiter = updates.arbiter;
+      if ((updates as any).mode !== undefined) updateData.mode = (updates as any).mode;
+      if ((updates as any).moneyScore !== undefined) updateData.moneyScore = (updates as any).moneyScore;
+      if ((updates as any).painScore !== undefined) updateData.painScore = (updates as any).painScore;
+      if ((updates as any).signalHarvest !== undefined) updateData.signalHarvest = (updates as any).signalHarvest;
+      if ((updates as any).offerAssessment !== undefined) updateData.offerAssessment = (updates as any).offerAssessment;
       if (updates.finalScore !== undefined) updateData.finalScore = updates.finalScore;
       if (updates.tier !== undefined) updateData.tier = updates.tier;
       if (updates.priority !== undefined) updateData.priority = updates.priority;
@@ -1361,6 +2127,11 @@ class DatabaseService {
       if (updates.deliveryAttemptKey !== undefined) updateData.deliveryAttemptKey = updates.deliveryAttemptKey;
       if (updates.rejectedAt !== undefined) updateData.rejectedAt = updates.rejectedAt;
       if (updates.errorMessage !== undefined) updateData.errorMessage = updates.errorMessage;
+      if (updates.disposition !== undefined) updateData.disposition = updates.disposition;
+      if (updates.contactabilityGrade !== undefined) updateData.contactabilityGrade = updates.contactabilityGrade;
+      if (updates.contactRoutes !== undefined) updateData.contactRoutes = updates.contactRoutes;
+      if (updates.nextReviewAt !== undefined) updateData.nextReviewAt = updates.nextReviewAt;
+      if (updates.currentTrigger !== undefined) updateData.currentTrigger = updates.currentTrigger;
 
       await this.db.update(leads).set(updateData).where(eq(leads.id, leadId));
       return await this.getLead(leadId);
@@ -1888,6 +2659,11 @@ class DatabaseService {
         runId: l.runId,
         placeId: l.placeId || l.raw?.placeId || undefined,
         status: l.status as LeadStatus,
+        disposition: (l as any).disposition || undefined,
+        contactabilityGrade: (l as any).contactabilityGrade || undefined,
+        contactRoutes: (l as any).contactRoutes || undefined,
+        nextReviewAt: (l as any).nextReviewAt || null,
+        currentTrigger: (l as any).currentTrigger || null,
         raw: l.raw,
         isSynthetic: l.isSynthetic,
         categoryUnverified: Boolean(l.raw?.categoryUnverified),
@@ -1952,6 +2728,30 @@ class DatabaseService {
       [leadId]
     );
     return result.rows[0] || null;
+  }
+
+  async getTemporalReviewCounts(leadId: string, limit = 12): Promise<number[]> {
+    await this.init();
+    const safeLimit = Math.max(2, Math.min(limit, 50));
+    if (this.useMemoryFallback || !this.pool) {
+      return this.memoryFallback.temporalSnapshots
+        .filter((snapshot) => snapshot.leadId === leadId)
+        .sort((a, b) => Date.parse(a.capturedAt) - Date.parse(b.capturedAt))
+        .slice(-safeLimit)
+        .map((snapshot) => Number((snapshot.facts as Record<string, unknown>).reviewCount))
+        .filter((count) => Number.isFinite(count));
+    }
+    const result = await this.pool.query(
+      `SELECT facts->>'reviewCount' AS review_count
+       FROM temporal_snapshots
+       WHERE lead_id = $1 AND facts ? 'reviewCount'
+       ORDER BY captured_at DESC LIMIT $2`,
+      [leadId, safeLimit]
+    );
+    return result.rows
+      .reverse()
+      .map((row) => Number(row.review_count))
+      .filter((count) => Number.isFinite(count));
   }
 
   async createTemporalTrigger(trigger: TemporalTrigger): Promise<TemporalTrigger> {
@@ -2099,11 +2899,3652 @@ class DatabaseService {
     }
   }
 
+  // ==========================================================================
+  // Multi-Tenant Client Layer & Grounded Conversation Engine Methods
+  // Tenant-isolation invariant: All client-scoped queries require clientId parameter
+  // ==========================================================================
+
+  async createClient(data: Omit<ClientRecord, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; isDemo?: boolean }): Promise<ClientRecord & { isDemo?: boolean }> {
+    await this.init();
+    const id = data.id || `cli_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const isDemo = data.isDemo ?? false;
+    const record: ClientRecord & { isDemo?: boolean } = {
+      ...data,
+      id,
+      isDemo,
+      planTier: data.planTier || null,
+      monthlyFee: data.monthlyFee ?? null,
+      sourceLeadId: data.sourceLeadId || null,
+      escalationPhone: data.escalationPhone || null,
+      escalationEmail: data.escalationEmail || null,
+      businessHours: data.businessHours || null,
+      notes: data.notes || null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.clients[id] = record as any;
+      return record;
+    }
+
+    try {
+      await this.db.insert(clients).values({
+        id: record.id,
+        businessName: record.businessName,
+        category: record.category,
+        city: record.city,
+        country: record.country,
+        timezone: record.timezone,
+        locale: record.locale,
+        status: record.status,
+        planTier: record.planTier,
+        monthlyFee: record.monthlyFee,
+        agentMode: record.agentMode,
+        sourceLeadId: record.sourceLeadId,
+        escalationPhone: record.escalationPhone,
+        escalationEmail: record.escalationEmail,
+        businessHours: record.businessHours,
+        notes: record.notes,
+        isDemo: isDemo,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId: id }, 'Error creating client in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create client', err);
+      this.memoryFallback.clients[id] = record as any;
+      return record;
+    }
+  }
+
+  async getClient(clientId: string, options?: { includeDemo?: boolean }): Promise<(ClientRecord & { isDemo?: boolean }) | null> {
+    // Tenant-isolation invariant: Lookup by primary key clientId
+    await this.init();
+    if (!clientId) return null;
+    if (this.useMemoryFallback || !this.db) {
+      const c = (this.memoryFallback.clients[clientId] as any) || null;
+      if (!c) return null;
+      if (!options?.includeDemo && c.isDemo) return null;
+      return c;
+    }
+
+    try {
+      const rows = await this.db.select().from(clients).where(eq(clients.id, clientId)).limit(1);
+      if (rows.length === 0) {
+        const fallback = (this.memoryFallback.clients[clientId] as any) || null;
+        if (!fallback || (!options?.includeDemo && fallback.isDemo)) return null;
+        return fallback;
+      }
+      const r = rows[0];
+      if (!options?.includeDemo && r.isDemo) return null;
+      return {
+        id: r.id,
+        businessName: r.businessName,
+        category: r.category,
+        city: r.city,
+        country: r.country,
+        timezone: r.timezone,
+        locale: r.locale as any,
+        status: r.status as any,
+        planTier: r.planTier as any,
+        monthlyFee: r.monthlyFee,
+        agentMode: r.agentMode as any,
+        sourceLeadId: r.sourceLeadId,
+        escalationPhone: r.escalationPhone,
+        escalationEmail: r.escalationEmail,
+        businessHours: r.businessHours,
+        notes: r.notes,
+        isDemo: r.isDemo,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error getting client from PostgreSQL');
+      const c = (this.memoryFallback.clients[clientId] as any) || null;
+      if (!c) return null;
+      if (!options?.includeDemo && c.isDemo) return null;
+      return c;
+    }
+  }
+
+  async updateClient(clientId: string, data: Partial<ClientRecord & { isDemo?: boolean }>): Promise<ClientRecord | null> {
+    // Tenant-isolation invariant: Scoped by clientId
+    await this.init();
+    const existing = await this.getClient(clientId, { includeDemo: true });
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const updated: ClientRecord & { isDemo?: boolean } = {
+      ...existing,
+      ...data,
+      id: clientId,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.clients[clientId] = updated as any;
+      return updated;
+    }
+
+    try {
+      await this.db
+        .update(clients)
+        .set({
+          businessName: updated.businessName,
+          category: updated.category,
+          city: updated.city,
+          country: updated.country,
+          timezone: updated.timezone,
+          locale: updated.locale,
+          status: updated.status,
+          planTier: updated.planTier,
+          monthlyFee: updated.monthlyFee,
+          agentMode: updated.agentMode,
+          sourceLeadId: updated.sourceLeadId,
+          escalationPhone: updated.escalationPhone,
+          escalationEmail: updated.escalationEmail,
+          businessHours: updated.businessHours,
+          notes: updated.notes,
+          isDemo: updated.isDemo ?? existing.isDemo,
+          updatedAt: now,
+        })
+        .where(eq(clients.id, clientId));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error updating client in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update client', err);
+      this.memoryFallback.clients[clientId] = updated as any;
+      return updated;
+    }
+  }
+
+  async listClients(filters?: { status?: ClientStatus; includeDemo?: boolean }): Promise<(ClientRecord & { isDemo?: boolean })[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.clients) as (ClientRecord & { isDemo?: boolean })[];
+      if (!filters?.includeDemo) list = list.filter((c) => !c.isDemo);
+      if (filters?.status) list = list.filter((c) => c.status === filters.status);
+      return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
+
+    try {
+      const conditions = [];
+      if (!filters?.includeDemo) conditions.push(eq(clients.isDemo, false));
+      if (filters?.status) conditions.push(eq(clients.status, filters.status));
+
+      const query = conditions.length > 0
+        ? this.db.select().from(clients).where(and(...conditions)).orderBy(desc(clients.createdAt))
+        : this.db.select().from(clients).orderBy(desc(clients.createdAt));
+
+      const rows = await query;
+      if (rows.length === 0) {
+        let fallback = Object.values(this.memoryFallback.clients) as (ClientRecord & { isDemo?: boolean })[];
+        if (!filters?.includeDemo) fallback = fallback.filter((c) => !c.isDemo);
+        if (filters?.status) fallback = fallback.filter((c) => c.status === filters.status);
+        if (fallback.length) return fallback.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      }
+      return rows.map((r) => ({
+        id: r.id,
+        businessName: r.businessName,
+        category: r.category,
+        city: r.city,
+        country: r.country,
+        timezone: r.timezone,
+        locale: r.locale as any,
+        status: r.status as any,
+        planTier: r.planTier as any,
+        monthlyFee: r.monthlyFee,
+        agentMode: r.agentMode as any,
+        sourceLeadId: r.sourceLeadId,
+        escalationPhone: r.escalationPhone,
+        escalationEmail: r.escalationEmail,
+        businessHours: r.businessHours,
+        notes: r.notes,
+        isDemo: r.isDemo,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error listing clients from PostgreSQL');
+      let list = Object.values(this.memoryFallback.clients) as (ClientRecord & { isDemo?: boolean })[];
+      if (!filters?.includeDemo) list = list.filter((c) => !c.isDemo);
+      if (filters?.status) list = list.filter((c) => c.status === filters.status);
+      return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
+  }
+
+  // --- Client Channels ---
+  async createClientChannel(
+    clientId: string,
+    data: Omit<ClientChannelRecord, 'id' | 'clientId' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ): Promise<ClientChannelRecord> {
+    // Tenant-isolation invariant: Created under verified clientId
+    await this.init();
+    const id = data.id || `chan_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: ClientChannelRecord = {
+      ...data,
+      id,
+      clientId,
+      displayName: data.displayName || null,
+      webhookVerifyToken: data.webhookVerifyToken || null,
+      status: data.status || 'pending',
+      lastInboundAt: data.lastInboundAt || null,
+      lastOutboundAt: data.lastOutboundAt || null,
+      lastErrorAt: data.lastErrorAt || null,
+      lastError: data.lastError || null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.clientChannels[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(clientChannels).values({
+        id: record.id,
+        clientId: record.clientId,
+        platform: record.platform,
+        externalId: record.externalId,
+        displayName: record.displayName,
+        credentialsEncrypted: record.credentialsEncrypted,
+        webhookVerifyToken: record.webhookVerifyToken,
+        status: record.status,
+        lastInboundAt: record.lastInboundAt,
+        lastOutboundAt: record.lastOutboundAt,
+        lastErrorAt: record.lastErrorAt,
+        lastError: record.lastError,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, channelId: id }, 'Error creating client channel in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create client channel', err);
+      this.memoryFallback.clientChannels[id] = record;
+      return record;
+    }
+  }
+
+  async getClientChannel(clientId: string, channelId: string): Promise<ClientChannelRecord | null> {
+    // Tenant-isolation invariant: Where clientId and channelId
+    await this.init();
+    if (!clientId || !channelId) return null;
+    if (this.useMemoryFallback || !this.db) {
+      const ch = this.memoryFallback.clientChannels[channelId];
+      return ch && ch.clientId === clientId ? ch : null;
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(clientChannels)
+        .where(and(eq(clientChannels.clientId, clientId), eq(clientChannels.id, channelId)))
+        .limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        clientId: r.clientId,
+        platform: r.platform as any,
+        externalId: r.externalId,
+        displayName: r.displayName,
+        credentialsEncrypted: r.credentialsEncrypted,
+        webhookVerifyToken: r.webhookVerifyToken,
+        status: r.status as any,
+        lastInboundAt: r.lastInboundAt,
+        lastOutboundAt: r.lastOutboundAt,
+        lastErrorAt: r.lastErrorAt,
+        lastError: r.lastError,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, channelId }, 'Error getting client channel from PostgreSQL');
+      const ch = this.memoryFallback.clientChannels[channelId];
+      return ch && ch.clientId === clientId ? ch : null;
+    }
+  }
+
+  async getClientChannels(clientId: string): Promise<ClientChannelRecord[]> {
+    // Tenant-isolation invariant: Where clientId
+    await this.init();
+    if (!clientId) return [];
+    if (this.useMemoryFallback || !this.db) {
+      return Object.values(this.memoryFallback.clientChannels).filter((c) => c.clientId === clientId);
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(clientChannels)
+        .where(eq(clientChannels.clientId, clientId))
+        .orderBy(desc(clientChannels.createdAt));
+      return rows.map((r) => ({
+        id: r.id,
+        clientId: r.clientId,
+        platform: r.platform as any,
+        externalId: r.externalId,
+        displayName: r.displayName,
+        credentialsEncrypted: r.credentialsEncrypted,
+        webhookVerifyToken: r.webhookVerifyToken,
+        status: r.status as any,
+        lastInboundAt: r.lastInboundAt,
+        lastOutboundAt: r.lastOutboundAt,
+        lastErrorAt: r.lastErrorAt,
+        lastError: r.lastError,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing client channels from PostgreSQL');
+      return Object.values(this.memoryFallback.clientChannels).filter((c) => c.clientId === clientId);
+    }
+  }
+
+  async updateClientChannel(
+    clientId: string,
+    channelId: string,
+    data: Partial<ClientChannelRecord>
+  ): Promise<ClientChannelRecord | null> {
+    // Tenant-isolation invariant: Where clientId and channelId
+    await this.init();
+    const existing = await this.getClientChannel(clientId, channelId);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const updated: ClientChannelRecord = {
+      ...existing,
+      ...data,
+      id: channelId,
+      clientId,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.clientChannels[channelId] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db
+        .update(clientChannels)
+        .set({
+          platform: updated.platform,
+          externalId: updated.externalId,
+          displayName: updated.displayName,
+          credentialsEncrypted: updated.credentialsEncrypted,
+          webhookVerifyToken: updated.webhookVerifyToken,
+          status: updated.status,
+          lastInboundAt: updated.lastInboundAt,
+          lastOutboundAt: updated.lastOutboundAt,
+          lastErrorAt: updated.lastErrorAt,
+          lastError: updated.lastError,
+          updatedAt: now,
+        })
+        .where(and(eq(clientChannels.clientId, clientId), eq(clientChannels.id, channelId)));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, channelId }, 'Error updating client channel in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update client channel', err);
+      this.memoryFallback.clientChannels[channelId] = updated;
+      return updated;
+    }
+  }
+
+  async resolveChannelByExternalId(
+    platform: ChannelPlatform,
+    externalId: string
+  ): Promise<{ channel: ClientChannelRecord; client: ClientRecord } | null> {
+    // Global platform lookup using the unique index (platform, externalId)
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      const ch = Object.values(this.memoryFallback.clientChannels).find(
+        (c) => c.platform === platform && c.externalId === externalId
+      );
+      if (!ch) return null;
+      const cl = this.memoryFallback.clients[ch.clientId];
+      if (!cl) return null;
+      return { channel: ch, client: cl };
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(clientChannels)
+        .where(and(eq(clientChannels.platform, platform), eq(clientChannels.externalId, externalId)))
+        .limit(1);
+      if (rows.length === 0) return null;
+      const chRow = rows[0];
+      const channel: ClientChannelRecord = {
+        id: chRow.id,
+        clientId: chRow.clientId,
+        platform: chRow.platform as any,
+        externalId: chRow.externalId,
+        displayName: chRow.displayName,
+        credentialsEncrypted: chRow.credentialsEncrypted,
+        webhookVerifyToken: chRow.webhookVerifyToken,
+        status: chRow.status as any,
+        lastInboundAt: chRow.lastInboundAt,
+        lastOutboundAt: chRow.lastOutboundAt,
+        lastErrorAt: chRow.lastErrorAt,
+        lastError: chRow.lastError,
+        createdAt: chRow.createdAt,
+        updatedAt: chRow.updatedAt,
+      };
+
+      const client = await this.getClient(channel.clientId);
+      if (!client) return null;
+      return { channel, client };
+    } catch (err: any) {
+      logger.error({ err: err.message, platform, externalId }, 'Error resolving channel by external ID');
+      const ch = Object.values(this.memoryFallback.clientChannels).find(
+        (c) => c.platform === platform && c.externalId === externalId
+      );
+      if (!ch) return null;
+      const cl = this.memoryFallback.clients[ch.clientId];
+      if (!cl) return null;
+      return { channel: ch, client: cl };
+    }
+  }
+
+  // --- Client Services (Single Source of Truth for Prices) ---
+  async createClientService(
+    clientId: string,
+    data: Omit<ClientServiceRecord, 'id' | 'clientId' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ): Promise<ClientServiceRecord> {
+    // Tenant-isolation invariant: Created under verified clientId
+    await this.init();
+    const id = data.id || `svc_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: ClientServiceRecord = {
+      ...data,
+      id,
+      clientId,
+      description: data.description || null,
+      price: data.price ?? null,
+      currency: data.currency || 'USD',
+      depositRequired: data.depositRequired ?? null,
+      isActive: data.isActive ?? true,
+      sortOrder: data.sortOrder ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.clientServices[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(clientServices).values({
+        id: record.id,
+        clientId: record.clientId,
+        name: record.name,
+        description: record.description,
+        durationMinutes: record.durationMinutes,
+        price: record.price,
+        currency: record.currency,
+        depositRequired: record.depositRequired,
+        isActive: record.isActive,
+        sortOrder: record.sortOrder,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, serviceId: id }, 'Error creating client service in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create client service', err);
+      this.memoryFallback.clientServices[id] = record;
+      return record;
+    }
+  }
+
+  async getClientServices(clientId: string, activeOnly = false): Promise<ClientServiceRecord[]> {
+    // Tenant-isolation invariant: Scoped to clientId
+    await this.init();
+    if (!clientId) return [];
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.clientServices).filter((s) => s.clientId === clientId);
+      if (activeOnly) list = list.filter((s) => s.isActive);
+      return list.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+    }
+
+    try {
+      const query = activeOnly
+        ? this.db
+            .select()
+            .from(clientServices)
+            .where(and(eq(clientServices.clientId, clientId), eq(clientServices.isActive, true)))
+            .orderBy(clientServices.sortOrder)
+        : this.db
+            .select()
+            .from(clientServices)
+            .where(eq(clientServices.clientId, clientId))
+            .orderBy(clientServices.sortOrder);
+      const rows = await query;
+      if (rows.length === 0) {
+        let fallback = Object.values(this.memoryFallback.clientServices).filter((s) => s.clientId === clientId);
+        if (activeOnly) fallback = fallback.filter((s) => s.isActive);
+        if (fallback.length) return fallback.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+      }
+      return rows.map((r) => ({
+        id: r.id,
+        clientId: r.clientId,
+        name: r.name,
+        description: r.description,
+        durationMinutes: r.durationMinutes,
+        price: r.price,
+        currency: r.currency,
+        depositRequired: r.depositRequired,
+        isActive: r.isActive,
+        sortOrder: r.sortOrder,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing client services from PostgreSQL');
+      let list = Object.values(this.memoryFallback.clientServices).filter((s) => s.clientId === clientId);
+      if (activeOnly) list = list.filter((s) => s.isActive);
+      return list;
+    }
+  }
+
+  async getClientService(clientId: string, serviceId: string): Promise<ClientServiceRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and serviceId
+    await this.init();
+    if (!clientId || !serviceId) return null;
+    if (this.useMemoryFallback || !this.db) {
+      const svc = this.memoryFallback.clientServices[serviceId];
+      return svc && svc.clientId === clientId ? svc : null;
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(clientServices)
+        .where(and(eq(clientServices.clientId, clientId), eq(clientServices.id, serviceId)))
+        .limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        clientId: r.clientId,
+        name: r.name,
+        description: r.description,
+        durationMinutes: r.durationMinutes,
+        price: r.price,
+        currency: r.currency,
+        depositRequired: r.depositRequired,
+        isActive: r.isActive,
+        sortOrder: r.sortOrder,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, serviceId }, 'Error getting client service from PostgreSQL');
+      const svc = this.memoryFallback.clientServices[serviceId];
+      return svc && svc.clientId === clientId ? svc : null;
+    }
+  }
+
+  async updateClientService(
+    clientId: string,
+    serviceId: string,
+    data: Partial<ClientServiceRecord>
+  ): Promise<ClientServiceRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and serviceId
+    await this.init();
+    const existing = await this.getClientService(clientId, serviceId);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const updated: ClientServiceRecord = {
+      ...existing,
+      ...data,
+      id: serviceId,
+      clientId,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.clientServices[serviceId] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db
+        .update(clientServices)
+        .set({
+          name: updated.name,
+          description: updated.description,
+          durationMinutes: updated.durationMinutes,
+          price: updated.price,
+          currency: updated.currency,
+          depositRequired: updated.depositRequired,
+          isActive: updated.isActive,
+          sortOrder: updated.sortOrder,
+          updatedAt: now,
+        })
+        .where(and(eq(clientServices.clientId, clientId), eq(clientServices.id, serviceId)));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, serviceId }, 'Error updating client service in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update client service', err);
+      this.memoryFallback.clientServices[serviceId] = updated;
+      return updated;
+    }
+  }
+
+  async deleteClientService(clientId: string, serviceId: string): Promise<boolean> {
+    // Tenant-isolation invariant: Scoped to clientId and serviceId
+    await this.init();
+    const existing = await this.getClientService(clientId, serviceId);
+    if (!existing) return false;
+
+    if (this.useMemoryFallback || !this.db) {
+      delete this.memoryFallback.clientServices[serviceId];
+      return true;
+    }
+
+    try {
+      await this.db
+        .delete(clientServices)
+        .where(and(eq(clientServices.clientId, clientId), eq(clientServices.id, serviceId)));
+      return true;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, serviceId }, 'Error deleting client service in PostgreSQL');
+      return false;
+    }
+  }
+
+  // --- Client Resources ---
+  async createClientResource(
+    clientId: string,
+    data: Omit<ClientResourceRecord, 'id' | 'clientId' | 'createdAt'> & { id?: string }
+  ): Promise<ClientResourceRecord> {
+    // Tenant-isolation invariant: Scoped to clientId
+    await this.init();
+    const id = data.id || `res_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: ClientResourceRecord = {
+      ...data,
+      id,
+      clientId,
+      workingHours: data.workingHours || null,
+      isActive: data.isActive ?? true,
+      createdAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.clientResources[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(clientResources).values({
+        id: record.id,
+        clientId: record.clientId,
+        name: record.name,
+        type: record.type,
+        workingHours: record.workingHours,
+        isActive: record.isActive,
+        createdAt: record.createdAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, resourceId: id }, 'Error creating client resource in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create client resource', err);
+      this.memoryFallback.clientResources[id] = record;
+      return record;
+    }
+  }
+
+  async getClientResources(clientId: string, activeOnly = false): Promise<ClientResourceRecord[]> {
+    // Tenant-isolation invariant: Scoped to clientId
+    await this.init();
+    if (!clientId) return [];
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.clientResources).filter((r) => r.clientId === clientId);
+      if (activeOnly) list = list.filter((r) => r.isActive);
+      return list;
+    }
+
+    try {
+      const query = activeOnly
+        ? this.db
+            .select()
+            .from(clientResources)
+            .where(and(eq(clientResources.clientId, clientId), eq(clientResources.isActive, true)))
+        : this.db.select().from(clientResources).where(eq(clientResources.clientId, clientId));
+      const rows = await query;
+      return rows.map((r) => ({
+        id: r.id,
+        clientId: r.clientId,
+        name: r.name,
+        type: r.type as any,
+        workingHours: r.workingHours,
+        isActive: r.isActive,
+        createdAt: r.createdAt,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing client resources from PostgreSQL');
+      let list = Object.values(this.memoryFallback.clientResources).filter((r) => r.clientId === clientId);
+      if (activeOnly) list = list.filter((r) => r.isActive);
+      return list;
+    }
+  }
+
+  async getClientResource(clientId: string, resourceId: string): Promise<ClientResourceRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and resourceId
+    await this.init();
+    if (!clientId || !resourceId) return null;
+    if (this.useMemoryFallback || !this.db) {
+      const res = this.memoryFallback.clientResources[resourceId];
+      return res && res.clientId === clientId ? res : null;
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(clientResources)
+        .where(and(eq(clientResources.clientId, clientId), eq(clientResources.id, resourceId)))
+        .limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        clientId: r.clientId,
+        name: r.name,
+        type: r.type as any,
+        workingHours: r.workingHours,
+        isActive: r.isActive,
+        createdAt: r.createdAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, resourceId }, 'Error getting client resource from PostgreSQL');
+      const res = this.memoryFallback.clientResources[resourceId];
+      return res && res.clientId === clientId ? res : null;
+    }
+  }
+
+  async updateClientResource(
+    clientId: string,
+    resourceId: string,
+    data: Partial<ClientResourceRecord>
+  ): Promise<ClientResourceRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and resourceId
+    await this.init();
+    const existing = await this.getClientResource(clientId, resourceId);
+    if (!existing) return null;
+
+    const updated: ClientResourceRecord = {
+      ...existing,
+      ...data,
+      id: resourceId,
+      clientId,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.clientResources[resourceId] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db
+        .update(clientResources)
+        .set({
+          name: updated.name,
+          type: updated.type,
+          workingHours: updated.workingHours,
+          isActive: updated.isActive,
+        })
+        .where(and(eq(clientResources.clientId, clientId), eq(clientResources.id, resourceId)));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, resourceId }, 'Error updating client resource in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update client resource', err);
+      this.memoryFallback.clientResources[resourceId] = updated;
+      return updated;
+    }
+  }
+
+  // --- Client Knowledge Base ---
+  async createClientKnowledge(
+    clientId: string,
+    data: Omit<ClientKnowledgeRecord, 'id' | 'clientId' | 'version' | 'createdAt' | 'updatedAt'> & {
+      id?: string;
+      version?: number;
+    }
+  ): Promise<ClientKnowledgeRecord> {
+    // Tenant-isolation invariant: Created under verified clientId
+    await this.init();
+    const id = data.id || `kb_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: ClientKnowledgeRecord = {
+      ...data,
+      id,
+      clientId,
+      title: data.title || null,
+      structured: data.structured || null,
+      language: data.language || 'ur',
+      isActive: data.isActive ?? true,
+      version: data.version || 1,
+      embedding: data.embedding || null,
+      embeddingModel: data.embeddingModel || null,
+      sourceType: data.sourceType || 'operator',
+      updatedBy: data.updatedBy || null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.clientKnowledge[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(clientKnowledge).values({
+        id: record.id,
+        clientId: record.clientId,
+        kind: record.kind,
+        title: record.title,
+        body: record.body,
+        structured: record.structured,
+        language: record.language,
+        isActive: record.isActive,
+        version: record.version,
+        embedding: record.embedding as any,
+        embeddingModel: record.embeddingModel,
+        sourceType: record.sourceType,
+        updatedBy: record.updatedBy,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, knowledgeId: id }, 'Error creating client knowledge in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create client knowledge', err);
+      this.memoryFallback.clientKnowledge[id] = record;
+      return record;
+    }
+  }
+
+  async getClientKnowledgeList(
+    clientId: string,
+    filters?: { kind?: KnowledgeKind; activeOnly?: boolean }
+  ): Promise<ClientKnowledgeRecord[]> {
+    // Tenant-isolation invariant: Scoped to clientId
+    await this.init();
+    if (!clientId) return [];
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.clientKnowledge).filter((k) => k.clientId === clientId);
+      if (filters?.kind) list = list.filter((k) => k.kind === filters.kind);
+      if (filters?.activeOnly) list = list.filter((k) => k.isActive);
+      return list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    }
+
+    try {
+      let conditions = [eq(clientKnowledge.clientId, clientId)];
+      if (filters?.kind) conditions.push(eq(clientKnowledge.kind, filters.kind));
+      if (filters?.activeOnly) conditions.push(eq(clientKnowledge.isActive, true));
+
+      const rows = await this.db
+        .select()
+        .from(clientKnowledge)
+        .where(and(...conditions))
+        .orderBy(desc(clientKnowledge.updatedAt));
+
+      return rows.map((r) => ({
+        id: r.id,
+        clientId: r.clientId,
+        kind: r.kind as any,
+        title: r.title,
+        body: r.body,
+        structured: r.structured as any,
+        language: r.language as any,
+        isActive: r.isActive,
+        version: r.version,
+        embedding: (r.embedding as any) || null,
+        embeddingModel: r.embeddingModel,
+        sourceType: r.sourceType as any,
+        updatedBy: r.updatedBy,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing client knowledge from PostgreSQL');
+      let list = Object.values(this.memoryFallback.clientKnowledge).filter((k) => k.clientId === clientId);
+      if (filters?.kind) list = list.filter((k) => k.kind === filters.kind);
+      if (filters?.activeOnly) list = list.filter((k) => k.isActive);
+      return list;
+    }
+  }
+
+  async getClientKnowledge(clientId: string, knowledgeId: string): Promise<ClientKnowledgeRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and knowledgeId
+    await this.init();
+    if (!clientId || !knowledgeId) return null;
+    if (this.useMemoryFallback || !this.db) {
+      const kb = this.memoryFallback.clientKnowledge[knowledgeId];
+      return kb && kb.clientId === clientId ? kb : null;
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(clientKnowledge)
+        .where(and(eq(clientKnowledge.clientId, clientId), eq(clientKnowledge.id, knowledgeId)))
+        .limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        clientId: r.clientId,
+        kind: r.kind as any,
+        title: r.title,
+        body: r.body,
+        structured: r.structured as any,
+        language: r.language as any,
+        isActive: r.isActive,
+        version: r.version,
+        embedding: (r.embedding as any) || null,
+        embeddingModel: r.embeddingModel,
+        sourceType: r.sourceType as any,
+        updatedBy: r.updatedBy,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, knowledgeId }, 'Error getting client knowledge from PostgreSQL');
+      const kb = this.memoryFallback.clientKnowledge[knowledgeId];
+      return kb && kb.clientId === clientId ? kb : null;
+    }
+  }
+
+  async updateClientKnowledge(
+    clientId: string,
+    knowledgeId: string,
+    data: Partial<ClientKnowledgeRecord>
+  ): Promise<ClientKnowledgeRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and knowledgeId
+    await this.init();
+    const existing = await this.getClientKnowledge(clientId, knowledgeId);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const updated: ClientKnowledgeRecord = {
+      ...existing,
+      ...data,
+      id: knowledgeId,
+      clientId,
+      version: (existing.version || 1) + 1,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.clientKnowledge[knowledgeId] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db
+        .update(clientKnowledge)
+        .set({
+          kind: updated.kind,
+          title: updated.title,
+          body: updated.body,
+          structured: updated.structured,
+          language: updated.language,
+          isActive: updated.isActive,
+          version: updated.version,
+          embedding: updated.embedding as any,
+          embeddingModel: updated.embeddingModel,
+          sourceType: updated.sourceType,
+          updatedBy: updated.updatedBy,
+          updatedAt: now,
+        })
+        .where(and(eq(clientKnowledge.clientId, clientId), eq(clientKnowledge.id, knowledgeId)));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, knowledgeId }, 'Error updating client knowledge in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update client knowledge', err);
+      this.memoryFallback.clientKnowledge[knowledgeId] = updated;
+      return updated;
+    }
+  }
+
+  async deactivateClientKnowledge(clientId: string, knowledgeId: string): Promise<boolean> {
+    // Tenant-isolation invariant: Scoped to clientId and knowledgeId
+    const res = await this.updateClientKnowledge(clientId, knowledgeId, { isActive: false });
+    return Boolean(res);
+  }
+
+  async searchKnowledgeVector(
+    clientId: string,
+    embedding: number[],
+    topK = 5,
+    kinds?: KnowledgeKind[]
+  ): Promise<Array<ClientKnowledgeRecord & { score: number }>> {
+    // Tenant-isolation invariant: Scoped strictly to clientId and isActive
+    await this.init();
+    if (!clientId || !embedding || embedding.length === 0) return [];
+
+    if (this.useMemoryFallback || !this.db) {
+      let entries = Object.values(this.memoryFallback.clientKnowledge).filter(
+        (k) => k.clientId === clientId && k.isActive && k.embedding && k.embedding.length > 0
+      );
+      if (kinds && kinds.length > 0) entries = entries.filter((k) => kinds.includes(k.kind));
+
+      const scored = entries
+        .map((entry) => {
+          const sim = cosineSimilarityHelper(embedding, entry.embedding!);
+          return { ...entry, score: sim };
+        })
+        .filter((e) => e.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, topK);
+      return scored;
+    }
+
+    try {
+      const vectorLiteral = `[${embedding.join(',')}]`;
+      let kindClause = '';
+      if (kinds && kinds.length > 0) {
+        const quotedKinds = kinds.map((k) => `'${k.replace(/'/g, "''")}'`).join(',');
+        kindClause = `AND kind IN (${quotedKinds})`;
+      }
+
+      const rawSql = `
+        SELECT id, client_id, kind, title, body, structured, language, is_active, version,
+               embedding, embedding_model, source_type, updated_by, created_at, updated_at,
+               1 - (embedding <=> $1::vector) AS score
+        FROM client_knowledge
+        WHERE client_id = $2 AND is_active = true AND embedding IS NOT NULL ${kindClause}
+        ORDER BY embedding <=> $1::vector
+        LIMIT $3
+      `;
+
+      const result = await this.pool?.query(rawSql, [vectorLiteral, clientId, topK]);
+      if (!result || !result.rows) return [];
+
+      return result.rows.map((r: any) => ({
+        id: r.id,
+        clientId: r.client_id,
+        kind: r.kind,
+        title: r.title,
+        body: r.body,
+        structured: r.structured,
+        language: r.language,
+        isActive: r.is_active,
+        version: r.version,
+        embedding: r.embedding,
+        embeddingModel: r.embedding_model,
+        sourceType: r.source_type,
+        updatedBy: r.updated_by,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+        score: Number(r.score) || 0,
+      }));
+    } catch (err: any) {
+      logger.warn({ err: err.message, clientId }, 'Vector search via pgvector failed; falling back to in-memory vector comparison');
+      let entries = Object.values(this.memoryFallback.clientKnowledge).filter(
+        (k) => k.clientId === clientId && k.isActive && k.embedding && k.embedding.length > 0
+      );
+      if (kinds && kinds.length > 0) entries = entries.filter((k) => kinds.includes(k.kind));
+      return entries
+        .map((entry) => ({ ...entry, score: cosineSimilarityHelper(embedding, entry.embedding!) }))
+        .filter((e) => e.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, topK);
+    }
+  }
+
+  async searchKnowledgeKeyword(
+    clientId: string,
+    query: string,
+    topK = 5,
+    kinds?: KnowledgeKind[]
+  ): Promise<Array<ClientKnowledgeRecord & { score: number }>> {
+    // Tenant-isolation invariant: Scoped strictly to clientId and isActive
+    await this.init();
+    if (!clientId || !query) return [];
+    const lowerQuery = query.toLowerCase();
+    const queryWords = lowerQuery.split(/\s+/).filter((w) => w.length > 1);
+
+    const allKnowledge = await this.getClientKnowledgeList(clientId, { activeOnly: true, kind: kinds?.length === 1 ? kinds[0] : undefined });
+    let filtered = allKnowledge;
+    if (kinds && kinds.length > 1) {
+      filtered = filtered.filter((k) => kinds.includes(k.kind));
+    }
+
+    const scored = filtered
+      .map((item) => {
+        const text = `${item.title || ''} ${item.body}`.toLowerCase();
+        let matchCount = 0;
+        for (const word of queryWords) {
+          if (text.includes(word)) matchCount++;
+        }
+        const exactMatch = text.includes(lowerQuery) ? 0.3 : 0;
+        const ratio = queryWords.length > 0 ? matchCount / queryWords.length : 0;
+        const score = Math.min(0.75, 0.4 * ratio + exactMatch);
+        return { ...item, score };
+      })
+      .filter((item) => item.score > 0.05)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, topK);
+
+    return scored;
+  }
+
+  // --- Conversations ---
+  async createConversation(
+    clientId: string,
+    data: Omit<ConversationRecord, 'id' | 'clientId' | 'escalationCount' | 'messageCount' | 'createdAt' | 'updatedAt'> & {
+      id?: string;
+    }
+  ): Promise<ConversationRecord> {
+    // Tenant-isolation invariant: Created under verified clientId
+    await this.init();
+    const id = data.id || `conv_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: ConversationRecord = {
+      ...data,
+      id,
+      clientId,
+      customerName: data.customerName || null,
+      customerPhone: data.customerPhone || null,
+      locale: data.locale || null,
+      state: data.state || 'new',
+      detectedIntent: data.detectedIntent || null,
+      assignedTo: data.assignedTo || null,
+      firstInboundAt: data.firstInboundAt || null,
+      firstResponseAt: data.firstResponseAt || null,
+      lastInboundAt: data.lastInboundAt || null,
+      lastOutboundAt: data.lastOutboundAt || null,
+      humanTakeoverAt: data.humanTakeoverAt || null,
+      serviceWindowExpiresAt: data.serviceWindowExpiresAt || null,
+      escalationCount: 0,
+      messageCount: 0,
+      closedAt: data.closedAt || null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.conversations[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(conversations).values({
+        id: record.id,
+        clientId: record.clientId,
+        channelId: record.channelId,
+        platform: record.platform,
+        customerExternalId: record.customerExternalId,
+        customerName: record.customerName,
+        customerPhone: record.customerPhone,
+        locale: record.locale,
+        state: record.state,
+        detectedIntent: record.detectedIntent,
+        assignedTo: record.assignedTo,
+        firstInboundAt: record.firstInboundAt,
+        firstResponseAt: record.firstResponseAt,
+        lastInboundAt: record.lastInboundAt,
+        lastOutboundAt: record.lastOutboundAt,
+        humanTakeoverAt: record.humanTakeoverAt,
+        serviceWindowExpiresAt: record.serviceWindowExpiresAt,
+        escalationCount: record.escalationCount,
+        messageCount: record.messageCount,
+        closedAt: record.closedAt,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, conversationId: id }, 'Error creating conversation in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create conversation', err);
+      this.memoryFallback.conversations[id] = record;
+      return record;
+    }
+  }
+
+  async getConversation(clientId: string, conversationId: string): Promise<ConversationRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and conversationId
+    await this.init();
+    if (!clientId || !conversationId) return null;
+    if (this.useMemoryFallback || !this.db) {
+      const conv = this.memoryFallback.conversations[conversationId];
+      return conv && conv.clientId === clientId ? conv : null;
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(conversations)
+        .where(and(eq(conversations.clientId, clientId), eq(conversations.id, conversationId)))
+        .limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        clientId: r.clientId,
+        channelId: r.channelId,
+        platform: r.platform as any,
+        customerExternalId: r.customerExternalId,
+        customerName: r.customerName,
+        customerPhone: r.customerPhone,
+        locale: r.locale,
+        state: r.state as any,
+        detectedIntent: r.detectedIntent,
+        assignedTo: r.assignedTo,
+        firstInboundAt: r.firstInboundAt,
+        firstResponseAt: r.firstResponseAt,
+        lastInboundAt: r.lastInboundAt,
+        lastOutboundAt: r.lastOutboundAt,
+        humanTakeoverAt: r.humanTakeoverAt,
+        serviceWindowExpiresAt: r.serviceWindowExpiresAt,
+        escalationCount: r.escalationCount,
+        messageCount: r.messageCount,
+        closedAt: r.closedAt,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, conversationId }, 'Error getting conversation from PostgreSQL');
+      const conv = this.memoryFallback.conversations[conversationId];
+      return conv && conv.clientId === clientId ? conv : null;
+    }
+  }
+
+  async getConversationByCustomer(
+    clientId: string,
+    channelId: string,
+    customerExternalId: string
+  ): Promise<ConversationRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId, channelId, and customerExternalId
+    await this.init();
+    if (!clientId || !channelId || !customerExternalId) return null;
+    if (this.useMemoryFallback || !this.db) {
+      const conv = Object.values(this.memoryFallback.conversations).find(
+        (c) => c.clientId === clientId && c.channelId === channelId && c.customerExternalId === customerExternalId
+      );
+      return conv || null;
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.clientId, clientId),
+            eq(conversations.channelId, channelId),
+            eq(conversations.customerExternalId, customerExternalId)
+          )
+        )
+        .limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        clientId: r.clientId,
+        channelId: r.channelId,
+        platform: r.platform as any,
+        customerExternalId: r.customerExternalId,
+        customerName: r.customerName,
+        customerPhone: r.customerPhone,
+        locale: r.locale,
+        state: r.state as any,
+        detectedIntent: r.detectedIntent,
+        assignedTo: r.assignedTo,
+        firstInboundAt: r.firstInboundAt,
+        firstResponseAt: r.firstResponseAt,
+        lastInboundAt: r.lastInboundAt,
+        lastOutboundAt: r.lastOutboundAt,
+        humanTakeoverAt: r.humanTakeoverAt,
+        serviceWindowExpiresAt: r.serviceWindowExpiresAt,
+        escalationCount: r.escalationCount,
+        messageCount: r.messageCount,
+        closedAt: r.closedAt,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, channelId, customerExternalId }, 'Error getting conversation by customer');
+      const conv = Object.values(this.memoryFallback.conversations).find(
+        (c) => c.clientId === clientId && c.channelId === channelId && c.customerExternalId === customerExternalId
+      );
+      return conv || null;
+    }
+  }
+
+  async updateConversation(
+    clientId: string,
+    conversationId: string,
+    data: Partial<ConversationRecord>
+  ): Promise<ConversationRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and conversationId
+    await this.init();
+    const existing = await this.getConversation(clientId, conversationId);
+    if (!existing) return null;
+
+    const now = new Date().toISOString();
+    const updated: ConversationRecord = {
+      ...existing,
+      ...data,
+      id: conversationId,
+      clientId,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.conversations[conversationId] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db
+        .update(conversations)
+        .set({
+          customerName: updated.customerName,
+          customerPhone: updated.customerPhone,
+          locale: updated.locale,
+          state: updated.state,
+          detectedIntent: updated.detectedIntent,
+          assignedTo: updated.assignedTo,
+          firstInboundAt: updated.firstInboundAt,
+          firstResponseAt: updated.firstResponseAt,
+          lastInboundAt: updated.lastInboundAt,
+          lastOutboundAt: updated.lastOutboundAt,
+          humanTakeoverAt: updated.humanTakeoverAt,
+          serviceWindowExpiresAt: updated.serviceWindowExpiresAt,
+          escalationCount: updated.escalationCount,
+          messageCount: updated.messageCount,
+          closedAt: updated.closedAt,
+          updatedAt: now,
+        })
+        .where(and(eq(conversations.clientId, clientId), eq(conversations.id, conversationId)));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, conversationId }, 'Error updating conversation in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update conversation', err);
+      this.memoryFallback.conversations[conversationId] = updated;
+      return updated;
+    }
+  }
+
+  async listConversations(
+    clientId: string,
+    filters?: { state?: ConversationState; platform?: ChannelPlatform; limit?: number; offset?: number }
+  ): Promise<ConversationRecord[]> {
+    // Tenant-isolation invariant: Scoped to clientId
+    await this.init();
+    if (!clientId) return [];
+    const limit = filters?.limit || 50;
+    const offset = filters?.offset || 0;
+
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.conversations).filter((c) => c.clientId === clientId);
+      if (filters?.state) list = list.filter((c) => c.state === filters.state);
+      if (filters?.platform) list = list.filter((c) => c.platform === filters.platform);
+      return list.sort((a, b) => (b.lastInboundAt || b.createdAt).localeCompare(a.lastInboundAt || a.createdAt)).slice(offset, offset + limit);
+    }
+
+    try {
+      let conditions = [eq(conversations.clientId, clientId)];
+      if (filters?.state) conditions.push(eq(conversations.state, filters.state));
+      if (filters?.platform) conditions.push(eq(conversations.platform, filters.platform));
+
+      const rows = await this.db
+        .select()
+        .from(conversations)
+        .where(and(...conditions))
+        .orderBy(desc(conversations.lastInboundAt))
+        .limit(limit)
+        .offset(offset);
+
+      return rows.map((r) => ({
+        id: r.id,
+        clientId: r.clientId,
+        channelId: r.channelId,
+        platform: r.platform as any,
+        customerExternalId: r.customerExternalId,
+        customerName: r.customerName,
+        customerPhone: r.customerPhone,
+        locale: r.locale,
+        state: r.state as any,
+        detectedIntent: r.detectedIntent,
+        assignedTo: r.assignedTo,
+        firstInboundAt: r.firstInboundAt,
+        firstResponseAt: r.firstResponseAt,
+        lastInboundAt: r.lastInboundAt,
+        lastOutboundAt: r.lastOutboundAt,
+        humanTakeoverAt: r.humanTakeoverAt,
+        serviceWindowExpiresAt: r.serviceWindowExpiresAt,
+        escalationCount: r.escalationCount,
+        messageCount: r.messageCount,
+        closedAt: r.closedAt,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing conversations from PostgreSQL');
+      let list = Object.values(this.memoryFallback.conversations).filter((c) => c.clientId === clientId);
+      if (filters?.state) list = list.filter((c) => c.state === filters.state);
+      if (filters?.platform) list = list.filter((c) => c.platform === filters.platform);
+      return list.slice(offset, offset + limit);
+    }
+  }
+
+  // --- Messages ---
+  async createMessage(
+    clientId: string,
+    data: Omit<MessageRecord, 'id' | 'clientId' | 'createdAt'> & { id?: string }
+  ): Promise<MessageRecord> {
+    // Tenant-isolation invariant: Created under verified clientId
+    await this.init();
+    const id = data.id || `msg_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: MessageRecord = {
+      ...data,
+      id,
+      clientId,
+      externalMessageId: data.externalMessageId || null,
+      body: data.body || null,
+      mediaUrl: data.mediaUrl || null,
+      toolCalls: data.toolCalls || null,
+      groundedFacts: data.groundedFacts || null,
+      approvedBy: data.approvedBy || null,
+      approvedAt: data.approvedAt || null,
+      sentAt: data.sentAt || null,
+      failureReason: data.failureReason || null,
+      latencyMs: data.latencyMs ?? null,
+      createdAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      // Inbound idempotency check in memory
+      if (record.externalMessageId) {
+        const existing = Object.values(this.memoryFallback.messages).find(
+          (m) => m.platform === record.platform && m.externalMessageId === record.externalMessageId
+        );
+        if (existing) return existing;
+      }
+      this.memoryFallback.messages[id] = record;
+      // Increment conversation message count
+      const conv = this.memoryFallback.conversations[record.conversationId];
+      if (conv) conv.messageCount = (conv.messageCount || 0) + 1;
+      return record;
+    }
+
+    try {
+      await this.db.insert(messages).values({
+        id: record.id,
+        conversationId: record.conversationId,
+        clientId: record.clientId,
+        direction: record.direction,
+        platform: record.platform,
+        externalMessageId: record.externalMessageId,
+        role: record.role,
+        contentType: record.contentType,
+        body: record.body,
+        mediaUrl: record.mediaUrl,
+        toolCalls: record.toolCalls,
+        groundedFacts: record.groundedFacts,
+        status: record.status,
+        approvedBy: record.approvedBy,
+        approvedAt: record.approvedAt,
+        sentAt: record.sentAt,
+        failureReason: record.failureReason,
+        latencyMs: record.latencyMs,
+        createdAt: record.createdAt,
+      });
+
+      // Increment message count on conversation
+      await this.db
+        .update(conversations)
+        .set({ messageCount: sql`${conversations.messageCount} + 1` })
+        .where(and(eq(conversations.clientId, clientId), eq(conversations.id, record.conversationId)));
+
+      return record;
+    } catch (err: any) {
+      // Handle unique constraint on (platform, externalMessageId) for inbound idempotency
+      if (record.externalMessageId && (err?.code === '23505' || err?.message?.includes('duplicate') || err?.message?.includes('unique'))) {
+        const existingRows = await this.db
+          .select()
+          .from(messages)
+          .where(and(eq(messages.platform, record.platform), eq(messages.externalMessageId, record.externalMessageId)))
+          .limit(1);
+        if (existingRows.length > 0) {
+          const r = existingRows[0];
+          return {
+            id: r.id,
+            conversationId: r.conversationId,
+            clientId: r.clientId,
+            direction: r.direction as any,
+            platform: r.platform as any,
+            externalMessageId: r.externalMessageId,
+            role: r.role as any,
+            contentType: r.contentType,
+            body: r.body,
+            mediaUrl: r.mediaUrl,
+            toolCalls: r.toolCalls as any,
+            groundedFacts: r.groundedFacts as any,
+            status: r.status as any,
+            approvedBy: r.approvedBy,
+            approvedAt: r.approvedAt,
+            sentAt: r.sentAt,
+            failureReason: r.failureReason,
+            latencyMs: r.latencyMs,
+            createdAt: r.createdAt,
+          };
+        }
+      }
+      logger.error({ err: err.message, clientId, messageId: id }, 'Error creating message in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create message', err);
+      this.memoryFallback.messages[id] = record;
+      return record;
+    }
+  }
+
+  async getMessage(clientId: string, messageId: string): Promise<MessageRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and messageId
+    await this.init();
+    if (!clientId || !messageId) return null;
+    if (this.useMemoryFallback || !this.db) {
+      const msg = this.memoryFallback.messages[messageId];
+      return msg && msg.clientId === clientId ? msg : null;
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(messages)
+        .where(and(eq(messages.clientId, clientId), eq(messages.id, messageId)))
+        .limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        conversationId: r.conversationId,
+        clientId: r.clientId,
+        direction: r.direction as any,
+        platform: r.platform as any,
+        externalMessageId: r.externalMessageId,
+        role: r.role as any,
+        contentType: r.contentType,
+        body: r.body,
+        mediaUrl: r.mediaUrl,
+        toolCalls: r.toolCalls as any,
+        groundedFacts: r.groundedFacts as any,
+        status: r.status as any,
+        approvedBy: r.approvedBy,
+        approvedAt: r.approvedAt,
+        sentAt: r.sentAt,
+        failureReason: r.failureReason,
+        latencyMs: r.latencyMs,
+        createdAt: r.createdAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, messageId }, 'Error getting message from PostgreSQL');
+      const msg = this.memoryFallback.messages[messageId];
+      return msg && msg.clientId === clientId ? msg : null;
+    }
+  }
+
+  async listMessages(clientId: string, conversationId: string, limit = 50): Promise<MessageRecord[]> {
+    // Tenant-isolation invariant: Scoped to clientId and conversationId
+    await this.init();
+    if (!clientId || !conversationId) return [];
+    if (this.useMemoryFallback || !this.db) {
+      return Object.values(this.memoryFallback.messages)
+        .filter((m) => m.clientId === clientId && m.conversationId === conversationId)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .slice(-limit);
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(messages)
+        .where(and(eq(messages.clientId, clientId), eq(messages.conversationId, conversationId)))
+        .orderBy(messages.createdAt)
+        .limit(limit);
+
+      return rows.map((r) => ({
+        id: r.id,
+        conversationId: r.conversationId,
+        clientId: r.clientId,
+        direction: r.direction as any,
+        platform: r.platform as any,
+        externalMessageId: r.externalMessageId,
+        role: r.role as any,
+        contentType: r.contentType,
+        body: r.body,
+        mediaUrl: r.mediaUrl,
+        toolCalls: r.toolCalls as any,
+        groundedFacts: r.groundedFacts as any,
+        status: r.status as any,
+        approvedBy: r.approvedBy,
+        approvedAt: r.approvedAt,
+        sentAt: r.sentAt,
+        failureReason: r.failureReason,
+        latencyMs: r.latencyMs,
+        createdAt: r.createdAt,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, conversationId }, 'Error listing messages from PostgreSQL');
+      return Object.values(this.memoryFallback.messages)
+        .filter((m) => m.clientId === clientId && m.conversationId === conversationId)
+        .slice(-limit);
+    }
+  }
+
+  async updateMessage(
+    clientId: string,
+    messageId: string,
+    data: Partial<MessageRecord>
+  ): Promise<MessageRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and messageId
+    await this.init();
+    const existing = await this.getMessage(clientId, messageId);
+    if (!existing) return null;
+
+    const updated: MessageRecord = {
+      ...existing,
+      ...data,
+      id: messageId,
+      clientId,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.messages[messageId] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db
+        .update(messages)
+        .set({
+          externalMessageId: updated.externalMessageId,
+          body: updated.body,
+          mediaUrl: updated.mediaUrl,
+          toolCalls: updated.toolCalls,
+          groundedFacts: updated.groundedFacts,
+          status: updated.status,
+          approvedBy: updated.approvedBy,
+          approvedAt: updated.approvedAt,
+          sentAt: updated.sentAt,
+          failureReason: updated.failureReason,
+          latencyMs: updated.latencyMs,
+        })
+        .where(and(eq(messages.clientId, clientId), eq(messages.id, messageId)));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, messageId }, 'Error updating message in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update message', err);
+      this.memoryFallback.messages[messageId] = updated;
+      return updated;
+    }
+  }
+
+  // --- Bookings ---
+  async createBookingHold(
+    clientId: string,
+    data: Omit<BookingRecord, 'id' | 'clientId' | 'status' | 'createdAt' | 'updatedAt'> & {
+      id?: string;
+      holdExpiresAt: string;
+    }
+  ): Promise<{ ok: boolean; booking?: BookingRecord; reason?: string }> {
+    // Tenant-isolation invariant: Scoped to clientId
+    await this.init();
+    const id = data.id || `bkg_${randomUUID()}`;
+    const now = new Date().toISOString();
+
+    const record: BookingRecord = {
+      ...data,
+      id,
+      clientId,
+      conversationId: data.conversationId || null,
+      resourceId: data.resourceId || null,
+      customerName: data.customerName || null,
+      customerPhone: data.customerPhone || null,
+      status: 'held',
+      holdExpiresAt: data.holdExpiresAt,
+      priceQuoted: data.priceQuoted ?? null,
+      source: data.source || 'ai_agent',
+      notes: data.notes || null,
+      cancelledReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      // Check overlaps in memory
+      const activeBookings = Object.values(this.memoryFallback.bookings).filter(
+        (b) =>
+          b.clientId === clientId &&
+          (b.status === 'confirmed' || (b.status === 'held' && b.holdExpiresAt && b.holdExpiresAt > now)) &&
+          (!record.resourceId || !b.resourceId || b.resourceId === record.resourceId) &&
+          b.startAt < record.endAt &&
+          b.endAt > record.startAt
+      );
+
+      if (activeBookings.length > 0) {
+        return { ok: false, reason: 'slot_taken' };
+      }
+
+      this.memoryFallback.bookings[id] = record;
+      return { ok: true, booking: record };
+    }
+
+    // Transaction with SELECT ... FOR UPDATE or unique index catch for race safety
+    const client = await this.pool?.connect();
+    if (!client) {
+      return { ok: false, reason: 'database_unavailable' };
+    }
+
+    try {
+      await client.query('BEGIN');
+
+      // Check overlapping holds / confirmed bookings for this resource or client
+      const overlapQuery = `
+        SELECT id FROM bookings
+        WHERE client_id = $1
+          AND ($2::text IS NULL OR resource_id IS NULL OR resource_id = $2::text)
+          AND (status = 'confirmed' OR (status = 'held' AND hold_expires_at > $3))
+          AND start_at < $4 AND end_at > $5
+        FOR UPDATE
+      `;
+      const overlapRes = await client.query(overlapQuery, [
+        clientId,
+        record.resourceId,
+        now,
+        record.endAt,
+        record.startAt,
+      ]);
+
+      if (overlapRes.rows.length > 0) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'slot_taken' };
+      }
+
+      const insertQuery = `
+        INSERT INTO bookings (
+          id, client_id, conversation_id, service_id, resource_id,
+          customer_name, customer_phone, start_at, end_at, status,
+          hold_expires_at, price_quoted, source, notes, cancelled_reason,
+          created_at, updated_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+        )
+      `;
+      await client.query(insertQuery, [
+        record.id,
+        record.clientId,
+        record.conversationId,
+        record.serviceId,
+        record.resourceId,
+        record.customerName,
+        record.customerPhone,
+        record.startAt,
+        record.endAt,
+        record.status,
+        record.holdExpiresAt,
+        record.priceQuoted,
+        record.source,
+        record.notes,
+        record.cancelledReason,
+        record.createdAt,
+        record.updatedAt,
+      ]);
+
+      await client.query('COMMIT');
+      return { ok: true, booking: record };
+    } catch (err: any) {
+      await client.query('ROLLBACK');
+      if (err?.code === '23505' || err?.message?.includes('duplicate') || err?.message?.includes('unique')) {
+        return { ok: false, reason: 'slot_taken' };
+      }
+      logger.error({ err: err.message, clientId, bookingId: id }, 'Error holding booking slot');
+      return { ok: false, reason: err?.message || 'booking_error' };
+    } finally {
+      client.release();
+    }
+  }
+
+  async confirmBooking(
+    clientId: string,
+    bookingId: string,
+    customerName?: string,
+    customerPhone?: string
+  ): Promise<{ ok: boolean; booking?: BookingRecord; reason?: string }> {
+    // Tenant-isolation invariant: Scoped to clientId and bookingId
+    await this.init();
+    const now = new Date().toISOString();
+
+    if (this.useMemoryFallback || !this.db) {
+      const bkg = this.memoryFallback.bookings[bookingId];
+      if (!bkg || bkg.clientId !== clientId) return { ok: false, reason: 'booking_not_found' };
+      if (bkg.status === 'held' && bkg.holdExpiresAt && bkg.holdExpiresAt < now) {
+        bkg.status = 'cancelled';
+        bkg.cancelledReason = 'hold_expired';
+        return { ok: false, reason: 'hold_expired' };
+      }
+      bkg.status = 'confirmed';
+      bkg.holdExpiresAt = null;
+      if (customerName) bkg.customerName = customerName;
+      if (customerPhone) bkg.customerPhone = customerPhone;
+      bkg.updatedAt = now;
+      return { ok: true, booking: bkg };
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(bookings)
+        .where(and(eq(bookings.clientId, clientId), eq(bookings.id, bookingId)))
+        .limit(1);
+
+      if (rows.length === 0) return { ok: false, reason: 'booking_not_found' };
+      const r = rows[0];
+      if (r.status === 'held' && r.holdExpiresAt && r.holdExpiresAt < now) {
+        await this.db
+          .update(bookings)
+          .set({ status: 'cancelled', cancelledReason: 'hold_expired', updatedAt: now })
+          .where(and(eq(bookings.clientId, clientId), eq(bookings.id, bookingId)));
+        return { ok: false, reason: 'hold_expired' };
+      }
+
+      await this.db
+        .update(bookings)
+        .set({
+          status: 'confirmed',
+          holdExpiresAt: null,
+          customerName: customerName || r.customerName,
+          customerPhone: customerPhone || r.customerPhone,
+          updatedAt: now,
+        })
+        .where(and(eq(bookings.clientId, clientId), eq(bookings.id, bookingId)));
+
+      const updated = await this.db
+        .select()
+        .from(bookings)
+        .where(and(eq(bookings.clientId, clientId), eq(bookings.id, bookingId)))
+        .limit(1);
+
+      const u = updated[0];
+      return {
+        ok: true,
+        booking: {
+          id: u.id,
+          clientId: u.clientId,
+          conversationId: u.conversationId,
+          serviceId: u.serviceId,
+          resourceId: u.resourceId,
+          customerName: u.customerName,
+          customerPhone: u.customerPhone,
+          startAt: u.startAt,
+          endAt: u.endAt,
+          status: u.status as any,
+          holdExpiresAt: u.holdExpiresAt,
+          priceQuoted: u.priceQuoted,
+          source: u.source as any,
+          notes: u.notes,
+          cancelledReason: u.cancelledReason,
+          createdAt: u.createdAt,
+          updatedAt: u.updatedAt,
+        },
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, bookingId }, 'Error confirming booking in PostgreSQL');
+      return { ok: false, reason: err?.message || 'confirm_error' };
+    }
+  }
+
+  async completeBooking(clientId: string, bookingId: string): Promise<BookingRecord | null> {
+    await this.init();
+    const now = new Date().toISOString();
+    if (this.useMemoryFallback || !this.db) {
+      const booking = this.memoryFallback.bookings[bookingId];
+      if (!booking || booking.clientId !== clientId || booking.status !== 'confirmed') return null;
+      booking.status = 'completed';
+      booking.updatedAt = now;
+      return booking;
+    }
+    try {
+      await this.db.update(bookings).set({ status: 'completed', updatedAt: now })
+        .where(and(eq(bookings.clientId, clientId), eq(bookings.id, bookingId), eq(bookings.status, 'confirmed')));
+      return (await this.listBookings(clientId, { status: 'completed' })).find((booking) => booking.id === bookingId) || null;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, bookingId }, 'Error completing booking');
+      return null;
+    }
+  }
+
+  async cancelBooking(clientId: string, bookingId: string, reason?: string): Promise<{ ok: boolean; booking?: BookingRecord }> {
+    // Tenant-isolation invariant: Scoped to clientId and bookingId
+    await this.init();
+    const now = new Date().toISOString();
+
+    if (this.useMemoryFallback || !this.db) {
+      const bkg = this.memoryFallback.bookings[bookingId];
+      if (!bkg || bkg.clientId !== clientId) return { ok: false };
+      bkg.status = 'cancelled';
+      bkg.cancelledReason = reason || 'cancelled_by_user';
+      bkg.updatedAt = now;
+      return { ok: true, booking: bkg };
+    }
+
+    try {
+      await this.db
+        .update(bookings)
+        .set({ status: 'cancelled', cancelledReason: reason || 'cancelled_by_user', updatedAt: now })
+        .where(and(eq(bookings.clientId, clientId), eq(bookings.id, bookingId)));
+
+      const updated = await this.db
+        .select()
+        .from(bookings)
+        .where(and(eq(bookings.clientId, clientId), eq(bookings.id, bookingId)))
+        .limit(1);
+      if (updated.length === 0) return { ok: false };
+      const u = updated[0];
+      return {
+        ok: true,
+        booking: {
+          id: u.id,
+          clientId: u.clientId,
+          conversationId: u.conversationId,
+          serviceId: u.serviceId,
+          resourceId: u.resourceId,
+          customerName: u.customerName,
+          customerPhone: u.customerPhone,
+          startAt: u.startAt,
+          endAt: u.endAt,
+          status: u.status as any,
+          holdExpiresAt: u.holdExpiresAt,
+          priceQuoted: u.priceQuoted,
+          source: u.source as any,
+          notes: u.notes,
+          cancelledReason: u.cancelledReason,
+          createdAt: u.createdAt,
+          updatedAt: u.updatedAt,
+        },
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, bookingId }, 'Error cancelling booking in PostgreSQL');
+      return { ok: false };
+    }
+  }
+
+  async listBookings(
+    clientId: string,
+    filters?: { status?: BookingStatus; resourceId?: string; fromDate?: string; toDate?: string }
+  ): Promise<BookingRecord[]> {
+    // Tenant-isolation invariant: Scoped to clientId
+    await this.init();
+    if (!clientId) return [];
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.bookings).filter((b) => b.clientId === clientId);
+      if (filters?.status) list = list.filter((b) => b.status === filters.status);
+      if (filters?.resourceId) list = list.filter((b) => b.resourceId === filters.resourceId);
+      if (filters?.fromDate) list = list.filter((b) => b.startAt >= filters.fromDate!);
+      if (filters?.toDate) list = list.filter((b) => b.startAt <= filters.toDate!);
+      return list.sort((a, b) => a.startAt.localeCompare(b.startAt));
+    }
+
+    try {
+      let conditions = [eq(bookings.clientId, clientId)];
+      if (filters?.status) conditions.push(eq(bookings.status, filters.status));
+      if (filters?.resourceId) conditions.push(eq(bookings.resourceId, filters.resourceId));
+
+      const rows = await this.db
+        .select()
+        .from(bookings)
+        .where(and(...conditions))
+        .orderBy(bookings.startAt);
+
+      let results: BookingRecord[] = rows.map((r) => ({
+        id: r.id,
+        clientId: r.clientId,
+        conversationId: r.conversationId,
+        serviceId: r.serviceId,
+        resourceId: r.resourceId,
+        customerName: r.customerName,
+        customerPhone: r.customerPhone,
+        startAt: r.startAt,
+        endAt: r.endAt,
+        status: r.status as any,
+        holdExpiresAt: r.holdExpiresAt,
+        priceQuoted: r.priceQuoted,
+        source: r.source as any,
+        notes: r.notes,
+        cancelledReason: r.cancelledReason,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      }));
+
+      if (filters?.fromDate) results = results.filter((b) => b.startAt >= filters.fromDate!);
+      if (filters?.toDate) results = results.filter((b) => b.startAt <= filters.toDate!);
+      return results;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing bookings from PostgreSQL');
+      let list = Object.values(this.memoryFallback.bookings).filter((b) => b.clientId === clientId);
+      if (filters?.status) list = list.filter((b) => b.status === filters.status);
+      return list;
+    }
+  }
+
+  async getOverlappingBookings(
+    clientId: string,
+    startAt: string,
+    endAt: string,
+    resourceId?: string | null
+  ): Promise<BookingRecord[]> {
+    // Tenant-isolation invariant: Scoped to clientId
+    await this.init();
+    const now = new Date().toISOString();
+    const all = await this.listBookings(clientId);
+    return all.filter((b) => {
+      if (b.status !== 'confirmed' && (b.status !== 'held' || (b.holdExpiresAt && b.holdExpiresAt <= now))) {
+        return false;
+      }
+      if (resourceId && b.resourceId && b.resourceId !== resourceId) {
+        return false;
+      }
+      return b.startAt < endAt && b.endAt > startAt;
+    });
+  }
+
+  async expireStaleHolds(nowIso?: string): Promise<number> {
+    await this.init();
+    const now = nowIso || new Date().toISOString();
+
+    if (this.useMemoryFallback || !this.db) {
+      let count = 0;
+      for (const bkg of Object.values(this.memoryFallback.bookings)) {
+        if (bkg.status === 'held' && bkg.holdExpiresAt && bkg.holdExpiresAt <= now) {
+          bkg.status = 'cancelled';
+          bkg.cancelledReason = 'hold_expired';
+          bkg.updatedAt = now;
+          count++;
+        }
+      }
+      return count;
+    }
+
+    try {
+      const result = await this.pool?.query(
+        `UPDATE bookings
+         SET status = 'cancelled', cancelled_reason = 'hold_expired', updated_at = $1
+         WHERE status = 'held' AND hold_expires_at IS NOT NULL AND hold_expires_at <= $1`,
+        [now]
+      );
+      return result?.rowCount || 0;
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error expiring stale holds in PostgreSQL');
+      return 0;
+    }
+  }
+
+  // --- Inbound Events Queue ---
+  async createInboundEvent(
+    data: Omit<InboundEventRecord, 'id' | 'status' | 'attempts' | 'receivedAt' | 'processedAt'> & {
+      id?: string;
+    }
+  ): Promise<InboundEventRecord> {
+    await this.init();
+    const id = data.id || `evt_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: InboundEventRecord = {
+      ...data,
+      id,
+      channelExternalId: data.channelExternalId || null,
+      status: 'queued',
+      attempts: 0,
+      lastError: null,
+      receivedAt: now,
+      processedAt: null,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      const existing = this.memoryFallback.inboundEvents.find(
+        (e) => e.platform === record.platform && e.externalEventId === record.externalEventId
+      );
+      if (existing) {
+        existing.status = 'duplicate';
+        return existing;
+      }
+      this.memoryFallback.inboundEvents.push(record);
+      return record;
+    }
+
+    try {
+      await this.db.insert(inboundEvents).values({
+        id: record.id,
+        platform: record.platform,
+        externalEventId: record.externalEventId,
+        signatureVerified: record.signatureVerified,
+        channelExternalId: record.channelExternalId,
+        payload: record.payload as any,
+        status: record.status,
+        attempts: record.attempts,
+        lastError: record.lastError,
+        receivedAt: record.receivedAt,
+        processedAt: record.processedAt,
+      });
+      return record;
+    } catch (err: any) {
+      if (err?.code === '23505' || err?.message?.includes('duplicate') || err?.message?.includes('unique')) {
+        const rows = await this.db
+          .select()
+          .from(inboundEvents)
+          .where(and(eq(inboundEvents.platform, record.platform), eq(inboundEvents.externalEventId, record.externalEventId)))
+          .limit(1);
+        if (rows.length > 0) {
+          const r = rows[0];
+          return {
+            id: r.id,
+            platform: r.platform as any,
+            externalEventId: r.externalEventId,
+            signatureVerified: r.signatureVerified,
+            channelExternalId: r.channelExternalId,
+            payload: r.payload,
+            status: 'duplicate',
+            attempts: r.attempts,
+            lastError: r.lastError,
+            receivedAt: r.receivedAt,
+            processedAt: r.processedAt,
+          };
+        }
+      }
+      logger.error({ err: err.message, eventId: id }, 'Error inserting inbound event in PostgreSQL');
+      this.memoryFallback.inboundEvents.push(record);
+      return record;
+    }
+  }
+
+  async claimQueuedInboundEvent(): Promise<InboundEventRecord | null> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      const queued = this.memoryFallback.inboundEvents.find((e) => e.status === 'queued');
+      if (!queued) return null;
+      queued.status = 'processing';
+      queued.attempts = (queued.attempts || 0) + 1;
+      return queued;
+    }
+
+    try {
+      const client = await this.pool?.connect();
+      if (!client) return null;
+      try {
+        await client.query('BEGIN');
+        const selectQuery = `
+          SELECT id, platform, external_event_id, signature_verified, channel_external_id,
+                 payload, status, attempts, last_error, received_at, processed_at
+          FROM inbound_events
+          WHERE status = 'queued'
+          ORDER BY received_at ASC
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+        `;
+        const res = await client.query(selectQuery);
+        if (res.rows.length === 0) {
+          await client.query('ROLLBACK');
+          return null;
+        }
+
+        const row = res.rows[0];
+        const updateQuery = `
+          UPDATE inbound_events
+          SET status = 'processing', attempts = attempts + 1
+          WHERE id = $1
+        `;
+        await client.query(updateQuery, [row.id]);
+        await client.query('COMMIT');
+
+        return {
+          id: row.id,
+          platform: row.platform,
+          externalEventId: row.external_event_id,
+          signatureVerified: row.signature_verified,
+          channelExternalId: row.channel_external_id,
+          payload: row.payload,
+          status: 'processing',
+          attempts: row.attempts + 1,
+          lastError: row.last_error,
+          receivedAt: row.received_at,
+          processedAt: row.processed_at,
+        };
+      } catch (err: any) {
+        await client.query('ROLLBACK');
+        logger.error({ err: err.message }, 'Error claiming queued inbound event');
+        return null;
+      } finally {
+        client.release();
+      }
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error connecting to pool for event claim');
+      return null;
+    }
+  }
+
+  async updateInboundEventStatus(
+    id: string,
+    status: InboundEventRecord['status'],
+    lastError?: string | null
+  ): Promise<void> {
+    await this.init();
+    const now = new Date().toISOString();
+
+    if (this.useMemoryFallback || !this.db) {
+      const event = this.memoryFallback.inboundEvents.find((e) => e.id === id);
+      if (event) {
+        event.status = status;
+        event.lastError = lastError || null;
+        if (status === 'done' || status === 'failed' || status === 'duplicate') {
+          event.processedAt = now;
+        }
+      }
+      return;
+    }
+
+    try {
+      await this.db
+        .update(inboundEvents)
+        .set({
+          status,
+          lastError: lastError || null,
+          processedAt: status === 'done' || status === 'failed' || status === 'duplicate' ? now : undefined,
+        })
+        .where(eq(inboundEvents.id, id));
+    } catch (err: any) {
+      logger.error({ err: err.message, id, status }, 'Error updating inbound event status in PostgreSQL');
+    }
+  }
+
+  // --- Escalations ---
+  async createEscalation(
+    clientId: string,
+    data: Omit<EscalationRecord, 'id' | 'clientId' | 'resolvedAt' | 'resolvedBy' | 'createdAt'> & {
+      id?: string;
+    }
+  ): Promise<EscalationRecord> {
+    // Tenant-isolation invariant: Scoped to clientId
+    await this.init();
+    const id = data.id || `esc_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: EscalationRecord = {
+      ...data,
+      id,
+      clientId,
+      resolvedAt: null,
+      resolvedBy: null,
+      createdAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.escalations[id] = record;
+      // Increment escalation count on conversation
+      const conv = this.memoryFallback.conversations[record.conversationId];
+      if (conv) conv.escalationCount = (conv.escalationCount || 0) + 1;
+      return record;
+    }
+
+    try {
+      await this.db.insert(escalations).values({
+        id: record.id,
+        clientId: record.clientId,
+        conversationId: record.conversationId,
+        reason: record.reason,
+        triggeredBy: record.triggeredBy,
+        resolvedAt: record.resolvedAt,
+        resolvedBy: record.resolvedBy,
+        createdAt: record.createdAt,
+      });
+
+      await this.db
+        .update(conversations)
+        .set({ escalationCount: sql`${conversations.escalationCount} + 1` })
+        .where(and(eq(conversations.clientId, clientId), eq(conversations.id, record.conversationId)));
+
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, escalationId: id }, 'Error creating escalation in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create escalation', err);
+      this.memoryFallback.escalations[id] = record;
+      return record;
+    }
+  }
+
+  async listEscalations(clientId: string, resolved?: boolean): Promise<EscalationRecord[]> {
+    // Tenant-isolation invariant: Scoped to clientId
+    await this.init();
+    if (!clientId) return [];
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.escalations).filter((e) => e.clientId === clientId);
+      if (resolved !== undefined) {
+        list = list.filter((e) => (resolved ? Boolean(e.resolvedAt) : !e.resolvedAt));
+      }
+      return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
+
+    try {
+      let conditions = [eq(escalations.clientId, clientId)];
+      const rows = await this.db
+        .select()
+        .from(escalations)
+        .where(and(...conditions))
+        .orderBy(desc(escalations.createdAt));
+
+      let results: EscalationRecord[] = rows.map((r) => ({
+        id: r.id,
+        clientId: r.clientId,
+        conversationId: r.conversationId,
+        reason: r.reason,
+        triggeredBy: r.triggeredBy as any,
+        resolvedAt: r.resolvedAt,
+        resolvedBy: r.resolvedBy,
+        createdAt: r.createdAt,
+      }));
+
+      if (resolved !== undefined) {
+        results = results.filter((e) => (resolved ? Boolean(e.resolvedAt) : !e.resolvedAt));
+      }
+      return results;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing escalations from PostgreSQL');
+      let list = Object.values(this.memoryFallback.escalations).filter((e) => e.clientId === clientId);
+      if (resolved !== undefined) {
+        list = list.filter((e) => (resolved ? Boolean(e.resolvedAt) : !e.resolvedAt));
+      }
+      return list;
+    }
+  }
+
+  async resolveEscalation(clientId: string, escalationId: string, resolvedBy: string): Promise<EscalationRecord | null> {
+    // Tenant-isolation invariant: Scoped to clientId and escalationId
+    await this.init();
+    const now = new Date().toISOString();
+
+    if (this.useMemoryFallback || !this.db) {
+      const esc = this.memoryFallback.escalations[escalationId];
+      if (!esc || esc.clientId !== clientId) return null;
+      esc.resolvedAt = now;
+      esc.resolvedBy = resolvedBy;
+      return esc;
+    }
+
+    try {
+      await this.db
+        .update(escalations)
+        .set({ resolvedAt: now, resolvedBy })
+        .where(and(eq(escalations.clientId, clientId), eq(escalations.id, escalationId)));
+
+      const rows = await this.db
+        .select()
+        .from(escalations)
+        .where(and(eq(escalations.clientId, clientId), eq(escalations.id, escalationId)))
+        .limit(1);
+
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        clientId: r.clientId,
+        conversationId: r.conversationId,
+        reason: r.reason,
+        triggeredBy: r.triggeredBy as any,
+        resolvedAt: r.resolvedAt,
+        resolvedBy: r.resolvedBy,
+        createdAt: r.createdAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, escalationId }, 'Error resolving escalation in PostgreSQL');
+      return null;
+    }
+  }
+
+  // --- Demo Agents ---
+  async createDemoAgent(data: Omit<DemoAgentRecord, 'id' | 'createdAt'> & { id?: string }): Promise<DemoAgentRecord> {
+    await this.init();
+    const id = data.id || `demo_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: DemoAgentRecord = {
+      ...data,
+      id,
+      viewCount: data.viewCount ?? 0,
+      visitorSessionCount: data.visitorSessionCount ?? 0,
+      messageCount: data.messageCount ?? 0,
+      reachedBookingIntent: data.reachedBookingIntent ?? false,
+      firstViewedAt: data.firstViewedAt || null,
+      lastViewedAt: data.lastViewedAt || null,
+      createdAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.demoAgents[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(demoAgents).values({
+        id: record.id,
+        leadId: record.leadId,
+        demoClientId: record.demoClientId,
+        slug: record.slug,
+        status: record.status,
+        businessNameSnapshot: record.businessNameSnapshot,
+        serviceCount: record.serviceCount,
+        knowledgeCount: record.knowledgeCount,
+        viewCount: record.viewCount,
+        visitorSessionCount: record.visitorSessionCount,
+        messageCount: record.messageCount,
+        reachedBookingIntent: record.reachedBookingIntent,
+        firstViewedAt: record.firstViewedAt,
+        lastViewedAt: record.lastViewedAt,
+        expiresAt: record.expiresAt,
+        createdAt: record.createdAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, demoAgentId: id }, 'Error creating demo agent in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create demo agent', err);
+      this.memoryFallback.demoAgents[id] = record;
+      return record;
+    }
+  }
+
+  async getDemoAgent(id: string): Promise<DemoAgentRecord | null> {
+    await this.init();
+    if (!id) return null;
+    if (this.useMemoryFallback || !this.db) {
+      return this.memoryFallback.demoAgents[id] || null;
+    }
+
+    try {
+      const rows = await this.db.select().from(demoAgents).where(eq(demoAgents.id, id)).limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        leadId: r.leadId,
+        demoClientId: r.demoClientId,
+        slug: r.slug,
+        status: r.status as any,
+        businessNameSnapshot: r.businessNameSnapshot,
+        serviceCount: r.serviceCount,
+        knowledgeCount: r.knowledgeCount,
+        viewCount: r.viewCount,
+        visitorSessionCount: r.visitorSessionCount,
+        messageCount: r.messageCount,
+        reachedBookingIntent: r.reachedBookingIntent,
+        firstViewedAt: r.firstViewedAt,
+        lastViewedAt: r.lastViewedAt,
+        expiresAt: r.expiresAt,
+        createdAt: r.createdAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, id }, 'Error getting demo agent from PostgreSQL');
+      return this.memoryFallback.demoAgents[id] || null;
+    }
+  }
+
+  async getDemoAgentBySlug(slug: string): Promise<DemoAgentRecord | null> {
+    await this.init();
+    if (!slug) return null;
+    if (this.useMemoryFallback || !this.db) {
+      return Object.values(this.memoryFallback.demoAgents).find((a) => a.slug === slug) || null;
+    }
+
+    try {
+      const rows = await this.db.select().from(demoAgents).where(eq(demoAgents.slug, slug)).limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        leadId: r.leadId,
+        demoClientId: r.demoClientId,
+        slug: r.slug,
+        status: r.status as any,
+        businessNameSnapshot: r.businessNameSnapshot,
+        serviceCount: r.serviceCount,
+        knowledgeCount: r.knowledgeCount,
+        viewCount: r.viewCount,
+        visitorSessionCount: r.visitorSessionCount,
+        messageCount: r.messageCount,
+        reachedBookingIntent: r.reachedBookingIntent,
+        firstViewedAt: r.firstViewedAt,
+        lastViewedAt: r.lastViewedAt,
+        expiresAt: r.expiresAt,
+        createdAt: r.createdAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, slug }, 'Error getting demo agent by slug from PostgreSQL');
+      return Object.values(this.memoryFallback.demoAgents).find((a) => a.slug === slug) || null;
+    }
+  }
+
+  async getDemoAgentByLeadId(leadId: string): Promise<DemoAgentRecord | null> {
+    await this.init();
+    if (!leadId) return null;
+    if (this.useMemoryFallback || !this.db) {
+      return Object.values(this.memoryFallback.demoAgents).find((a) => a.leadId === leadId) || null;
+    }
+
+    try {
+      const rows = await this.db.select().from(demoAgents).where(eq(demoAgents.leadId, leadId)).limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        leadId: r.leadId,
+        demoClientId: r.demoClientId,
+        slug: r.slug,
+        status: r.status as any,
+        businessNameSnapshot: r.businessNameSnapshot,
+        serviceCount: r.serviceCount,
+        knowledgeCount: r.knowledgeCount,
+        viewCount: r.viewCount,
+        visitorSessionCount: r.visitorSessionCount,
+        messageCount: r.messageCount,
+        reachedBookingIntent: r.reachedBookingIntent,
+        firstViewedAt: r.firstViewedAt,
+        lastViewedAt: r.lastViewedAt,
+        expiresAt: r.expiresAt,
+        createdAt: r.createdAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, leadId }, 'Error getting demo agent by leadId from PostgreSQL');
+      return Object.values(this.memoryFallback.demoAgents).find((a) => a.leadId === leadId) || null;
+    }
+  }
+
+  async listDemoAgents(status?: DemoAgentStatus): Promise<DemoAgentRecord[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      return Object.values(this.memoryFallback.demoAgents).filter((agent) => !status || agent.status === status);
+    }
+    try {
+      const rows = status
+        ? await this.db.select().from(demoAgents).where(eq(demoAgents.status, status))
+        : await this.db.select().from(demoAgents);
+      return rows.map((r) => ({ id: r.id, leadId: r.leadId, demoClientId: r.demoClientId, slug: r.slug, status: r.status as any, businessNameSnapshot: r.businessNameSnapshot, serviceCount: r.serviceCount, knowledgeCount: r.knowledgeCount, viewCount: r.viewCount, visitorSessionCount: r.visitorSessionCount, messageCount: r.messageCount, reachedBookingIntent: r.reachedBookingIntent, firstViewedAt: r.firstViewedAt, lastViewedAt: r.lastViewedAt, expiresAt: r.expiresAt, createdAt: r.createdAt }));
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error listing demo agents');
+      return Object.values(this.memoryFallback.demoAgents).filter((agent) => !status || agent.status === status);
+    }
+  }
+
+  async updateDemoAgent(id: string, updates: Partial<DemoAgentRecord>): Promise<DemoAgentRecord | null> {
+    await this.init();
+    const existing = await this.getDemoAgent(id);
+    if (!existing) return null;
+    const updated: DemoAgentRecord = { ...existing, ...updates, id };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.demoAgents[id] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db
+        .update(demoAgents)
+        .set({
+          status: updated.status,
+          viewCount: updated.viewCount,
+          visitorSessionCount: updated.visitorSessionCount,
+          messageCount: updated.messageCount,
+          reachedBookingIntent: updated.reachedBookingIntent,
+          firstViewedAt: updated.firstViewedAt,
+          lastViewedAt: updated.lastViewedAt,
+          expiresAt: updated.expiresAt,
+        })
+        .where(eq(demoAgents.id, id));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, id }, 'Error updating demo agent in PostgreSQL');
+      this.memoryFallback.demoAgents[id] = updated;
+      return updated;
+    }
+  }
+
+  async expireStaleDemoAgents(nowIso?: string): Promise<number> {
+    await this.init();
+    const now = nowIso || new Date().toISOString();
+    if (this.useMemoryFallback || !this.db) {
+      let count = 0;
+      for (const [id, agent] of Object.entries(this.memoryFallback.demoAgents)) {
+        if (agent.status === 'published' && agent.expiresAt <= now) {
+          this.memoryFallback.demoAgents[id] = { ...agent, status: 'expired' };
+          const demoClient = this.memoryFallback.clients[agent.demoClientId] as any;
+          if (demoClient) this.memoryFallback.clients[agent.demoClientId] = { ...demoClient, status: 'paused', updatedAt: now };
+          count++;
+        }
+      }
+      return count;
+    }
+
+    try {
+      const stale = await this.db.select({ demoClientId: demoAgents.demoClientId }).from(demoAgents)
+        .where(and(eq(demoAgents.status, 'published'), sql`${demoAgents.expiresAt} <= ${now}`));
+      const result = await this.db
+        .update(demoAgents)
+        .set({ status: 'expired' })
+        .where(and(eq(demoAgents.status, 'published'), sql`${demoAgents.expiresAt} <= ${now}`));
+      for (const row of stale) {
+        await this.db.update(clients).set({ status: 'paused', updatedAt: now }).where(eq(clients.id, row.demoClientId));
+      }
+      return (result as any)?.rowCount || 0;
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error expiring demo agents in PostgreSQL');
+      return 0;
+    }
+  }
+
+  // --- Proof Assets ---
+  async createProofAsset(data: Omit<ProofAssetRecord, 'id' | 'createdAt'> & { id?: string }): Promise<ProofAssetRecord> {
+    await this.init();
+    const id = data.id || `proof_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: ProofAssetRecord = {
+      ...data,
+      id,
+      viewCount: data.viewCount ?? 0,
+      firstViewedAt: data.firstViewedAt || null,
+      lastViewedAt: data.lastViewedAt || null,
+      createdAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.proofAssets[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(proofAssets).values({
+        id: record.id,
+        leadId: record.leadId,
+        mode: record.mode,
+        assetType: record.assetType,
+        slug: record.slug,
+        status: record.status,
+        headline: record.headline,
+        facts: record.facts,
+        html: record.html,
+        viewCount: record.viewCount,
+        firstViewedAt: record.firstViewedAt,
+        lastViewedAt: record.lastViewedAt,
+        expiresAt: record.expiresAt,
+        createdAt: record.createdAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, proofAssetId: id }, 'Error creating proof asset in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create proof asset', err);
+      this.memoryFallback.proofAssets[id] = record;
+      return record;
+    }
+  }
+
+  async getProofAsset(id: string): Promise<ProofAssetRecord | null> {
+    await this.init();
+    if (!id) return null;
+    if (this.useMemoryFallback || !this.db) {
+      return this.memoryFallback.proofAssets[id] || null;
+    }
+
+    try {
+      const rows = await this.db.select().from(proofAssets).where(eq(proofAssets.id, id)).limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        leadId: r.leadId,
+        mode: r.mode as any,
+        assetType: r.assetType as any,
+        slug: r.slug,
+        status: r.status as any,
+        headline: r.headline,
+        facts: r.facts as any,
+        html: r.html,
+        viewCount: r.viewCount,
+        firstViewedAt: r.firstViewedAt,
+        lastViewedAt: r.lastViewedAt,
+        expiresAt: r.expiresAt,
+        createdAt: r.createdAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, id }, 'Error getting proof asset from PostgreSQL');
+      return this.memoryFallback.proofAssets[id] || null;
+    }
+  }
+
+  async getProofAssetBySlug(slug: string): Promise<ProofAssetRecord | null> {
+    await this.init();
+    if (!slug) return null;
+    if (this.useMemoryFallback || !this.db) {
+      return Object.values(this.memoryFallback.proofAssets).find((p) => p.slug === slug) || null;
+    }
+
+    try {
+      const rows = await this.db.select().from(proofAssets).where(eq(proofAssets.slug, slug)).limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        leadId: r.leadId,
+        mode: r.mode as any,
+        assetType: r.assetType as any,
+        slug: r.slug,
+        status: r.status as any,
+        headline: r.headline,
+        facts: r.facts as any,
+        html: r.html,
+        viewCount: r.viewCount,
+        firstViewedAt: r.firstViewedAt,
+        lastViewedAt: r.lastViewedAt,
+        expiresAt: r.expiresAt,
+        createdAt: r.createdAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, slug }, 'Error getting proof asset by slug from PostgreSQL');
+      return Object.values(this.memoryFallback.proofAssets).find((p) => p.slug === slug) || null;
+    }
+  }
+
+  async getProofAssetsByLeadId(leadId: string): Promise<ProofAssetRecord[]> {
+    await this.init();
+    if (!leadId) return [];
+    if (this.useMemoryFallback || !this.db) {
+      return Object.values(this.memoryFallback.proofAssets).filter((p) => p.leadId === leadId);
+    }
+
+    try {
+      const rows = await this.db.select().from(proofAssets).where(eq(proofAssets.leadId, leadId));
+      return rows.map((r) => ({
+        id: r.id,
+        leadId: r.leadId,
+        mode: r.mode as any,
+        assetType: r.assetType as any,
+        slug: r.slug,
+        status: r.status as any,
+        headline: r.headline,
+        facts: r.facts as any,
+        html: r.html,
+        viewCount: r.viewCount,
+        firstViewedAt: r.firstViewedAt,
+        lastViewedAt: r.lastViewedAt,
+        expiresAt: r.expiresAt,
+        createdAt: r.createdAt,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message, leadId }, 'Error getting proof assets by leadId from PostgreSQL');
+      return Object.values(this.memoryFallback.proofAssets).filter((p) => p.leadId === leadId);
+    }
+  }
+
+  async updateProofAsset(id: string, updates: Partial<ProofAssetRecord>): Promise<ProofAssetRecord | null> {
+    await this.init();
+    const existing = await this.getProofAsset(id);
+    if (!existing) return null;
+    const updated: ProofAssetRecord = { ...existing, ...updates, id };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.proofAssets[id] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db
+        .update(proofAssets)
+        .set({
+          status: updated.status,
+          viewCount: updated.viewCount,
+          firstViewedAt: updated.firstViewedAt,
+          lastViewedAt: updated.lastViewedAt,
+          expiresAt: updated.expiresAt,
+        })
+        .where(eq(proofAssets.id, id));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, id }, 'Error updating proof asset in PostgreSQL');
+      this.memoryFallback.proofAssets[id] = updated;
+      return updated;
+    }
+  }
+
+  async expireStaleProofAssets(nowIso?: string): Promise<number> {
+    await this.init();
+    const now = nowIso || new Date().toISOString();
+    if (this.useMemoryFallback || !this.db) {
+      let count = 0;
+      for (const [id, asset] of Object.entries(this.memoryFallback.proofAssets)) {
+        if (asset.status === 'published' && asset.expiresAt <= now) {
+          this.memoryFallback.proofAssets[id] = { ...asset, status: 'expired' };
+          count++;
+        }
+      }
+      return count;
+    }
+
+    try {
+      const result = await this.db
+        .update(proofAssets)
+        .set({ status: 'expired' })
+        .where(and(eq(proofAssets.status, 'published'), sql`${proofAssets.expiresAt} <= ${now}`));
+      return (result as any)?.rowCount || 0;
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error expiring proof assets in PostgreSQL');
+      return 0;
+    }
+  }
+
+  // --- Review Requests ---
+  async createReviewRequest(clientId: string, data: any): Promise<any> {
+    await this.init();
+    const id = data.id || `rvq_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record = {
+      ...data,
+      id,
+      clientId,
+      status: data.status || 'queued',
+      channel: data.channel || 'whatsapp',
+      createdAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.reviewRequests[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(reviewRequests).values({
+        id: record.id,
+        clientId: record.clientId,
+        bookingId: record.bookingId || null,
+        conversationId: record.conversationId || null,
+        customerPhone: record.customerPhone,
+        status: record.status,
+        channel: record.channel,
+        messageId: record.messageId || null,
+        publicReviewUrl: record.publicReviewUrl,
+        privateFeedbackUrl: record.privateFeedbackUrl,
+        sentAt: record.sentAt || null,
+        clickedAt: record.clickedAt || null,
+        completedAt: record.completedAt || null,
+        failureReason: record.failureReason || null,
+        createdAt: record.createdAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, reviewRequestId: id }, 'Error creating review request in PostgreSQL');
+      this.memoryFallback.reviewRequests[id] = record;
+      return record;
+    }
+  }
+
+  async getReviewRequest(clientId: string, id: string): Promise<any | null> {
+    await this.init();
+    if (!id) return null;
+    if (this.useMemoryFallback || !this.db) {
+      const r = this.memoryFallback.reviewRequests[id];
+      return r && r.clientId === clientId ? r : null;
+    }
+
+    try {
+      const rows = await this.db.select().from(reviewRequests).where(and(eq(reviewRequests.clientId, clientId), eq(reviewRequests.id, id))).limit(1);
+      return rows[0] || null;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, id }, 'Error getting review request from PostgreSQL');
+      const r = this.memoryFallback.reviewRequests[id];
+      return r && r.clientId === clientId ? r : null;
+    }
+  }
+
+  async listReviewRequests(clientId: string, status?: ReviewRequestStatus): Promise<any[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.reviewRequests).filter((r: any) => r.clientId === clientId);
+      if (status) list = list.filter((r: any) => r.status === status);
+      return list;
+    }
+
+    try {
+      const conditions = [eq(reviewRequests.clientId, clientId)];
+      if (status) conditions.push(eq(reviewRequests.status, status));
+      return await this.db.select().from(reviewRequests).where(and(...conditions)).orderBy(desc(reviewRequests.createdAt));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing review requests from PostgreSQL');
+      let list = Object.values(this.memoryFallback.reviewRequests).filter((r: any) => r.clientId === clientId);
+      if (status) list = list.filter((r: any) => r.status === status);
+      return list;
+    }
+  }
+
+  async updateReviewRequest(clientId: string, id: string, data: any): Promise<any | null> {
+    await this.init();
+    const existing = await this.getReviewRequest(clientId, id);
+    if (!existing) return null;
+    const updated = { ...existing, ...data, id, clientId };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.reviewRequests[id] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db.update(reviewRequests).set(data).where(and(eq(reviewRequests.clientId, clientId), eq(reviewRequests.id, id)));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, id }, 'Error updating review request in PostgreSQL');
+      this.memoryFallback.reviewRequests[id] = updated;
+      return updated;
+    }
+  }
+
+  // --- Review Responses ---
+  async createReviewResponse(clientId: string, data: any): Promise<any> {
+    await this.init();
+    const id = data.id || `rvr_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record = {
+      ...data,
+      id,
+      clientId,
+      status: data.status || 'drafted',
+      postMethod: data.postMethod || 'manual',
+      createdAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.reviewResponses[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(reviewResponses).values({
+        id: record.id,
+        clientId: record.clientId,
+        externalReviewId: record.externalReviewId || null,
+        reviewRating: record.reviewRating,
+        reviewText: record.reviewText,
+        draftResponse: record.draftResponse,
+        status: record.status,
+        approvedBy: record.approvedBy || null,
+        approvedAt: record.approvedAt || null,
+        postedAt: record.postedAt || null,
+        postMethod: record.postMethod,
+        createdAt: record.createdAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, reviewResponseId: id }, 'Error creating review response in PostgreSQL');
+      this.memoryFallback.reviewResponses[id] = record;
+      return record;
+    }
+  }
+
+  async listReviewResponses(clientId: string, status?: string): Promise<any[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.reviewResponses).filter((r: any) => r.clientId === clientId);
+      if (status) list = list.filter((r: any) => r.status === status);
+      return list;
+    }
+
+    try {
+      const conditions = [eq(reviewResponses.clientId, clientId)];
+      if (status) conditions.push(eq(reviewResponses.status, status as any));
+      return await this.db.select().from(reviewResponses).where(and(...conditions)).orderBy(desc(reviewResponses.createdAt));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing review responses from PostgreSQL');
+      let list = Object.values(this.memoryFallback.reviewResponses).filter((r: any) => r.clientId === clientId);
+      if (status) list = list.filter((r: any) => r.status === status);
+      return list;
+    }
+  }
+
+  async updateReviewResponse(clientId: string, id: string, data: any): Promise<any | null> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      const existing = this.memoryFallback.reviewResponses[id];
+      if (!existing || existing.clientId !== clientId) return null;
+      const updated = { ...existing, ...data, id, clientId };
+      this.memoryFallback.reviewResponses[id] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db.update(reviewResponses).set(data).where(and(eq(reviewResponses.clientId, clientId), eq(reviewResponses.id, id)));
+      const rows = await this.db.select().from(reviewResponses).where(and(eq(reviewResponses.clientId, clientId), eq(reviewResponses.id, id))).limit(1);
+      return rows[0] || null;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, id }, 'Error updating review response in PostgreSQL');
+      return null;
+    }
+  }
+
+  // --- Campaigns & Recipients ---
+  async createCampaign(clientId: string, data: any): Promise<any> {
+    await this.init();
+    const id = data.id || `cmp_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record = {
+      ...data,
+      id,
+      clientId,
+      kind: data.kind || 'reactivation',
+      status: data.status || 'draft',
+      templateLanguage: data.templateLanguage || 'ur',
+      recipientCount: data.recipientCount || 0,
+      dailySendCap: data.dailySendCap || 100,
+      createdAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.campaigns[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(campaigns).values({
+        id: record.id,
+        clientId: record.clientId,
+        name: record.name,
+        kind: record.kind,
+        status: record.status,
+        templateName: record.templateName,
+        templateLanguage: record.templateLanguage,
+        templateVariables: record.templateVariables || null,
+        segmentDefinition: record.segmentDefinition || null,
+        recipientCount: record.recipientCount,
+        estimatedCost: record.estimatedCost || null,
+        dailySendCap: record.dailySendCap,
+        approvedBy: record.approvedBy || null,
+        approvedAt: record.approvedAt || null,
+        startedAt: record.startedAt || null,
+        completedAt: record.completedAt || null,
+        createdAt: record.createdAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, campaignId: id }, 'Error creating campaign in PostgreSQL');
+      this.memoryFallback.campaigns[id] = record;
+      return record;
+    }
+  }
+
+  async getCampaign(clientId: string, id: string): Promise<any | null> {
+    await this.init();
+    if (!id) return null;
+    if (this.useMemoryFallback || !this.db) {
+      const c = this.memoryFallback.campaigns[id];
+      return c && c.clientId === clientId ? c : null;
+    }
+
+    try {
+      const rows = await this.db.select().from(campaigns).where(and(eq(campaigns.clientId, clientId), eq(campaigns.id, id))).limit(1);
+      return rows[0] || null;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, id }, 'Error getting campaign from PostgreSQL');
+      const c = this.memoryFallback.campaigns[id];
+      return c && c.clientId === clientId ? c : null;
+    }
+  }
+
+  async listCampaigns(clientId: string, status?: CampaignStatus): Promise<any[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.campaigns).filter((c: any) => c.clientId === clientId);
+      if (status) list = list.filter((c: any) => c.status === status);
+      return list;
+    }
+
+    try {
+      const conditions = [eq(campaigns.clientId, clientId)];
+      if (status) conditions.push(eq(campaigns.status, status));
+      return await this.db.select().from(campaigns).where(and(...conditions)).orderBy(desc(campaigns.createdAt));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing campaigns from PostgreSQL');
+      let list = Object.values(this.memoryFallback.campaigns).filter((c: any) => c.clientId === clientId);
+      if (status) list = list.filter((c: any) => c.status === status);
+      return list;
+    }
+  }
+
+  async updateCampaign(clientId: string, id: string, data: any): Promise<any | null> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      const existing = this.memoryFallback.campaigns[id];
+      if (!existing || existing.clientId !== clientId) return null;
+      const updated = { ...existing, ...data, id, clientId };
+      this.memoryFallback.campaigns[id] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db.update(campaigns).set(data).where(and(eq(campaigns.clientId, clientId), eq(campaigns.id, id)));
+      const rows = await this.db.select().from(campaigns).where(and(eq(campaigns.clientId, clientId), eq(campaigns.id, id))).limit(1);
+      return rows[0] || null;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, id }, 'Error updating campaign in PostgreSQL');
+      return null;
+    }
+  }
+
+  async createCampaignRecipients(clientId: string, campaignId: string, recipients: Array<{ customerPhone: string; customerName?: string }>): Promise<any[]> {
+    await this.init();
+    const now = new Date().toISOString();
+    const created: any[] = [];
+
+    for (const r of recipients) {
+      const id = `cmr_${randomUUID()}`;
+      const rec = {
+        id,
+        campaignId,
+        clientId,
+        customerPhone: r.customerPhone,
+        customerName: r.customerName || null,
+        status: 'queued',
+        messageId: null,
+        sentAt: null,
+        failureReason: null,
+        createdAt: now,
+      };
+      created.push(rec);
+      if (this.useMemoryFallback || !this.db) {
+        this.memoryFallback.campaignRecipients[id] = rec;
+      }
+    }
+
+    if (this.useMemoryFallback || !this.db) return created;
+
+    try {
+      if (created.length > 0) {
+        await this.db.insert(campaignRecipients).values(created);
+      }
+      return created;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, campaignId }, 'Error bulk inserting campaign recipients in PostgreSQL');
+      for (const rec of created) {
+        this.memoryFallback.campaignRecipients[rec.id] = rec;
+      }
+      return created;
+    }
+  }
+
+  async listCampaignRecipients(clientId: string, campaignId: string, status?: string): Promise<any[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.campaignRecipients).filter((r: any) => r.clientId === clientId && r.campaignId === campaignId);
+      if (status) list = list.filter((r: any) => r.status === status);
+      return list;
+    }
+
+    try {
+      const conditions = [eq(campaignRecipients.clientId, clientId), eq(campaignRecipients.campaignId, campaignId)];
+      if (status) conditions.push(eq(campaignRecipients.status, status as any));
+      return await this.db.select().from(campaignRecipients).where(and(...conditions));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, campaignId }, 'Error listing campaign recipients from PostgreSQL');
+      let list = Object.values(this.memoryFallback.campaignRecipients).filter((r: any) => r.clientId === clientId && r.campaignId === campaignId);
+      if (status) list = list.filter((r: any) => r.status === status);
+      return list;
+    }
+  }
+
+  async updateCampaignRecipient(clientId: string, campaignId: string, customerPhone: string, updates: any): Promise<boolean> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      const rec = Object.values(this.memoryFallback.campaignRecipients).find((r: any) => r.clientId === clientId && r.campaignId === campaignId && r.customerPhone === customerPhone);
+      if (rec) {
+        Object.assign(rec, updates);
+        return true;
+      }
+      return false;
+    }
+
+    try {
+      await this.db
+        .update(campaignRecipients)
+        .set(updates)
+        .where(
+          and(
+            eq(campaignRecipients.clientId, clientId),
+            eq(campaignRecipients.campaignId, campaignId),
+            eq(campaignRecipients.customerPhone, customerPhone)
+          )
+        );
+      return true;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, campaignId, customerPhone }, 'Error updating campaign recipient in PostgreSQL');
+      return false;
+    }
+  }
+
+  async markCampaignRecipientsOptedOut(customerPhone: string): Promise<number> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      let count = 0;
+      for (const recipient of Object.values(this.memoryFallback.campaignRecipients)) {
+        if (recipient.customerPhone === customerPhone && recipient.status !== 'opted_out') {
+          recipient.status = 'opted_out';
+          recipient.failureReason = 'Global opt-out';
+          count++;
+        }
+      }
+      return count;
+    }
+    try {
+      const result = await this.db.update(campaignRecipients)
+        .set({ status: 'opted_out', failureReason: 'Global opt-out' })
+        .where(eq(campaignRecipients.customerPhone, customerPhone));
+      return (result as any)?.rowCount || 0;
+    } catch (err: any) {
+      logger.error({ err: err.message, customerPhone }, 'Failed to mark campaign recipients opted out');
+      return 0;
+    }
+  }
+
+  // --- Calibration Reports ---
+  async createCalibrationReport(data: Omit<CalibrationReport, 'id'> & { id?: string }): Promise<CalibrationReport> {
+    await this.init();
+    const id = data.id || `cal_${randomUUID()}`;
+    const record: CalibrationReport = {
+      ...data,
+      id,
+      dealValueMae: data.dealValueMae ?? null,
+      status: data.status || 'proposed',
+      appliedAt: data.appliedAt || null,
+      appliedBy: data.appliedBy || null,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.calibrationReports[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(calibrationReports).values({
+        id: record.id,
+        generatedAt: record.generatedAt,
+        windowStart: record.windowStart,
+        windowEnd: record.windowEnd,
+        stats: record.stats,
+        proposals: record.proposals,
+        dealValueMae: record.dealValueMae,
+        status: record.status,
+        appliedAt: record.appliedAt,
+        appliedBy: record.appliedBy,
+        createdAt: record.generatedAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, id }, 'Error creating calibration report in PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create calibration report', err);
+      this.memoryFallback.calibrationReports[id] = record;
+      return record;
+    }
+  }
+
+  async getCalibrationReport(id: string): Promise<CalibrationReport | null> {
+    await this.init();
+    if (!id) return null;
+    if (this.useMemoryFallback || !this.db) {
+      return this.memoryFallback.calibrationReports[id] || null;
+    }
+
+    try {
+      const rows = await this.db.select().from(calibrationReports).where(eq(calibrationReports.id, id)).limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        generatedAt: r.generatedAt,
+        windowStart: r.windowStart,
+        windowEnd: r.windowEnd,
+        stats: r.stats as any,
+        proposals: r.proposals as any,
+        dealValueMae: r.dealValueMae,
+        status: r.status as any,
+        appliedAt: r.appliedAt,
+        appliedBy: r.appliedBy,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, id }, 'Error getting calibration report from PostgreSQL');
+      return this.memoryFallback.calibrationReports[id] || null;
+    }
+  }
+
+  async listCalibrationReports(status?: string): Promise<CalibrationReport[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.calibrationReports);
+      if (status) list = list.filter((r) => r.status === status);
+      return list.sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
+    }
+
+    try {
+      const query = status
+        ? this.db.select().from(calibrationReports).where(eq(calibrationReports.status, status as any)).orderBy(desc(calibrationReports.generatedAt))
+        : this.db.select().from(calibrationReports).orderBy(desc(calibrationReports.generatedAt));
+      const rows = await query;
+      return rows.map((r) => ({
+        id: r.id,
+        generatedAt: r.generatedAt,
+        windowStart: r.windowStart,
+        windowEnd: r.windowEnd,
+        stats: r.stats as any,
+        proposals: r.proposals as any,
+        dealValueMae: r.dealValueMae,
+        status: r.status as any,
+        appliedAt: r.appliedAt,
+        appliedBy: r.appliedBy,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error listing calibration reports from PostgreSQL');
+      let list = Object.values(this.memoryFallback.calibrationReports);
+      if (status) list = list.filter((r) => r.status === status);
+      return list.sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
+    }
+  }
+
+  async updateCalibrationReport(id: string, updates: Partial<CalibrationReport>): Promise<CalibrationReport | null> {
+    await this.init();
+    const existing = await this.getCalibrationReport(id);
+    if (!existing) return null;
+    const updated: CalibrationReport = { ...existing, ...updates, id };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.calibrationReports[id] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db
+        .update(calibrationReports)
+        .set({
+          status: updated.status,
+          appliedAt: updated.appliedAt,
+          appliedBy: updated.appliedBy,
+        })
+        .where(eq(calibrationReports.id, id));
+      return updated;
+    } catch (err: any) {
+      logger.error({ err: err.message, id }, 'Error updating calibration report in PostgreSQL');
+      this.memoryFallback.calibrationReports[id] = updated;
+      return updated;
+    }
+  }
+
+  // --- Signal Weight Overrides ---
+  async createSignalWeightOverride(data: {
+    signalType: MoneySignalType | PainSignalType;
+    weight: number;
+    version: number;
+    sourceReportId?: string;
+    appliedBy: string;
+  }): Promise<any> {
+    await this.init();
+    const id = `wgt_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record = {
+      id,
+      signalType: data.signalType,
+      weight: data.weight,
+      version: data.version,
+      sourceReportId: data.sourceReportId || null,
+      appliedBy: data.appliedBy,
+      appliedAt: now,
+      isActive: true,
+      createdAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.signalWeightOverrides[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(signalWeightOverrides).values(record);
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, id }, 'Error creating signal weight override in PostgreSQL');
+      this.memoryFallback.signalWeightOverrides[id] = record;
+      return record;
+    }
+  }
+
+  async getActiveSignalWeightOverrides(): Promise<any[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      return Object.values(this.memoryFallback.signalWeightOverrides).filter((w: any) => w.isActive);
+    }
+
+    try {
+      return await this.db.select().from(signalWeightOverrides).where(eq(signalWeightOverrides.isActive, true));
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error getting active signal weight overrides from PostgreSQL');
+      return Object.values(this.memoryFallback.signalWeightOverrides).filter((w: any) => w.isActive);
+    }
+  }
+
+  async deactivateSignalWeightOverrides(signalTypes: string[]): Promise<void> {
+    await this.init();
+    if (signalTypes.length === 0) return;
+
+    if (this.useMemoryFallback || !this.db) {
+      for (const item of Object.values(this.memoryFallback.signalWeightOverrides) as any[]) {
+        if (signalTypes.includes(item.signalType)) {
+          item.isActive = false;
+        }
+      }
+      return;
+    }
+
+    try {
+      await this.db
+        .update(signalWeightOverrides)
+        .set({ isActive: false })
+        .where(and(eq(signalWeightOverrides.isActive, true), inArray(signalWeightOverrides.signalType, signalTypes as any)));
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error deactivating signal weight overrides in PostgreSQL');
+    }
+  }
+
+  // --- Case Study Snippets ---
+  async createCaseStudySnippet(clientId: string, data: Omit<CaseStudySnippet, 'id' | 'createdAt'> & { id?: string }): Promise<CaseStudySnippet> {
+    await this.init();
+    const id = data.id || `cs_${randomUUID()}`;
+    const now = new Date().toISOString();
+    const record: CaseStudySnippet = {
+      ...data,
+      id,
+      clientId,
+      approvedBy: data.approvedBy || null,
+      approvedAt: data.approvedAt || null,
+      isActive: data.isActive ?? false,
+      createdAt: now,
+    };
+
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.caseStudySnippets[id] = record;
+      return record;
+    }
+
+    try {
+      await this.db.insert(caseStudySnippets).values({
+        id: record.id,
+        clientId: record.clientId,
+        category: record.category,
+        city: record.city,
+        anonymisedLabel: record.anonymisedLabel,
+        metricSentence: record.metricSentence,
+        windowStart: record.windowStart,
+        windowEnd: record.windowEnd,
+        approvedBy: record.approvedBy,
+        approvedAt: record.approvedAt,
+        isActive: record.isActive,
+        createdAt: record.createdAt,
+      });
+      return record;
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId, id }, 'Error creating case study snippet in PostgreSQL');
+      this.memoryFallback.caseStudySnippets[id] = record;
+      return record;
+    }
+  }
+
+  async listCaseStudySnippets(filter?: { category?: string; city?: string; activeOnly?: boolean }): Promise<CaseStudySnippet[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      let list = Object.values(this.memoryFallback.caseStudySnippets);
+      if (filter?.category) list = list.filter((s) => s.category.toLowerCase() === filter.category!.toLowerCase());
+      if (filter?.city) list = list.filter((s) => s.city.toLowerCase() === filter.city!.toLowerCase());
+      if (filter?.activeOnly) list = list.filter((s) => s.isActive);
+      return list;
+    }
+
+    try {
+      const conditions = [];
+      if (filter?.category) conditions.push(eq(caseStudySnippets.category, filter.category));
+      if (filter?.city) conditions.push(eq(caseStudySnippets.city, filter.city));
+      if (filter?.activeOnly) conditions.push(eq(caseStudySnippets.isActive, true));
+
+      const query = conditions.length > 0
+        ? this.db.select().from(caseStudySnippets).where(and(...conditions))
+        : this.db.select().from(caseStudySnippets);
+      const rows = await query;
+      return rows.map((r) => ({
+        id: r.id,
+        clientId: r.clientId,
+        category: r.category,
+        city: r.city,
+        anonymisedLabel: r.anonymisedLabel,
+        metricSentence: r.metricSentence,
+        windowStart: r.windowStart,
+        windowEnd: r.windowEnd,
+        approvedBy: r.approvedBy,
+        approvedAt: r.approvedAt,
+        isActive: r.isActive,
+        createdAt: r.createdAt,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message }, 'Error listing case study snippets from PostgreSQL');
+      let list = Object.values(this.memoryFallback.caseStudySnippets);
+      if (filter?.category) list = list.filter((s) => s.category.toLowerCase() === filter.category!.toLowerCase());
+      if (filter?.city) list = list.filter((s) => s.city.toLowerCase() === filter.city!.toLowerCase());
+      if (filter?.activeOnly) list = list.filter((s) => s.isActive);
+      return list;
+    }
+  }
+
+  async updateCaseStudySnippet(id: string, updates: Partial<CaseStudySnippet>): Promise<CaseStudySnippet | null> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      const s = this.memoryFallback.caseStudySnippets[id];
+      if (!s) return null;
+      const updated = { ...s, ...updates, id };
+      this.memoryFallback.caseStudySnippets[id] = updated;
+      return updated;
+    }
+
+    try {
+      await this.db.update(caseStudySnippets).set(updates).where(eq(caseStudySnippets.id, id));
+      const rows = await this.db.select().from(caseStudySnippets).where(eq(caseStudySnippets.id, id)).limit(1);
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        id: r.id,
+        clientId: r.clientId,
+        category: r.category,
+        city: r.city,
+        anonymisedLabel: r.anonymisedLabel,
+        metricSentence: r.metricSentence,
+        windowStart: r.windowStart,
+        windowEnd: r.windowEnd,
+        approvedBy: r.approvedBy,
+        approvedAt: r.approvedAt,
+        isActive: r.isActive,
+        createdAt: r.createdAt,
+      };
+    } catch (err: any) {
+      logger.error({ err: err.message, id }, 'Error updating case study snippet in PostgreSQL');
+      return null;
+    }
+  }
+
   async clearAllData(): Promise<void> {
     await this.init();
-    this.memoryFallback = { runs: {}, leads: {}, events: [], identities: {}, outreachControls: {}, outreachAttempts: [], agentTelemetry: [], costLedger: [], statusTransitions: [], runRequests: {}, runLeases: {}, leadStageClaims: {}, humanReviews: [], truthClaims: {}, temporalSnapshots: [], temporalTriggers: [] };
+    this.memoryFallback = {
+      runs: {},
+      leads: {},
+      events: [],
+      identities: {},
+      outreachControls: {},
+      outreachAttempts: [],
+      agentTelemetry: [],
+      costLedger: [],
+      statusTransitions: [],
+      runRequests: {},
+      runLeases: {},
+      leadStageClaims: {},
+      humanReviews: [],
+      truthClaims: {},
+      temporalSnapshots: [],
+      temporalTriggers: [],
+      leadSignals: {},
+      offerAssessments: {},
+      clients: {},
+      clientChannels: {},
+      clientServices: {},
+      clientResources: {},
+      clientKnowledge: {},
+      conversations: {},
+      messages: {},
+      bookings: {},
+      inboundEvents: [],
+      escalations: {},
+      demoAgents: {},
+      proofAssets: {},
+      reviewRequests: {},
+      reviewResponses: {},
+      campaigns: {},
+      campaignRecipients: {},
+      calibrationReports: {},
+      signalWeightOverrides: {},
+      caseStudySnippets: {},
+    };
     if (this.db) {
       try {
+        await this.pool?.query('DELETE FROM case_study_snippets');
+        await this.pool?.query('DELETE FROM signal_weight_overrides');
+        await this.pool?.query('DELETE FROM calibration_reports');
+        await this.pool?.query('DELETE FROM campaign_recipients');
+        await this.pool?.query('DELETE FROM campaigns');
+        await this.pool?.query('DELETE FROM review_responses');
+        await this.pool?.query('DELETE FROM review_requests');
+        await this.pool?.query('DELETE FROM proof_assets');
+        await this.pool?.query('DELETE FROM demo_agents');
+        await this.pool?.query('DELETE FROM escalations');
+        await this.pool?.query('DELETE FROM inbound_events');
+        await this.pool?.query('DELETE FROM bookings');
+        await this.pool?.query('DELETE FROM messages');
+        await this.pool?.query('DELETE FROM conversations');
+        await this.pool?.query('DELETE FROM client_knowledge');
+        await this.pool?.query('DELETE FROM client_resources');
+        await this.pool?.query('DELETE FROM client_services');
+        await this.pool?.query('DELETE FROM client_channels');
+        await this.pool?.query('DELETE FROM clients');
         await this.pool?.query('DELETE FROM outreach_attempts');
         await this.pool?.query('DELETE FROM outreach_contact_controls');
         await this.pool?.query('DELETE FROM agent_telemetry');
@@ -2114,6 +6555,8 @@ class DatabaseService {
         await this.pool?.query('DELETE FROM run_requests');
         await this.pool?.query('DELETE FROM human_reviews');
         await this.pool?.query('DELETE FROM lead_truth_claims');
+        await this.pool?.query('DELETE FROM offer_assessments');
+        await this.pool?.query('DELETE FROM lead_signals');
         await this.pool?.query('DELETE FROM temporal_triggers');
         await this.pool?.query('DELETE FROM temporal_snapshots');
         await this.db.delete(traceEvents);

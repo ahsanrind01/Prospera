@@ -11,6 +11,8 @@ import { buildManualOutreachAsset, runContactStrategyAgent } from '../agents/con
 import { runScoringAgent, calculateSalesPriority, computeEvidenceTier } from '../agents/scoring';
 import { runArbiterAgent } from '../agents/arbiter';
 import { runDraftingAgent } from '../agents/drafting';
+import { runOfferStrategyAgent } from '../agents/offerStrategy';
+import { classifyLeadDisposition } from '../lib/leadDisposition';
 import { runEligibilityAgent, canPursueLead } from '../agents/eligibility';
 import { enrichLeadWithApifySocial } from '../agents/socialEnrichment';
 import { withRetryAndReason } from './retry';
@@ -18,6 +20,11 @@ import { beginAgentTelemetry, finishAgentTelemetry, getAgentTelemetryContext, ru
 import { logger } from '../lib/logger';
 import { LLMClient } from '../lib/llmClient';
 import { getIndustryProfile } from '../lib/industryProfiles';
+import { getBaseDealValue } from '../lib/industryProfiles';
+import { buildCohortBenchmark } from '../lib/signals/cohortBenchmark';
+import { harvestSignals } from '../lib/signals/signalHarvester';
+import { evaluateGates } from '../lib/signals/moneyPainGates';
+import { getModeDefinition } from '../lib/leadGenModes';
 import { assessClaimCorroboration, buildLeadTruthClaims, hasStaleCriticalEvidence } from '../lib/leadTruth';
 import { validateScoringOutput } from '../lib/hallucinationGuard';
 import { assessContactVerification } from '../lib/contactVerification';
@@ -32,6 +39,9 @@ import {
 } from '../lib/progressiveQualification';
 import { runGoogleReviewsRefresh } from '../lib/apifyClient';
 import { normalizeReview } from '../lib/temporalMonitoring';
+import { buildDemoAgent } from '../lib/proof/demoAgentBuilder';
+import { renderProofAsset } from '../lib/proof/proofAssetRenderer';
+import { getSnippetForCategory } from '../lib/caseStudies/caseStudyLibrary';
 import {
   AgentRole,
   ConversionTier,
@@ -54,10 +64,16 @@ import {
   CompetitiveContext,
   PublicReviewSnippet,
   OutreachBundle,
+  LeadGenMode,
+  SignalHarvestOutput,
+  OfferAssessment,
 } from '../src/types';
 
 // Global event bus for broadcasting SSE events in real-time
 export const orchestratorEvents = new EventEmitter();
+
+/** Relative scheduling weights for the two additive mode agents. */
+export const AGENT_WEIGHTS = { signal_harvest: 5, offer_strategy: 6 } as const;
 
 function reviewRowMatchesLead(row: Record<string, unknown>, lead: RawLeadData): boolean {
   const placeId = String(row.placeDataId || row.placeId || row.place_id || '').trim();
@@ -446,6 +462,7 @@ export async function runOrchestration(request: OrchestratorRunRequest): Promise
     category: request.category,
     city: request.city,
     country: request.country,
+    mode: request.mode || 'website',
     limit,
     processAll,
     status: 'running',
@@ -517,7 +534,7 @@ export async function resumeInterruptedRuns(): Promise<void> {
     if (leads.length === 0) {
       logger.warn({ runId: run.id }, '[Orchestrator] Resuming interrupted run from discovery because no lead checkpoint was persisted');
       try {
-        await executeRunPipeline(run, { category: run.category, city: run.city, country: run.country || '', limit: run.limit });
+        await executeRunPipeline(run, { category: run.category, city: run.city, country: run.country || '', limit: run.limit, mode: run.mode || 'website' });
       } catch (err: any) {
         await db.updateRun(run.id, {
           status: 'failed',
@@ -540,7 +557,7 @@ export async function resumeInterruptedRuns(): Promise<void> {
     try {
       await executeRunPipeline(
         run,
-        { category: run.category, city: run.city, country: run.country || '', limit: run.limit },
+        { category: run.category, city: run.city, country: run.country || '', limit: run.limit, mode: run.mode || 'website' },
         resumableLeads
       );
     } catch (err: any) {
@@ -634,6 +651,15 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         completedAt: new Date().toISOString(),
       });
       return;
+    }
+
+    // Near-misses are evidence-incomplete, not invalid businesses. Keep them
+    // in the durable pipeline so disposition logic can route them to Warm or
+    // Nurture instead of silently deleting them at the discovery threshold.
+    const nearMisses = (finderResult.nearMisses || []).filter((candidate) => !rawLeads.some((lead) => lead.placeId && lead.placeId === candidate.placeId));
+    if (nearMisses.length > 0) {
+      rawLeads = [...rawLeads, ...nearMisses];
+      emitTrace({ runId, agent: 'finder', status: 'info', message: `Retained ${nearMisses.length} evidence-incomplete near-miss candidate(s) for Warm/Nurture routing.` });
     }
 
     emitTrace({
@@ -896,6 +922,7 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
     const candidateProcessingList = [...activeCandidates, ...nearMissCandidates];
     freshCandidates.splice(0, freshCandidates.length, ...candidateProcessingList);
     const isDemoMode = freshCandidates.some((l) => l.isSynthetic);
+    const cohortBenchmark = buildCohortBenchmark(freshCandidates, request.category, request.city);
 
     await db.updateRun(runId, {
       totalLeadsFound: freshCandidates.length,
@@ -993,6 +1020,7 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
       const initialLead: LeadRecord = {
         id: leadId,
         runId,
+        mode: run.mode || request.mode || 'website',
         placeId: raw.placeId,
         status: 'found',
         raw,
@@ -1564,6 +1592,80 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
           enrichment.truthClaimIds = truthClaims.map((claim) => claim.id);
         }
         await updateLeadChecked(leadId, { raw, enrichment });
+
+        // ----------------------------------------------------
+        // 2. SIGNAL HARVEST + MONEY/PAIN GATES (before expensive LLM agents)
+        // ----------------------------------------------------
+        const mode = (run.mode || request.mode || 'website') as LeadGenMode;
+        const preStage2OutreachCount = await db.countRecentMarketOutreach(raw.city || request.city, cooldownSince, raw.category || request.category);
+        const preStage2OutreachLimit = Math.max(1, Number(process.env.MARKET_MAX_RECENT_OUTREACH || 75));
+        const harvest = await harvestSignals({ runId, leadId, mode, raw, enrichment, cohort: cohortBenchmark, allowMetered: preStage2OutreachCount !== null && preStage2OutreachCount < preStage2OutreachLimit });
+        await db.saveLeadSignals(leadId, runId, mode, harvest);
+        const harvestedDisposition = classifyLeadDisposition({ raw, enrichment, harvest });
+        await updateLeadChecked(leadId, {
+          raw,
+          enrichment,
+          mode,
+          moneyScore: harvest.moneyScore,
+          painScore: harvest.painScore,
+          signalHarvest: harvest,
+          disposition: harvestedDisposition.disposition,
+          contactabilityGrade: harvestedDisposition.contactabilityGrade,
+          contactRoutes: harvestedDisposition.routes,
+          nextReviewAt: harvestedDisposition.nextReviewAt,
+          currentTrigger: harvestedDisposition.reason,
+        });
+        const gateEvaluation = evaluateGates({
+          mode,
+          signals: harvest.signals,
+          harvest,
+          enrichment,
+          raw,
+          estimatedDealValue: Number.MAX_SAFE_INTEGER,
+          placeBusinessStatus: raw.businessStatus || null,
+        });
+        if (!gateEvaluation.allPassed) {
+          const definition = getModeDefinition(mode);
+          const failingGate = gateEvaluation.gateResults.find((gate) => !gate.passed);
+          const assessment: OfferAssessment = {
+            mode,
+            verdict: 'deprioritize',
+            offerTier: null,
+            primaryOffer: definition.primaryOfferFamily,
+            pitchAngle: '',
+            proofAssetSpec: null,
+            estimatedDealValue: getBaseDealValue(raw.category),
+            monthlyFeeTarget: definition.monthlyFeeTarget,
+            moneyScore: harvest.moneyScore,
+            painScore: harvest.painScore,
+            gateResults: gateEvaluation.gateResults,
+            confidence: 0,
+            reasoning: `Deprioritized at the ${failingGate?.gate || 'qualification'} gate: ${failingGate?.reason || 'gate failed'}`,
+            evidenceUsed: failingGate?.evidence || [],
+            assessedAt: new Date().toISOString(),
+          };
+          await db.saveOfferAssessment(leadId, runId, assessment);
+          const disposition = classifyLeadDisposition({ raw, enrichment, harvest });
+          const retainedStatus: LeadStatus = disposition.disposition === 'nurture' ? 'nurture' : 'verification_required';
+          if (disposition.disposition === 'reject') {
+            await updateLeadStatusChecked(leadId, 'rejected', { mode, offerAssessment: assessment, disposition: 'reject', contactabilityGrade: disposition.contactabilityGrade, contactRoutes: disposition.routes, rejectedAt: new Date().toISOString(), errorMessage: assessment.reasoning }, 'disposition');
+          } else {
+            await updateLeadStatusChecked(leadId, retainedStatus, {
+              mode,
+              offerAssessment: assessment,
+              disposition: disposition.disposition,
+              contactabilityGrade: disposition.contactabilityGrade,
+              contactRoutes: disposition.routes,
+              nextReviewAt: disposition.nextReviewAt,
+              currentTrigger: disposition.reason,
+              errorMessage: assessment.reasoning,
+            }, 'disposition');
+          }
+          avoidedCount++;
+          emitTrace({ runId, leadId, leadName: raw.name, agent: 'signal_harvest', status: 'info', message: `Qualification routed "${raw.name}" to ${disposition.disposition} rather than deleting it.`, data: { gateResults: gateEvaluation.gateResults, disposition } });
+          return;
+        }
+
         emitTrace({
           runId,
           leadId,
@@ -1868,6 +1970,26 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         }
         scoring.evidenceTier = computeEvidenceTier(scoring.evidenceConfidence ?? 0);
 
+        // ----------------------------------------------------
+        // OFFER STRATEGY DECIDER (deterministic gates/tier/value, LLM angle last)
+        // ----------------------------------------------------
+        const offerMode = (run.mode || request.mode || 'website') as LeadGenMode;
+        let offerAssessment = existingResumeLead?.offerAssessment;
+        if (!offerAssessment) {
+          const offerTelemetry = beginAgentTelemetry('offer_strategy', 1, 2, runId, leadId);
+          try {
+            const persistedLead = await db.getLead(leadId);
+            offerAssessment = await runInAgentTelemetryContext(offerTelemetry, () => runOfferStrategyAgent(persistedLead || initialLead, enrichment, buyerIntelligence, scoring, harvest, cohortBenchmark, offerMode));
+            finishAgentTelemetry(offerTelemetry, 'success');
+          } catch (error) {
+            finishAgentTelemetry(offerTelemetry, 'failure', error);
+            throw error;
+          }
+        }
+        await db.saveOfferAssessment(leadId, runId, offerAssessment);
+        await updateLeadChecked(leadId, { mode: offerMode, offerAssessment, moneyScore: offerAssessment.moneyScore, painScore: offerAssessment.painScore });
+        emitTrace({ runId, leadId, leadName: raw.name, agent: 'offer_strategy', status: 'completed', message: `Offer strategy assessed ${offerAssessment.verdict} with Tier ${offerAssessment.offerTier || '—'} at ${offerAssessment.confidence}% confidence.`, data: { offerAssessment } });
+
         // S/A/B/C CONVERSION TIER GATING (Part 2)
         // ----------------------------------------------------
         const profile = getIndustryProfile(raw.category || '');
@@ -1948,6 +2070,14 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         );
         await ensureActive();
         contactStrategy.evidenceClaimIds = truthClaims.map((claim) => claim.id);
+        const disposition = classifyLeadDisposition({ raw, enrichment, harvest });
+        await updateLeadChecked(leadId, {
+          disposition: disposition.disposition,
+          contactabilityGrade: disposition.contactabilityGrade,
+          contactRoutes: disposition.routes,
+          nextReviewAt: disposition.nextReviewAt,
+          currentTrigger: disposition.reason,
+        });
         if (recoveredRank < checkpointRank('arbitrated')) await updateLeadStatusChecked(leadId, 'arbitrated', { contactStrategy, raw });
         emitTrace({
           runId,
@@ -1971,6 +2101,27 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
           if (contactStrategy.decision === 'wait') heldCount++;
           else researchOnlyCount++;
         return;
+        }
+
+        if (getModeDefinition(offerMode).manualSendOnly) {
+          const manualOutreachAsset = buildManualOutreachAsset(raw, enrichment, contactStrategy, truthClaims);
+          await updateLeadStatusChecked(leadId, manualOutreachAsset ? 'awaiting_approval' : 'qualified_no_contact', {
+            finalScore, raw, contactStrategy, manualOutreachAsset,
+            outreachBundle: {
+              recommendedChannel: contactStrategy.recommendedChannel,
+              channelConfidence: contactStrategy.channelConfidence,
+              targetRole: contactStrategy.targetRole,
+              strategy: contactStrategy,
+              manualAsset: manualOutreachAsset,
+              evidenceClaimIds: manualOutreachAsset?.evidenceClaimIds || contactStrategy.evidenceClaimIds || [],
+              createdAt: new Date().toISOString(),
+            } satisfies OutreachBundle,
+            errorMessage: manualOutreachAsset ? 'Manual mode asset prepared; operator action required' : 'Manual mode has no supported outreach asset',
+          });
+          if (manualOutreachAsset) { leadsProcessed++; manualAssetCount++; manualReadyCount++; }
+          else researchOnlyCount++;
+          emitTrace({ runId, leadId, leadName: raw.name, agent: 'drafting', status: 'info', message: `Manual-send-only ${offerMode} mode asset prepared for "${raw.name}".`, data: { manualOutreachAsset } });
+          return;
         }
 
         if (hasStaleCriticalEvidence(raw)) {
@@ -2068,8 +2219,8 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         // 5. CONTACT-VERIFIED CHANNEL SELECTION (B5)
         // ----------------------------------------------------
         const hasPhone = ['provider_verified', 'operator_verified'].includes(raw.contactVerification.phone);
-        const marketOutreachCount = await db.countRecentMarketOutreach(raw.city || request.city, cooldownSince);
-        const marketOutreachLimit = Math.max(1, Number(process.env.MARKET_MAX_RECENT_OUTREACH || 10));
+        const marketOutreachCount = await db.countRecentMarketOutreach(raw.city || request.city, cooldownSince, raw.category || request.category);
+        const marketOutreachLimit = Math.max(1, Number(process.env.MARKET_MAX_RECENT_OUTREACH || 75));
         if (marketOutreachCount === null) {
           const reason = 'Market outreach history could not be verified because persistence is unavailable';
           await updateLeadStatusChecked(leadId, 'verification_required', {
@@ -2206,6 +2357,28 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
           message: `Drafting hyper-personalized pitch for "${raw.name}" via ${targetChannel.toUpperCase()} (Final score: ${finalScore})...`,
         });
 
+        let proofAssetUrl: string | undefined;
+        let demoAgentUrl: string | undefined;
+        let caseStudySnippet: string | undefined;
+        const publicBaseUrl = process.env.PUBLIC_BASE_URL || 'http://localhost:3000';
+        if (offerAssessment?.proofAssetSpec?.assetType === 'demo_agent_transcript') {
+          try {
+            const demoAgent = await buildDemoAgent({ leadId });
+            demoAgentUrl = `${publicBaseUrl}/demo/${demoAgent.slug}`;
+          } catch (error: any) {
+            logger.warn({ leadId, err: error.message }, 'Demo proof generation failed; drafting without demo link');
+          }
+        } else if (offerAssessment?.proofAssetSpec?.assetType) {
+          try {
+            const proofAsset = await renderProofAsset({ leadId, assetType: offerAssessment.proofAssetSpec.assetType });
+            proofAssetUrl = `${publicBaseUrl}/proof/${proofAsset.slug}`;
+          } catch (error: any) {
+            logger.warn({ leadId, err: error.message }, 'Proof asset generation failed; drafting without proof link');
+          }
+        }
+        const snippet = await getSnippetForCategory(raw.category || '', raw.city || '');
+        caseStudySnippet = snippet?.metricSentence || undefined;
+
         const draft = existingResumeLead?.draft || await withRetryAndReason<DraftingOutput>(
           async (feedback) => {
             if (feedback) {
@@ -2215,12 +2388,15 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
               raw,
               enrichment,
               finalScore,
-              hasDisagreement ? arbiter.reasoning : scoring.reasoning,
+              [hasDisagreement ? arbiter.reasoning : scoring.reasoning, offerAssessment ? `Offer family: ${offerAssessment.primaryOffer}. Evidence-bound pitch angle: ${offerAssessment.pitchAngle}. Proof asset: ${offerAssessment.proofAssetSpec?.assetType || 'none'}.` : ''].filter(Boolean).join(' '),
               feedback,
               targetChannel,
               buyerIntelligence,
               undefined,
-              contactStrategy
+              contactStrategy,
+              proofAssetUrl,
+              demoAgentUrl,
+              caseStudySnippet
             );
           },
           {
@@ -2267,7 +2443,7 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
           leadName: raw.name,
           agent: 'drafting',
           status: 'completed',
-          message: `3-touch sequence drafted for [${draft.channel.toUpperCase()}] — awaiting approval.`,
+          message: `4-touch sequence drafted for [${draft.channel.toUpperCase()}] — awaiting approval.`,
           data: { draft },
         });
 
@@ -2277,7 +2453,7 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
           leadName: raw.name,
           agent: 'human_gate',
           status: 'info',
-          message: `🛑 HUMAN GATE: 3-touch sequence drafted for [${draft.channel.toUpperCase()}] — awaiting approval. Autonomous sending is strictly disabled.`,
+          message: `🛑 HUMAN GATE: 4-touch sequence drafted for [${draft.channel.toUpperCase()}] — awaiting approval. Autonomous sending is strictly disabled.`,
           data: { leadId, finalScore, channel: draft.channel },
         });
 

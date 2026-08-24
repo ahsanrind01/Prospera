@@ -7,6 +7,7 @@ import { LeadRecord, PublicReviewSnippet, ReviewTheme, TemporalSnapshot, Tempora
 import { logger } from './logger';
 import { analyzeReviewIntelligence, buildDigitalPainOpportunity } from './reviewIntelligence';
 import { runGoogleReviewsRefresh } from './apifyClient';
+import { classifyLeadDisposition } from './leadDisposition';
 
 export interface TemporalMonitoringResult {
   checked: number;
@@ -56,6 +57,7 @@ function themeCounts(themes: ReviewTheme[] | undefined): Record<string, number> 
 }
 
 function websiteFacts(lead: LeadRecord, inspected: Awaited<ReturnType<typeof inspectWebsite>>) {
+  const adSignals = (lead.signalHarvest?.signals || []).filter((signal) => ['meta_active_ads', 'meta_sustained_ads', 'boosted_social_posts'].includes(signal.type));
   return {
     website: lead.raw.website || null,
     websiteExistenceStatus: inspected.websiteExistenceStatus,
@@ -68,6 +70,11 @@ function websiteFacts(lead: LeadRecord, inspected: Awaited<ReturnType<typeof ins
     detectedSocials: inspected.detectedSocials,
     reviewCount: lead.raw.userRatingsTotal || null,
     rating: lead.raw.rating || null,
+    businessStatus: lead.raw.businessStatus || null,
+    address: lead.raw.address || null,
+    openingHours: lead.raw.openingHours || null,
+    adSignalCount: adSignals.length,
+    adSignalTypes: adSignals.map((signal) => signal.type),
   };
 }
 
@@ -115,6 +122,19 @@ function detectTriggers(leadId: string, previous: Record<string, unknown> | null
   if (previous.hiringSignal === false && current.hiringSignal === true) {
     add('new_hiring_signal', false, true, 0.82, ['Hiring or careers language is newly detected on the website']);
   }
+  const beforeAds = Number(previous.adSignalCount || 0);
+  const afterAds = Number(current.adSignalCount || 0);
+  if (beforeAds === 0 && afterAds > 0) add('ads_appeared', beforeAds, afterAds, 0.82, ['Advertising evidence appeared after the previous snapshot']);
+  else if (afterAds > beforeAds) add('ad_activity_increased', beforeAds, afterAds, 0.78, ['Advertising evidence increased since the previous snapshot']);
+  if (previous.businessStatus && current.businessStatus && previous.businessStatus !== current.businessStatus) {
+    add('business_status_changed', previous.businessStatus, current.businessStatus, 0.95, ['Operating status changed between persisted snapshots']);
+  }
+  if (previous.address && current.address && previous.address !== current.address) {
+    add('address_changed', previous.address, current.address, 0.8, ['Business address changed between persisted snapshots']);
+  }
+  if (JSON.stringify(previous.openingHours || null) !== JSON.stringify(current.openingHours || null)) {
+    add('hours_changed', previous.openingHours || null, current.openingHours || null, 0.72, ['Published opening hours changed between persisted snapshots']);
+  }
   return triggers;
 }
 
@@ -152,6 +172,7 @@ export async function runTemporalMonitoring(limit = 25, onProgress?: TemporalPro
   for (const lead of leads) {
     try {
       const previous = await db.getLatestTemporalSnapshot(lead.id);
+      const priorReviewCounts = await db.getTemporalReviewCounts(lead.id);
       const inspected = await inspectWebsite(lead.raw.website);
       let monitoredLead = lead.raw;
       const checkedAt = new Date().toISOString();
@@ -173,6 +194,7 @@ export async function runTemporalMonitoring(limit = 25, onProgress?: TemporalPro
         newReviews: newReviews.length,
         rating: lead.raw.rating || null,
         reviewCount: lead.raw.userRatingsTotal || null,
+        temporalReviewCounts: [...priorReviewCounts, reviewIntelligence?.reviewCount || lead.raw.userRatingsTotal || 0].slice(-12),
         latestReviewAt: mergedReviews.map((review) => review.publishedAt).filter(Boolean).sort().slice(-1)[0] || null,
         complaintThemes: reviewIntelligence?.themes || [],
         error: reviewRefreshError,
@@ -192,6 +214,16 @@ export async function runTemporalMonitoring(limit = 25, onProgress?: TemporalPro
       for (const trigger of triggers) {
         await db.createTemporalTrigger(trigger);
         result.triggers.push(trigger);
+      }
+      if (triggers.length > 0) {
+        const disposition = classifyLeadDisposition({ raw: monitoredLead, enrichment: refreshedEnrichment, harvest: lead.signalHarvest });
+        await db.updateLead(lead.id, {
+          disposition: disposition.disposition === 'nurture' ? 'warm' : disposition.disposition,
+          contactabilityGrade: disposition.contactabilityGrade,
+          contactRoutes: disposition.routes,
+          currentTrigger: triggers.map((trigger) => trigger.type).join(', '),
+          nextReviewAt: null,
+        });
       }
       result.checked++;
       onProgress?.(`Review and website monitoring completed for "${lead.raw.name}"${newReviews.length ? `: ${newReviews.length} new review${newReviews.length === 1 ? '' : 's'}` : ''}.`, { provider: 'apify_google_reviews', leadId: lead.id, newReviews: newReviews.length, complaintThemes: reviewIntelligence?.themes.map((theme) => theme.theme) || [] });

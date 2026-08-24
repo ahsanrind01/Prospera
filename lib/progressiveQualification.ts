@@ -327,14 +327,14 @@ export function canDraftLead(
   const channel = contactStrategy.recommendedChannel;
   if (channel === 'email') {
     const hasValidEmail =
-      ['provider_verified', 'operator_verified'].includes(candidate.contactVerification?.email || '') &&
+      ['present_unverified', 'syntactically_valid', 'provider_verified', 'operator_verified'].includes(candidate.contactVerification?.email || '') &&
       Boolean(enrichment.detectedEmail || candidate.email);
     if (!hasValidEmail) {
-      return { allowed: false, reason: 'Recommended email channel lacks verified email address' };
+      return { allowed: false, reason: 'Recommended email channel lacks an actionable email address' };
     }
   } else if (channel === 'whatsapp' || channel === 'phone') {
     const hasValidPhone =
-      ['provider_verified', 'operator_verified'].includes(candidate.contactVerification?.phone || '') &&
+      ['present_unverified', 'syntactically_valid', 'provider_verified', 'operator_verified'].includes(candidate.contactVerification?.phone || '') &&
       Boolean(candidate.contactVerification?.phoneNormalized || candidate.phone);
     if (!hasValidPhone) {
       return { allowed: false, reason: 'Recommended phone/whatsapp channel lacks verified phone number' };

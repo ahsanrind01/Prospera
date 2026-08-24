@@ -12,7 +12,8 @@
     "eval:golden": "tsx eval/validateGoldenDataset.ts",
     "eval:funnel": "node --import tsx eval/testFunnelMetrics.ts",
     "eval:finder": "tsx eval/testFinderPrecision.ts",
-    "eval:enrichment": "tsx eval/testEnrichmentAccuracy.ts"
+    "eval:enrichment": "tsx eval/testEnrichmentAccuracy.ts",
+    "test:client-engine": "tsx tests/runAllTests.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -1,0 +1,66 @@
+// Ensure required test environment variables
+process.env.CHANNEL_CRED_KEY =
+  process.env.CHANNEL_CRED_KEY || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+process.env.NODE_ENV = 'test';
+
+import { testSecretBox } from './secretBox.test';
+import { testServiceWindow } from './serviceWindow.test';
+import { testAntiHallucination } from './antiHallucination.test';
+import { testTenantIsolation } from './tenantIsolation.test';
+import { testBookingEngine } from './bookingEngine.test';
+import { testWebhookSignature } from './webhookSignature.test';
+import { testProofAndDemo } from './proofAndDemo.test';
+import { testReviewsAndCampaigns } from './reviewsAndCampaigns.test';
+import { testCalibration } from './calibration.test';
+import { testSpecCompliance } from './specCompliance.test';
+import { db } from '../server/db/database';
+
+async function runAllTests() {
+  console.log('================================================================');
+  console.log(' PROSPERA ENGINE & OPERATOR SUITE VALIDATION');
+  console.log('================================================================\n');
+
+  await db.init();
+
+  const startMs = Date.now();
+  let passed = 0;
+  let failed = 0;
+
+  const testSuites = [
+    { name: 'SecretBox AES-256-GCM', fn: testSecretBox },
+    { name: 'Meta 24-Hour Service Window Policy', fn: testServiceWindow },
+    { name: 'Anti-Hallucination Grounding Validator', fn: testAntiHallucination },
+    { name: 'Strict Multi-Tenant Data Isolation', fn: testTenantIsolation },
+    { name: 'Booking Engine Holds & Sweeper', fn: testBookingEngine },
+    { name: 'Webhook HMAC SHA-256 Signature Verification', fn: testWebhookSignature },
+    { name: 'Proof Fact Validator & Trial Demo Agent Builder', fn: testProofAndDemo },
+    { name: 'Reviews Engine & Reactivation Campaigns (Bilingual Opt-Out)', fn: testReviewsAndCampaigns },
+    { name: 'Calibration Loop, Wilson CI & Operator Approval Gate', fn: testCalibration },
+    { name: 'Locked System Specification Compliance', fn: testSpecCompliance },
+  ];
+
+  for (const suite of testSuites) {
+    try {
+      console.log(`\n--- Running [${suite.name}] ---`);
+      await suite.fn();
+      passed++;
+    } catch (err: any) {
+      console.error(`❌ Suite [${suite.name}] FAILED:`, err?.message || err);
+      failed++;
+    }
+  }
+
+  const durationMs = Date.now() - startMs;
+  console.log('\n================================================================');
+  console.log(`TEST SUMMARY: ${passed} passed, ${failed} failed (${durationMs}ms)`);
+  console.log('================================================================');
+
+  if (failed > 0) {
+    process.exit(1);
+  }
+}
+
+runAllTests().catch((err) => {
+  console.error('Fatal error running test suite:', err);
+  process.exit(1);
+});

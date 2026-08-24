@@ -26,6 +26,20 @@ export type LeadStatus =
   | 'rejected'
   | 'failed';
 
+export type LeadDisposition = 'reject' | 'hot' | 'warm' | 'nurture';
+export type ContactabilityGrade = 'C0' | 'C1' | 'C2' | 'C3' | 'C4' | 'C5';
+
+export interface ContactRoute {
+  type: 'email' | 'contact_form' | 'booking_form' | 'quote_form' | 'phone' | 'social' | 'whatsapp' | 'directory';
+  value: string;
+  confidence: 'verified' | 'likely' | 'unverified';
+  source: string;
+  lastCheckedAt: string;
+  targetRole?: string | null;
+  permissionBasis?: 'public_business_route' | 'operator_verified' | 'explicit_opt_in' | 'unknown';
+  verificationCostUsd?: number | null;
+}
+
 export type SalesOutcomeStatus =
   | 'contacted'
   | 'replied'
@@ -65,7 +79,7 @@ export interface SalesOutcome {
   updatedAt: string;
 }
 
-export type AgentRole = 'finder' | 'enrichment' | 'buyer_intelligence' | 'contact_strategy' | 'scoring' | 'arbiter' | 'drafting' | 'human_gate';
+export type AgentRole = 'finder' | 'enrichment' | 'buyer_intelligence' | 'contact_strategy' | 'scoring' | 'arbiter' | 'drafting' | 'human_gate' | 'signal_harvest' | 'offer_strategy';
 
 export type AgentTelemetryOutcome = 'success' | 'failure';
 export type AgentFailureType = 'malformed_output' | 'timeout' | 'rate_limit' | 'provider_error' | 'validation' | 'unknown';
@@ -774,6 +788,8 @@ export interface ReviewMonitoringState {
   newReviews: number;
   rating?: number | null;
   reviewCount?: number | null;
+  /** Persisted review-count observations used for cross-run velocity signals. */
+  temporalReviewCounts?: number[];
   latestReviewAt?: string | null;
   complaintThemes?: ReviewTheme[];
   error?: string | null;
@@ -1172,6 +1188,7 @@ export interface DraftingOutput {
     touch1: OutreachTouch;
     touch2: OutreachTouch;
     touch3: OutreachTouch;
+    touch4?: OutreachTouch;
   };
   languageNotes: string;
   /** Claims available to the reviewer for the generated outreach sequence. */
@@ -1198,8 +1215,18 @@ export type ConversionTier = 'S' | 'A' | 'B' | 'C';
 export interface LeadRecord {
   id: string;
   runId: string;
+  mode?: LeadGenMode;
+  moneyScore?: number;
+  painScore?: number;
+  signalHarvest?: SignalHarvestOutput;
+  offerAssessment?: OfferAssessment;
   placeId?: string | null;
   status: LeadStatus;
+  disposition?: LeadDisposition;
+  contactabilityGrade?: ContactabilityGrade;
+  contactRoutes?: ContactRoute[];
+  nextReviewAt?: string | null;
+  currentTrigger?: string | null;
   raw: RawLeadData;
   isSynthetic?: boolean;
   possibleDuplicateUnresolved?: boolean;
@@ -1306,6 +1333,7 @@ export interface RunRecord {
   category: string;
   city: string;
   country: string;
+  mode: LeadGenMode;
   limit: number;
   /** A limit of 10 is the UI's "all usable leads" discovery mode. */
   processAll?: boolean;
@@ -1335,5 +1363,505 @@ export interface OrchestratorRunRequest {
   country: string;
   limit?: number;
   minQualifyingScore?: number;
+  mode?: LeadGenMode;
   idempotencyKey?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Lead-Gen Modes, Money/Intent Signal Harvesters, and the Offer Decider
+// (append-only; see MODES.md and spec Part A)
+// ---------------------------------------------------------------------------
+
+export type LeadGenMode = 'website' | 'ai_agent' | 'instagram' | 'facebook' | 'reviews';
+
+export type MoneySignalType =
+  | 'meta_sustained_ads' | 'meta_active_ads' | 'google_ads_pixel' | 'meta_pixel'
+  | 'tiktok_pixel' | 'booking_saas' | 'ecommerce_platform' | 'aggregator_listing'
+  | 'multi_branch' | 'hiring_signal' | 'review_velocity_positive'
+  | 'boosted_social_posts' | 'follower_scale' | 'analytics_only';
+
+export type PainSignalType =
+  | 'unanswered_price_comments' | 'ads_to_weak_landing' | 'recent_negative_trend'
+  | 'unanswered_negative_reviews' | 'unanswered_phone' | 'dm_to_order_language' | 'no_booking_capability'
+  | 'rating_below_threshold' | 'low_review_volume_vs_cohort' | 'stalled_review_velocity'
+  | 'wa_link_in_bio' | 'no_website_or_dead' | 'missing_response_badge'
+  | 'demo_viewed' | 'demo_engaged' | 'demo_booking_intent';
+
+export type SignalStrength = 'strong' | 'medium' | 'weak';
+
+export interface HarvestedSignal {
+  kind: 'money' | 'pain';
+  type: MoneySignalType | PainSignalType;
+  strength: SignalStrength;
+  weight: number;              // contribution to moneyScore/painScore
+  detail: string;              // human-readable, shown to operator
+  value?: unknown;             // structured payload (e.g. { activeAdCount: 4 })
+  source: 'local_html' | 'apify_ad_library' | 'meta_ad_library_api' | 'places_api'
+        | 'psi_api' | 'apify_maps' | 'apify_instagram' | 'apify_facebook'
+        | 'instaloader' | 'cohort' | 'operator';
+  sourceUrl?: string | null;
+  observedAt: string;          // ISO
+  corroborated: boolean;       // true when ≥2 independent sources agree
+  truthClaimIds?: string[];
+}
+
+export interface SignalHarvestOutput {
+  mode: LeadGenMode;
+  signals: HarvestedSignal[];
+  moneyScore: number;          // 0-100
+  painScore: number;           // 0-100
+  stagesCompleted: Array<'stage0_local' | 'stage1_free_external' | 'stage2_metered'>;
+  skipped: Array<{ harvester: string; reason: string }>;
+  /** Count of each emitted signal type before/after deduplication is observable. */
+  signalEmissionCounts?: Record<string, number>;
+  harvestedAt: string;
+}
+
+export interface GateResult {
+  gate: 'money' | 'pain' | 'deal_value' | 'operating_status' | 'saturation';
+  passed: boolean;
+  reason: string;
+  evidence: string[];
+}
+
+export type OfferTier = 'A' | 'B' | 'C';
+export type OfferVerdict = 'pursue' | 'review' | 'deprioritize';
+
+export interface ProofAssetSpec {
+  assetType: 'reputation_scorecard' | 'annotated_site_audit' | 'demo_agent_transcript'
+           | 'missed_enquiry_estimate' | 'ad_funnel_leak_diagram';
+  headlineFact: string;        // must be a verifiable fact drawn from signals
+  supportingFacts: string[];
+  requiredSignalTypes: Array<MoneySignalType | PainSignalType>;
+}
+
+export interface OfferAssessment {
+  mode: LeadGenMode;
+  verdict: OfferVerdict;
+  offerTier: OfferTier | null;
+  primaryOffer: string;
+  pitchAngle: string;          // LLM-authored, evidence-bound
+  proofAssetSpec: ProofAssetSpec | null;
+  estimatedDealValue: number;  // USD one-off equivalent
+  monthlyFeeTarget: number;    // USD/month
+  moneyScore: number;
+  painScore: number;
+  gateResults: GateResult[];
+  confidence: number;          // 0-100, deterministic
+  reasoning: string;
+  evidenceUsed: string[];
+  assessedAt: string;
+}
+
+export interface CohortBenchmark {
+  available: boolean;
+  category: string;
+  city: string;
+  cohortSize: number;
+  medianRating: number | null;
+  medianReviewCount: number | null;
+  topThreeMedianRating: number | null;
+  topThreeMedianReviewCount: number | null;
+}
+
+export interface ReputationScorecard {
+  rating: number | null;
+  reviewCount: number;
+  benchmark: CohortBenchmark;
+  ratingGapToCohort: number | null;
+  reviewCountGapToCohort: number | null;
+  reviewsNeededFor40: number | null;
+  reviewsNeededFor45: number | null;
+  reviewsNeededToMatchCohort: number | null;
+  unansweredNegativeCount: number;
+  ownerResponseCoverage: number | null;
+  daysSinceLastReview: number | null;
+  recentTrendDelta: number | null;   // avg(last 5) − overall avg
+  crisisFlag: boolean;
+  generatedAt: string;
+}
+
+// ============================================================================
+// Multi-Tenant Client Layer, Grounded Conversation Engine & Channel Adapters
+// ============================================================================
+
+export type ClientStatus = 'trial' | 'active' | 'paused' | 'churned';
+export type AgentMode = 'assist' | 'auto';
+export type ChannelPlatform = 'whatsapp' | 'instagram' | 'facebook' | 'web';
+export type ChannelStatus = 'pending' | 'connected' | 'error' | 'disabled';
+
+export type ConversationState =
+  | 'new'
+  | 'qualifying'
+  | 'booking'
+  | 'booked'
+  | 'lead_captured'
+  | 'awaiting_human'
+  | 'closed'
+  | 'spam';
+
+export type MessageDirection = 'inbound' | 'outbound';
+export type MessageRole = 'customer' | 'agent' | 'human' | 'system';
+export type MessageStatus =
+  | 'received'
+  | 'drafted'
+  | 'pending_approval'
+  | 'approved'
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'failed'
+  | 'blocked';
+
+export type BookingStatus = 'held' | 'confirmed' | 'cancelled' | 'no_show' | 'completed';
+export type KnowledgeKind = 'service' | 'faq' | 'policy' | 'hours' | 'location' | 'pricing' | 'promo';
+
+export interface BusinessHours {
+  /** 0 = Sunday. Omit a day to mark it closed. */
+  days: Record<number, { open: string; close: string; breaks?: Array<{ start: string; end: string }> }>;
+  timezone: string;
+}
+
+export interface NormalizedInbound {
+  platform: ChannelPlatform;
+  channelExternalId: string;      // phone_number_id / ig account id / page id
+  customerExternalId: string;     // wa id / ig-scoped user id
+  customerName?: string | null;
+  externalMessageId: string;      // for idempotency
+  contentType: 'text' | 'image' | 'audio' | 'video' | 'document' | 'interactive' | 'unsupported';
+  text: string | null;
+  mediaUrl?: string | null;
+  timestamp: string;              // ISO
+  raw: unknown;
+}
+
+export interface SendResult {
+  ok: boolean;
+  externalMessageId?: string;
+  error?: string;
+  errorCode?: string | number;
+  retryable: boolean;
+}
+
+export interface ToolCallRecord {
+  name: string;
+  args: Record<string, unknown>;
+  result: unknown;
+  ok: boolean;
+  ms: number;
+}
+
+export interface GroundedFact {
+  kind: 'price' | 'duration' | 'time_slot' | 'address' | 'phone' | 'policy' | 'service_name';
+  value: string;
+  sourceTool: string;
+}
+
+export interface EngineTurnResult {
+  reply: string | null;
+  state: ConversationState;
+  toolCalls: ToolCallRecord[];
+  groundedFacts: GroundedFact[];
+  escalate: boolean;
+  escalationReason: string | null;
+  groundingViolations: string[];
+  requiresApproval: boolean;
+  latencyMs: number;
+  detectedLanguage: 'urdu' | 'roman_urdu' | 'english' | 'mixed' | 'other';
+}
+
+export interface ClientProductMetrics {
+  clientId: string;
+  windowStart: string;
+  windowEnd: string;
+  conversations: number;
+  inboundMessages: number;
+  medianFirstResponseSeconds: number | null;
+  containmentRate: number | null;      // resolved with no human touch
+  escalations: number;
+  bookingsHeld: number;
+  bookingsConfirmed: number;
+  confirmedBookingValue: number;       // sum of service prices in the configured client currency
+  afterHoursConversations: number;
+  leadsCaptured: number;
+}
+
+export interface ClientRecord {
+  id: string;                          // cli_...
+  businessName: string;
+  category: string;
+  city: string;
+  country: string;
+  timezone: string;
+  locale: 'ur-PK' | 'en-PK' | 'en' | 'ar';
+  status: ClientStatus;
+  planTier: 'A' | 'B' | 'C' | null;
+  monthlyFee: number | null;
+  agentMode: AgentMode;
+  sourceLeadId: string | null;
+  escalationPhone: string | null;
+  escalationEmail: string | null;
+  businessHours: BusinessHours | null;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClientChannelRecord {
+  id: string;                          // chan_...
+  clientId: string;
+  platform: ChannelPlatform;
+  externalId: string;
+  displayName: string | null;
+  credentialsEncrypted: string;
+  webhookVerifyToken: string | null;
+  status: ChannelStatus;
+  lastInboundAt: string | null;
+  lastOutboundAt: string | null;
+  lastErrorAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClientServiceRecord {
+  id: string;                          // svc_...
+  clientId: string;
+  name: string;
+  description: string | null;
+  durationMinutes: number;
+  price: number | null;                // null = quote only
+  currency: string;
+  depositRequired: number | null;
+  isActive: boolean;
+  sortOrder: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClientResourceRecord {
+  id: string;                          // res_...
+  clientId: string;
+  name: string;
+  type: 'staff' | 'room' | 'equipment';
+  workingHours: BusinessHours | null;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface ClientKnowledgeRecord {
+  id: string;                          // kb_...
+  clientId: string;
+  kind: KnowledgeKind;
+  title: string | null;
+  body: string;
+  structured: Record<string, unknown> | null;
+  language: 'ur' | 'en' | 'mixed';
+  isActive: boolean;
+  version: number;
+  embedding: number[] | null;
+  embeddingModel: string | null;
+  sourceType: 'operator' | 'website_crawl' | 'imported';
+  updatedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConversationRecord {
+  id: string;                          // conv_...
+  clientId: string;
+  channelId: string;
+  platform: ChannelPlatform;
+  customerExternalId: string;
+  customerName: string | null;
+  customerPhone: string | null;
+  locale: string | null;
+  state: ConversationState;
+  detectedIntent: string | null;
+  assignedTo: string | null;
+  firstInboundAt: string | null;
+  firstResponseAt: string | null;
+  lastInboundAt: string | null;
+  lastOutboundAt: string | null;
+  humanTakeoverAt: string | null;
+  serviceWindowExpiresAt: string | null;
+  escalationCount: number;
+  messageCount: number;
+  closedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MessageRecord {
+  id: string;                          // msg_...
+  conversationId: string;
+  clientId: string;
+  direction: MessageDirection;
+  platform: ChannelPlatform;
+  externalMessageId: string | null;
+  role: MessageRole;
+  contentType: string;
+  body: string | null;
+  mediaUrl: string | null;
+  toolCalls: ToolCallRecord[] | null;
+  groundedFacts: GroundedFact[] | null;
+  status: MessageStatus;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  sentAt: string | null;
+  failureReason: string | null;
+  latencyMs: number | null;
+  createdAt: string;
+}
+
+export interface BookingRecord {
+  id: string;                          // bkg_...
+  clientId: string;
+  conversationId: string | null;
+  serviceId: string;
+  resourceId: string | null;
+  customerName: string | null;
+  customerPhone: string | null;
+  startAt: string;
+  endAt: string;
+  status: BookingStatus;
+  holdExpiresAt: string | null;
+  priceQuoted: number | null;
+  source: 'ai_agent' | 'human' | 'manual';
+  notes: string | null;
+  cancelledReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InboundEventRecord {
+  id: string;                          // evt_...
+  platform: ChannelPlatform;
+  externalEventId: string;
+  signatureVerified: boolean;
+  channelExternalId: string | null;
+  payload: unknown;
+  status: 'queued' | 'processing' | 'done' | 'failed' | 'duplicate';
+  attempts: number;
+  lastError: string | null;
+  receivedAt: string;
+  processedAt: string | null;
+}
+
+export interface EscalationRecord {
+  id: string;                          // esc_...
+  clientId: string;
+  conversationId: string;
+  reason: string;
+  triggeredBy: 'rule' | 'customer_request' | 'grounding_failure' | 'operator';
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  createdAt: string;
+}
+
+export type ProofAssetType =
+  | 'reputation_scorecard' | 'annotated_site_audit' | 'demo_agent_transcript'
+  | 'missed_enquiry_estimate' | 'ad_funnel_leak_diagram';
+
+export type ProofAssetStatus = 'draft' | 'published' | 'expired' | 'revoked';
+export type DemoAgentStatus = 'draft' | 'published' | 'expired' | 'converted';
+
+export interface ProofFact {
+  label: string;
+  value: string;
+  /** Must reference a HarvestedSignal type or a named deterministic computation. */
+  derivedFrom: string;
+  isEstimate: boolean;
+  assumption?: string;   // REQUIRED when isEstimate is true
+  observedAt: string;
+}
+
+export interface ProofAssetRecord {
+  id: string;
+  leadId: string;
+  mode: LeadGenMode;
+  assetType: ProofAssetType;
+  slug: string;
+  status: ProofAssetStatus;
+  headline: string;
+  facts: ProofFact[];
+  html: string;
+  viewCount: number;
+  firstViewedAt: string | null;
+  lastViewedAt: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface DemoAgentRecord {
+  id: string;
+  leadId: string;
+  demoClientId: string;
+  slug: string;
+  status: DemoAgentStatus;
+  businessNameSnapshot: string;
+  serviceCount: number;
+  knowledgeCount: number;
+  viewCount: number;
+  visitorSessionCount: number;
+  messageCount: number;
+  reachedBookingIntent: boolean;
+  firstViewedAt: string | null;
+  lastViewedAt: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export type ReviewRequestStatus = 'queued' | 'sent' | 'clicked' | 'completed' | 'suppressed' | 'failed';
+export type CampaignStatus = 'draft' | 'awaiting_approval' | 'running' | 'paused' | 'completed' | 'cancelled';
+
+export interface CalibrationStat {
+  dimension: 'mode' | 'offer_tier' | 'signal_type' | 'category';
+  key: string;
+  contacted: number;
+  replied: number;
+  won: number;
+  replyRate: number | null;
+  winRate: number | null;
+  /** Wilson score lower bound at 95% — used instead of raw rate for ranking. */
+  replyRateLowerBound: number | null;
+  winRateLowerBound: number | null;
+  sufficientSample: boolean;
+}
+
+export interface WeightProposal {
+  signalType: MoneySignalType | PainSignalType;
+  currentWeight: number;
+  proposedWeight: number;
+  rationale: string;
+  supportingSample: number;
+  liftVsBaseline: number | null;
+}
+
+export interface CalibrationReport {
+  id: string;
+  generatedAt: string;
+  windowStart: string;
+  windowEnd: string;
+  stats: CalibrationStat[];
+  proposals: WeightProposal[];
+  dealValueMae: number | null;   // |estimatedDealValue − actual monthlyFee×12| for won leads
+  status: 'proposed' | 'applied' | 'rejected';
+  appliedAt: string | null;
+  appliedBy: string | null;
+}
+
+export interface CaseStudySnippet {
+  id: string;
+  clientId: string;
+  category: string;
+  city: string;
+  anonymisedLabel: string;      // e.g. "a dental clinic in Lahore"
+  metricSentence: string;       // one verifiable sentence
+  windowStart: string;
+  windowEnd: string;
+  approvedBy: string | null;
+  approvedAt: string | null;
+  isActive: boolean;
+  createdAt: string;
 }

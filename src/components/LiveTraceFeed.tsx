@@ -76,6 +76,18 @@ const AGENT_CONFIG: Record<
     badge: 'bg-[#F5E9E5] text-[#A85F4F]',
     icon: ShieldAlert,
   },
+  signal_harvest: {
+    name: 'Signal Harvest',
+    text: 'text-[#3f7a6b]',
+    badge: 'bg-[#E4F1EC] text-[#3F7A6B]',
+    icon: Radio,
+  },
+  offer_strategy: {
+    name: 'Offer Decider',
+    text: 'text-[#8c6a3b]',
+    badge: 'bg-[#F3ECDC] text-[#8C6A3B]',
+    icon: Activity,
+  },
 };
 
 export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, activeRunId, onSelectLead, compact, drawerMode }) => {

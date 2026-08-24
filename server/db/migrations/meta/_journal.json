@@ -15,6 +15,62 @@
       "when": 1786802028204,
       "tag": "0001_absurd_lady_vermin",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1786803000000,
+      "tag": "0002_dashing_buyer_intelligence",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1786804000000,
+      "tag": "0003_lead_identities",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1786805000000,
+      "tag": "0004_lead_gen_modes",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1786806000000,
+      "tag": "0005_pgvector",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1786807000000,
+      "tag": "0006_client_engine",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1786808000000,
+      "tag": "0007_operator_console_and_calibration",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1786809000000,
+      "tag": "0008_dispositions_and_change_detection",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1786810000000,
+      "tag": "0009_usd_service_currency",
+      "breakpoints": true
     }
   ]
 }

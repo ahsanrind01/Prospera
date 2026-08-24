@@ -8,8 +8,9 @@ import { LeadDetailModal } from './components/LeadDetailModal';
 import { SalesDashboardModal } from './components/SalesDashboardModal';
 import { SettingsModal } from './components/SettingsModal';
 import { BulkPreflightDialog, BulkResultReportDialog, BulkResultItem } from './components/BulkActionModals';
+import { OperatorWorkspace } from './components/console/OperatorWorkspace';
 import { LeadRecord, LeadStatus, RunRecord, TraceEvent, SalesOutcomeStatus } from './types';
-import { ShieldAlert, Search, Scale, Activity, X, Square } from 'lucide-react';
+import { ShieldAlert, Search, Scale, Activity, X, Square, Sliders } from 'lucide-react';
 import { z } from 'zod';
 import {
   apiClient,
@@ -72,8 +73,8 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  // Left sidebar tab selection: 'find' | 'second_opinion'
-  const [sidebarTab, setSidebarTab] = useState<'find' | 'second_opinion'>('find');
+  // Left sidebar tab selection: 'find' | 'second_opinion' | 'operator_console'
+  const [sidebarTab, setSidebarTab] = useState<'find' | 'second_opinion' | 'operator_console'>('find');
   const [searchFormKey, setSearchFormKey] = useState(0);
 
   // Agent Activity right slide-over drawer state
@@ -730,6 +731,7 @@ export default function App() {
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenDashboard={() => setIsDashboardOpen(true)}
         onOpenActivityDrawer={() => setIsActivityDrawerOpen(true)}
+        onOpenOperatorConsole={() => setSidebarTab('operator_console')}
         onOpenReviewQueue={() => {
           setSidebarTab('find');
           window.requestAnimationFrame(() => document.getElementById('leads-board-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
@@ -794,7 +796,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSidebarTab('find')}
-              className={`flex-1 py-2 px-2.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              className={`flex-1 py-2 px-2 rounded-xl text-[11.5px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
                 sidebarTab === 'find'
                   ? 'bg-white dark:bg-[#30363d] text-[#2C2924] dark:text-[#f0f6fc] shadow-xs font-semibold'
                   : 'text-[#8C8478] dark:text-[#8b949e] hover:text-[#58524A] dark:hover:text-[#c9d1d9]'
@@ -808,7 +810,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSidebarTab('second_opinion')}
-              className={`flex-1 py-2 px-2.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              className={`flex-1 py-2 px-2 rounded-xl text-[11.5px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
                 sidebarTab === 'second_opinion'
                   ? 'bg-white dark:bg-[#30363d] text-[#2C2924] dark:text-[#f0f6fc] shadow-xs font-semibold'
                   : 'text-[#8C8478] dark:text-[#8b949e] hover:text-[#58524A] dark:hover:text-[#c9d1d9]'
@@ -816,12 +818,26 @@ export default function App() {
               title="Leads with score changes"
             >
               <Scale className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span className="truncate">Score changes</span>
+              <span className="truncate">Scores</span>
               {disagreedLeadsCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff] font-semibold shrink-0">
                   {disagreedLeadsCount}
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSidebarTab('operator_console')}
+              className={`flex-1 py-2 px-2 rounded-xl text-[11.5px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                sidebarTab === 'operator_console'
+                  ? 'bg-white dark:bg-[#30363d] text-[#2C2924] dark:text-[#f0f6fc] shadow-xs font-semibold'
+                  : 'text-[#8C8478] dark:text-[#8b949e] hover:text-[#58524A] dark:hover:text-[#c9d1d9]'
+              }`}
+              title="Operator Console & Assistant Approvals"
+            >
+              <Activity className="h-3.5 w-3.5 shrink-0 text-indigo-500" strokeWidth={1.75} />
+              <span className="truncate">Console</span>
             </button>
           </div>
 
@@ -836,7 +852,7 @@ export default function App() {
                 progressMessage={activeRunProgress}
                 compact={true}
               />
-            ) : (
+            ) : sidebarTab === 'second_opinion' ? (
               <div className="bg-white dark:bg-[#161b22] border border-[#D9CADD] dark:border-[#30363d] rounded-2xl p-4.5 space-y-3 shadow-xs">
                 <div className="flex items-center gap-2.5 text-[#7A6683] dark:text-[#d2a8ff]">
                   <Scale className="h-4.5 w-4.5" strokeWidth={1.75} />
@@ -858,14 +874,29 @@ export default function App() {
                   <div><span className="text-[#8C8478] dark:text-[#8b949e] block">Candidates found</span><strong className="text-[#2C2924] dark:text-[#f0f6fc]">{runs.reduce((total, run) => total + (run.rawCandidatesDiscovered || run.totalLeadsFound || 0), 0) || leads.length}</strong></div>
                 </div>
               </div>
+            ) : (
+              <div className="bg-white dark:bg-[#161b22] border border-indigo-200 dark:border-indigo-900/60 rounded-2xl p-4.5 space-y-3 shadow-xs">
+                <div className="flex items-center gap-2.5 text-indigo-600 dark:text-indigo-400">
+                  <Activity className="h-4.5 w-4.5" strokeWidth={1.75} />
+                  <h4 className="text-[14px] font-bold text-slate-900 dark:text-white">
+                    Operator Console
+                  </h4>
+                </div>
+                <p className="text-[12px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Oversee live AI client assistants, review draft message approvals, manage client knowledge bases, and calibrate conversion weights.
+                </p>
+              </div>
             )}
           </div>
         </aside>
 
         {/* Right Main Screen (Occupies full remaining screen space) */}
         <section className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-6">
-          {sidebarTab === 'find' ? (
-            /* 1. Sales Intelligence Cockpit Board */
+          {sidebarTab === 'operator_console' ? (
+            /* 1. Operator Console Workspace */
+            <OperatorWorkspace />
+          ) : sidebarTab === 'find' ? (
+            /* 2. Sales Intelligence Cockpit Board */
             <LeadBoard
               leads={boardLeads}
               runs={runs}
@@ -882,7 +913,7 @@ export default function App() {
               onSelectedRunIdChange={setWorkspaceRunId}
             />
           ) : (
-            /* 2. Leads with score changes */
+            /* 3. Leads with score changes */
             <DisagreementShowcase leads={leads} onSelectLead={handleSelectLead} />
           )}
         </section>

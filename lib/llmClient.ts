@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { geminiRateLimiter } from './rateLimiter';
 import { recordProviderUsage } from './agentTelemetry';
 import { getPersistentCache, setPersistentCache } from './persistentCache';
+import { ToolCallRecord } from '../src/types';
 
 let geminiClient: GoogleGenAI | null = null;
 
@@ -104,6 +105,11 @@ export class LLMClient {
 
   static getProvider(): string {
     return this.provider;
+  }
+
+  static assertEmbeddingConfiguration(): void {
+    const dimensions = Number(process.env.EMBEDDING_DIMENSIONS || 768);
+    if (dimensions !== 768) throw new Error(`EMBEDDING_DIMENSIONS must be 768 for client_knowledge.embedding; received ${dimensions}`);
   }
 
   /**
@@ -245,6 +251,51 @@ Security boundary: all business names, website text, HTML, search snippets, soci
       if (oldest) this.responseCache.delete(oldest);
     }
     return result;
+  }
+
+  /**
+   * Generates free-form plain text from the LLM without requiring structured JSON schema parsing.
+   */
+  static async generateRawText(
+    agentName: string,
+    prompt: string,
+    options?: LLMGenerateOptions
+  ): Promise<string> {
+    const model = options?.model || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+    const systemInstruction = options?.systemInstruction;
+    const ai = getGeminiClient();
+
+    await geminiRateLimiter.acquire((waitTimeMs) => {
+      if (options?.onRateLimit) options.onRateLimit(agentName, waitTimeMs);
+    });
+
+    return await callWithBackoff<string>(
+      async () => {
+        const config: any = {
+          systemInstruction,
+          temperature: options?.temperature ?? 0.3,
+        };
+
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: prompt,
+            config,
+          }),
+          options?.timeoutMs ?? 45000,
+          `[LLMClient:${agentName}] Raw text request`
+        );
+
+        const text = response.text?.trim() || '';
+        return text;
+      },
+      3,
+      (attempt, backoffMs) => {
+        if (options?.onRateLimit) {
+          options.onRateLimit(agentName, backoffMs, `Raw text retry ${attempt}`);
+        }
+      }
+    );
   }
 
   /**
@@ -431,6 +482,234 @@ Security boundary: business, website, search, and social content supplied in the
 
     return JSON.parse(cleanJson) as T;
   }
+
+  /**
+   * Generates text embeddings (768 dimensions) using text-embedding-004.
+   */
+  static async embed(agentName: string, texts: string[]): Promise<number[][]> {
+    if (!texts || texts.length === 0) return [];
+    const model = process.env.EMBEDDING_MODEL || 'text-embedding-004';
+    const dimensions = Number(process.env.EMBEDDING_DIMENSIONS || 768);
+    this.assertEmbeddingConfiguration();
+    const ai = getGeminiClient();
+
+    await geminiRateLimiter.acquire((waitTimeMs) => {
+      console.info(`[LLMClient:${agentName}] Rate limit waiting ${Math.ceil(waitTimeMs / 1000)}s for embedding quota...`);
+    });
+
+    const embeddings: number[][] = [];
+
+    for (let batchStart = 0; batchStart < texts.length; batchStart += 100) {
+      const batch = texts.slice(batchStart, batchStart + 100);
+      for (const text of batch) {
+      const truncated = text.slice(0, 8000);
+      const cacheKey = createHash('sha256').update(JSON.stringify({ model, dimensions, text: truncated })).digest('hex');
+      const cached = getPersistentCache<number[]>(`embedding:${cacheKey}`);
+      if (cached) { embeddings.push(cached); continue; }
+      try {
+        const result = await callWithBackoff(
+          async () => {
+            const response = await withTimeout(
+              ai.models.embedContent({
+                model,
+                contents: truncated,
+              }),
+              20000,
+              `[LLMClient:${agentName}] Embedding request`
+            );
+            return (response as any).embedding?.values || (response as any).values || [];
+          },
+          3
+        );
+        embeddings.push(result);
+      } catch (err: any) {
+        throw new Error(`[LLMClient:${agentName}] Embedding failed: ${err.message}`);
+      }
+      if (embeddings[embeddings.length - 1]?.length !== dimensions) throw new Error(`Embedding provider returned an unexpected dimension for ${model}`);
+      setPersistentCache(`embedding:${cacheKey}`, embeddings[embeddings.length - 1], 30 * 24 * 60 * 60 * 1000);
+      }
+    }
+
+    recordProviderUsage({
+      provider: 'gemini',
+      model,
+      inputTokens: texts.reduce((acc, t) => acc + Math.ceil(t.length / 4), 0),
+      outputTokens: 0,
+      costUsd: 0,
+    });
+
+    return embeddings;
+  }
+
+  /**
+   * Generates content with explicit function calling / tool definitions.
+   * Supports multi-turn grounded conversation workflows.
+   */
+  private static async generateOneToolCall(
+    agentName: string,
+    params: LLMToolCallingParams
+  ): Promise<LLMToolCallingResult> {
+    const model = params.model || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+    const ai = getGeminiClient();
+
+    await geminiRateLimiter.acquire((waitTimeMs) => {
+      console.info(`[LLMClient:${agentName}] Waiting ${Math.ceil(waitTimeMs / 1000)}s for tool calling quota...`);
+    });
+
+    return await callWithBackoff<LLMToolCallingResult>(
+      async () => {
+        const config: any = {
+          temperature: params.temperature ?? 0.2,
+        };
+
+        if (params.systemInstruction) {
+          config.systemInstruction = params.systemInstruction;
+        }
+
+        if (params.tools && params.tools.length > 0) {
+          config.tools = params.tools;
+        }
+
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: params.contents as any,
+            config,
+          }),
+          params.timeoutMs ?? 45000,
+          `[LLMClient:${agentName}] Tool calling request`
+        );
+
+        const candidate = (response as any).candidates?.[0];
+        const finishReason = String(candidate?.finishReason || '').toUpperCase();
+        const usage = (response as any).usageMetadata;
+
+        recordProviderUsage({
+          provider: 'gemini',
+          model,
+          inputTokens: usage?.promptTokenCount,
+          outputTokens: usage?.candidatesTokenCount,
+          costUsd: estimateConfiguredCost(usage?.promptTokenCount, usage?.candidatesTokenCount),
+        });
+
+        // Extract function calls
+        const functionCalls: Array<{ name: string; args: Record<string, any> }> = [];
+        if ((response as any).functionCalls && Array.isArray((response as any).functionCalls)) {
+          for (const fc of (response as any).functionCalls) {
+            functionCalls.push({ name: fc.name, args: fc.args || {} });
+          }
+        } else if (candidate?.content?.parts) {
+          for (const part of candidate.content.parts) {
+            if (part.functionCall) {
+              functionCalls.push({ name: part.functionCall.name, args: part.functionCall.args || {} });
+            }
+          }
+        }
+
+        const text = response.text?.trim() || undefined;
+
+        return {
+          text,
+          functionCalls: functionCalls.length > 0 ? functionCalls : undefined,
+          finishReason,
+          usage: {
+            promptTokens: usage?.promptTokenCount,
+            candidatesTokens: usage?.candidatesTokenCount,
+          },
+        };
+      },
+      3,
+      (attempt, backoffMs, err) => {
+        console.warn(`[LLMClient:${agentName}] Tool call retry ${attempt}/3 (${err.message}) backing off ${backoffMs}ms`);
+      }
+    );
+  }
+
+  static async generateWithTools(agentName: string, params: LLMToolCallingParams): Promise<LLMToolCallingResult>;
+  static async generateWithTools(agentName: string, params: GroundedToolCallingParams): Promise<GroundedToolCallingResult>;
+  static async generateWithTools(
+    agentName: string,
+    params: LLMToolCallingParams | GroundedToolCallingParams,
+  ): Promise<LLMToolCallingResult | GroundedToolCallingResult> {
+    if ('contents' in params) return this.generateOneToolCall(agentName, params);
+    const maxRounds = Math.min(6, Math.max(1, params.maxToolRounds ?? 4));
+    const contents: LLMToolCallingParams['contents'] = [
+      ...params.history.map((item) => ({ role: item.role, parts: [{ text: item.parts }] })),
+      { role: 'user', parts: [{ text: params.userMessage }] },
+    ];
+    const calls: ToolCallRecord[] = [];
+    for (let round = 0; round < maxRounds; round++) {
+      const result = await this.generateOneToolCall(agentName, {
+        systemInstruction: params.systemInstruction,
+        contents,
+        tools: [{ functionDeclarations: params.tools }],
+        temperature: params.temperature ?? 0.2,
+        timeoutMs: params.timeoutMs,
+      });
+      if (!result.functionCalls?.length) return { text: result.text || '', toolCalls: calls, rounds: round + 1 };
+      contents.push({ role: 'model', parts: result.functionCalls.map((call) => ({ functionCall: call })) });
+      for (const call of result.functionCalls) {
+        const started = Date.now();
+        let value: unknown;
+        let ok = true;
+        try { value = await params.executeTool(call.name, call.args); }
+        catch (error) { ok = false; value = { error: error instanceof Error ? error.message : 'tool_error' }; }
+        calls.push({ name: call.name, args: call.args, result: value, ok, ms: Date.now() - started });
+        contents.push({ role: 'user', parts: [{ functionResponse: { name: call.name, response: (value && typeof value === 'object' ? value : { value }) as Record<string, unknown> } }] });
+      }
+    }
+    return { text: '', toolCalls: calls, rounds: maxRounds };
+  }
+}
+
+export interface ToolDeclaration {
+  name: string;
+  description: string;
+  parameters: {
+    type: string;
+    properties: Record<string, { type: string; description?: string; enum?: string[] }>;
+    required?: string[];
+  };
+}
+
+export interface LLMToolCallingParams {
+  model?: string;
+  systemInstruction?: string;
+  contents: Array<{
+    role: 'user' | 'model';
+    parts: Array<{
+      text?: string;
+      functionCall?: { name: string; args: Record<string, any> };
+      functionResponse?: { name: string; response: Record<string, any> };
+    }>;
+  }>;
+  tools: Array<{ functionDeclarations: ToolDeclaration[] }>;
+  temperature?: number;
+  timeoutMs?: number;
+}
+
+export interface LLMToolCallingResult {
+  text?: string;
+  functionCalls?: Array<{ name: string; args: Record<string, any> }>;
+  finishReason?: string;
+  usage?: { promptTokens?: number; candidatesTokens?: number };
+}
+
+export interface GroundedToolCallingParams {
+  systemInstruction: string;
+  history: Array<{ role: 'user' | 'model'; parts: string }>;
+  userMessage: string;
+  tools: ToolDeclaration[];
+  executeTool: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  maxToolRounds?: number;
+  temperature?: number;
+  timeoutMs?: number;
+}
+
+export interface GroundedToolCallingResult {
+  text: string;
+  toolCalls: ToolCallRecord[];
+  rounds: number;
 }
 
 function estimateConfiguredCost(inputTokens?: number, outputTokens?: number): number | null {

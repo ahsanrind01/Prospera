@@ -6,7 +6,7 @@ dotenv.config();
 
 async function runDraftingSequenceTests() {
   console.log(`\n========================================================================`);
-  console.log(` DRAFTING AGENT — 3-TOUCH SEQUENCE GENERATION TEST SUITE`);
+  console.log(` DRAFTING AGENT — 4-TOUCH SEQUENCE GENERATION TEST SUITE`);
   console.log(`========================================================================\n`);
 
   let passed = 0;
@@ -23,7 +23,7 @@ async function runDraftingSequenceTests() {
   }
 
   // 1. Email Sequence Test
-  console.log('1. Generating 3-touch Email sequence for Dental Clinic lead...');
+  console.log('1. Generating 4-touch Email sequence for Dental Clinic lead...');
   const leadEmail: RawLeadData = {
     placeId: 'place_draft_01',
     name: 'Austin Family Dentistry',
@@ -88,21 +88,25 @@ async function runDraftingSequenceTests() {
   assert(emailDraft.sequence.touch1 !== undefined, 'Sequence includes touch1');
   assert(emailDraft.sequence.touch2 !== undefined, 'Sequence includes touch2');
   assert(emailDraft.sequence.touch3 !== undefined, 'Sequence includes touch3');
+  assert(emailDraft.sequence.touch4 !== undefined, 'Sequence includes touch4');
 
   // Verify delay days
   assert(emailDraft.sequence.touch1.delayDays === 0, 'Touch 1 delayDays = 0');
-  assert(emailDraft.sequence.touch2.delayDays === 4, 'Touch 2 delayDays = 4');
+  assert(emailDraft.sequence.touch2.delayDays === 3, 'Touch 2 delayDays = 3');
   assert(emailDraft.sequence.touch3.delayDays === 8, 'Touch 3 delayDays = 8');
+  assert(emailDraft.sequence.touch4.delayDays === 15, 'Touch 4 delayDays = 15');
 
   // Verify word counts
   const countWords = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
   const w1 = countWords(emailDraft.sequence.touch1.message);
   const w2 = countWords(emailDraft.sequence.touch2.message);
   const w3 = countWords(emailDraft.sequence.touch3.message);
+  const w4 = countWords(emailDraft.sequence.touch4.message);
 
   assert(w1 < 100, `Touch 1 obeys email limit (${w1} words)`);
   assert(w2 < 100, `Touch 2 obeys email limit (${w2} words)`);
   assert(w3 < 100, `Touch 3 obeys email limit (${w3} words)`);
+  assert(w4 < 100, `Touch 4 obeys email limit (${w4} words)`);
 
   assert(
     emailDraft.sequence.touch1.message.toLowerCase().includes('booking') ||

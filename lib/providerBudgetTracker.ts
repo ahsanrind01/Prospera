@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { logger } from './logger';
 
-export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | 'lobstr';
+export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | 'lobstr' | 'places' | 'pagespeed' | 'whoisxml';
 
 type BudgetFile = Record<string, Partial<Record<MeteredProvider, number>>>;
 
@@ -27,6 +27,12 @@ function cap(provider: MeteredProvider): number {
     twilio: 100,
     veriphone: 100,
     lobstr: 100,
+    // New signal-harvest external providers. Ceilings are monthly call counts
+    // sized conservatively so the free credits (Places ~$200/mo, PSI free tier,
+    // WhoisXML free tier) cannot be overrun. Override with *_MONTHLY_CREDIT_CAP.
+    places: 5000,
+    pagespeed: 10000,
+    whoisxml: 500,
   };
   const envName = `${provider.toUpperCase()}_MONTHLY_CREDIT_CAP`;
   const parsed = Number(process.env[envName]);
@@ -56,7 +62,7 @@ export function getProviderUsage(provider: MeteredProvider): number {
 }
 
 export function getProviderBudgetSnapshot() {
-  return (['tavily', 'firecrawl', 'serpapi', 'hunter', 'snov', 'zerobounce', 'twilio', 'veriphone', 'lobstr'] as MeteredProvider[]).map((provider) => ({
+  return (['tavily', 'firecrawl', 'serpapi', 'hunter', 'snov', 'zerobounce', 'twilio', 'veriphone', 'lobstr', 'places', 'pagespeed', 'whoisxml'] as MeteredProvider[]).map((provider) => ({
     provider,
     used: getProviderUsage(provider),
     cap: cap(provider),

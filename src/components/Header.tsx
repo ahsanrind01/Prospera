@@ -24,6 +24,7 @@ interface HeaderProps {
   onOpenDashboard?: () => void;
   onOpenReviewQueue?: () => void;
   onOpenScoreChanges?: () => void;
+  onOpenOperatorConsole?: () => void;
   onNewSearch: () => void;
   onOpenActivityDrawer?: () => void;
   onCancelRun?: () => void;
@@ -40,6 +41,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenDashboard,
   onOpenReviewQueue,
   onOpenScoreChanges,
+  onOpenOperatorConsole,
   onNewSearch,
   onOpenActivityDrawer,
   onCancelRun,
@@ -104,6 +106,17 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Action buttons */}
           <div className="flex items-center gap-2">
+            {onOpenOperatorConsole && (
+              <button
+                id="header-operator-console-btn"
+                onClick={onOpenOperatorConsole}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 transition-colors"
+                title="Operator Console"
+              >
+                <Activity className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Console</span>
+              </button>
+            )}
             {onOpenActivityDrawer && (
               <button
                 id="header-activity-drawer-btn"

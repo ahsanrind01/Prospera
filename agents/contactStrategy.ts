@@ -225,7 +225,10 @@ function getEmailEvidenceStatus(raw: RawLeadData, enrichment: EnrichmentOutput):
 
 function hasEmail(raw: RawLeadData, enrichment: EnrichmentOutput): boolean {
   const status = getEmailEvidenceStatus(raw, enrichment);
-  return ['syntax_valid', 'deliverable', 'official_domain', 'role_based'].includes(status);
+  // An observed, syntactically valid or catch-all address is an actionable
+  // route with uncertainty metadata; it is not equivalent to an invalid
+  // address and must remain in the C1/C2 research pool.
+  return ['unknown', 'syntax_valid', 'deliverable', 'official_domain', 'role_based'].includes(status);
 }
 
 function hasSocial(raw: RawLeadData, platform: 'instagram' | 'facebook' | 'linkedin'): boolean {

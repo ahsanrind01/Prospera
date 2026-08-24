@@ -78,7 +78,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'cockpit' | 'draft' | 'trace'>('cockpit');
-  const [activeTouchKey, setActiveTouchKey] = useState<'touch1' | 'touch2' | 'touch3'>('touch1');
+  const [activeTouchKey, setActiveTouchKey] = useState<'touch1' | 'touch2' | 'touch3' | 'touch4'>('touch1');
   const [identityResolutionBusy, setIdentityResolutionBusy] = useState<string | null>(null);
   const [identityResolutionMessage, setIdentityResolutionMessage] = useState<string | null>(null);
 
@@ -86,6 +86,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     touch1: OutreachTouch;
     touch2: OutreachTouch;
     touch3: OutreachTouch;
+    touch4: OutreachTouch;
   }>({
     touch1: {
       subject: lead?.draft?.sequence?.touch1?.subject ?? lead?.draft?.subject ?? null,
@@ -95,12 +96,17 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     touch2: {
       subject: lead?.draft?.sequence?.touch2?.subject ?? null,
       message: lead?.draft?.sequence?.touch2?.message ?? '',
-      delayDays: lead?.draft?.sequence?.touch2?.delayDays ?? 4,
+      delayDays: lead?.draft?.sequence?.touch2?.delayDays ?? 3,
     },
     touch3: {
       subject: lead?.draft?.sequence?.touch3?.subject ?? null,
       message: lead?.draft?.sequence?.touch3?.message ?? '',
       delayDays: lead?.draft?.sequence?.touch3?.delayDays ?? 8,
+    },
+    touch4: {
+      subject: lead?.draft?.sequence?.touch4?.subject ?? null,
+      message: lead?.draft?.sequence?.touch4?.message ?? '',
+      delayDays: lead?.draft?.sequence?.touch4?.delayDays ?? 15,
     },
   });
 
@@ -395,12 +401,17 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
         touch2: {
           subject: lead.draft.sequence?.touch2?.subject ?? null,
           message: lead.draft.sequence?.touch2?.message ?? '',
-          delayDays: lead.draft.sequence?.touch2?.delayDays ?? 4,
+          delayDays: lead.draft.sequence?.touch2?.delayDays ?? 3,
         },
         touch3: {
           subject: lead.draft.sequence?.touch3?.subject ?? null,
           message: lead.draft.sequence?.touch3?.message ?? '',
           delayDays: lead.draft.sequence?.touch3?.delayDays ?? 8,
+        },
+        touch4: {
+          subject: lead.draft.sequence?.touch4?.subject ?? null,
+          message: lead.draft.sequence?.touch4?.message ?? '',
+          delayDays: lead.draft.sequence?.touch4?.delayDays ?? 15,
         },
       });
     }
@@ -430,8 +441,9 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   const handleCopyAll = () => {
     const touches = [
       { key: 'touch1', label: 'TOUCH 1 (Day 0 — Immediate Audit Pitch)' },
-      { key: 'touch2', label: 'TOUCH 2 (Day 4 — Value-Add Insight)' },
+      { key: 'touch2', label: 'TOUCH 2 (Day 3 — Value-Add Insight)' },
       { key: 'touch3', label: 'TOUCH 3 (Day 8 — Permission Breakup Close)' },
+      { key: 'touch4', label: 'TOUCH 4 (Day 15 — Final Check-in)' },
     ] as const;
 
     let fullText = '';
@@ -1346,8 +1358,8 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   </div>
                 </div>
 
-                {/* 3 Touch Selectors */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {/* 4 Touch Selectors */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
                   <button
                     onClick={() => setActiveTouchKey('touch1')}
                     className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer min-w-0 ${
@@ -1376,7 +1388,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     <div className="flex items-center justify-between mb-1 gap-1">
                       <span className="font-semibold text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc]">Touch 2</span>
                       <span className="text-[10px] px-2 py-0.5 rounded bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.2)] text-[#7A6683] dark:text-[#d2a8ff] font-medium shrink-0">
-                        Day 4
+                        Day 3
                       </span>
                     </div>
                     <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] truncate">Mobile/SEO insight</p>
@@ -1397,6 +1409,23 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] truncate">Permission close</p>
+                  </button>
+
+                  <button
+                    onClick={() => setActiveTouchKey('touch4')}
+                    className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer min-w-0 ${
+                      activeTouchKey === 'touch4'
+                        ? 'bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.18)] border-[#5B7F63] dark:border-[#3fb950] shadow-xs ring-1 ring-[#5B7F63]/30'
+                        : 'bg-[#FAF8F4] dark:bg-[#21262d] border-[#EAE4D9] dark:border-[#30363d] hover:bg-[#F5F2EB] dark:hover:bg-[#2d333b]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1 gap-1">
+                      <span className="font-semibold text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc]">Touch 4</span>
+                      <span className="text-[10px] px-2 py-0.5 rounded bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.2)] text-[#A85F4F] dark:text-[#ff7b72] font-medium shrink-0">
+                        Day 15
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] truncate">Final check-in</p>
                   </button>
                 </div>
 
