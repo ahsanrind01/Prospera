@@ -1,9 +1,9 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
-import { sendMessage } from '../../lib/conversation/outboundSender';
-import { runConversationTurn } from '../../lib/conversation/engine';
+import { sendMessage } from '../services/conversation/outboundSender';
+import { runConversationTurn } from '../services/conversation/engine';
 import { ConversationState } from '../../src/types';
-import { logger } from '../../lib/logger';
+import { logger } from '../../lib/core/logger';
 
 export const conversationsRouter = Router();
 
@@ -35,6 +35,17 @@ conversationsRouter.get('/', async (req: Request, res: Response) => {
     logger.error({ err: err.message, clientId }, 'Failed to list conversations');
     return res.status(500).json({ error: 'Failed to list conversations' });
   }
+});
+
+// Keep the fixed stream route before /:id. Otherwise Express interprets
+// "stream" as a conversation ID and the operator console stays reconnecting.
+conversationsRouter.get('/stream', (req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.write(`event: ready\ndata: ${JSON.stringify({ type: 'connected', clientId: resolveClientId(req) })}\n\n`);
+  const timer = setInterval(() => res.write(': keepalive\n\n'), 15000);
+  req.on('close', () => clearInterval(timer));
 });
 
 // Get Conversation by ID
@@ -270,11 +281,4 @@ conversationsRouter.post('/:id/takeover', async (req: Request, res: Response) =>
 conversationsRouter.post('/:id/release', async (req: Request, res: Response) => {
   const clientId = resolveClientId(req); if (!clientId) return res.status(400).json({ error: 'Missing clientId' });
   return res.json(await db.updateConversation(clientId, req.params.id, { state: 'qualifying', humanTakeoverAt: null }));
-});
-
-conversationsRouter.get('/stream', (req: Request, res: Response) => {
-  res.setHeader('Content-Type', 'text/event-stream'); res.setHeader('Cache-Control', 'no-cache'); res.setHeader('Connection', 'keep-alive');
-  res.write(`event: ready\ndata: ${JSON.stringify({ clientId: resolveClientId(req) })}\n\n`);
-  const timer = setInterval(() => res.write(': keepalive\n\n'), 15000);
-  req.on('close', () => clearInterval(timer));
 });

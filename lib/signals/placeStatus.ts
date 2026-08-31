@@ -1,6 +1,6 @@
-import { getPersistentCache, setPersistentCache } from '../persistentCache';
-import * as providerBudget from '../providerBudgetTracker';
-import { logger } from '../logger';
+import { getPersistentCache, setPersistentCache } from '../core/persistentCache';
+import * as providerBudget from '../budget/providerBudgetTracker';
+import { logger } from '../core/logger';
 import { PlaceVerification } from './types';
 
 /**

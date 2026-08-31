@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 import { runFinderAgent } from '../agents/finder';
 import { RawLeadData } from '../src/types';
-import { normalizeName } from '../lib/dedupe';
+import { normalizeName } from '../lib/leadEngine/dedupe';
 
 dotenv.config();
 

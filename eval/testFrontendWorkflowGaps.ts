@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { leadSchema, runSchema, reviewPacketSchema, ApiError } from '../src/lib/apiClient';
-import { evaluateCandidateYield, canDraftLead, shouldPerformDeepVisualAudit } from '../lib/progressiveQualification';
+import { evaluateCandidateYield, canDraftLead, shouldPerformDeepVisualAudit } from '../agents/finder/lib/progressiveQualification';
 
 async function runTests() {
   console.log('--- Running Frontend Workflow Gaps Test Suite ---');

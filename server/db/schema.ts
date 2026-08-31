@@ -23,9 +23,11 @@ import {
   LeadGenMode,
   SignalHarvestOutput,
   OfferAssessment,
+  DecisionSummary,
   HarvestedSignal,
   MoneySignalType,
   PainSignalType,
+  ChangeSignalType,
   SignalStrength,
   OfferVerdict,
   OfferTier,
@@ -59,7 +61,7 @@ export const runs = pgTable('runs', {
   category: text('category').notNull(),
   city: text('city').notNull(),
   country: text('country').notNull().default(''),
-  mode: text('mode').$type<LeadGenMode>().notNull().default('website'),
+  mode: text('mode').$type<LeadGenMode>().notNull().default('reviews'),
   limit: integer('limit').notNull().default(4),
   status: text('status').notNull().default('running'),
   totalLeadsFound: integer('total_leads_found').notNull().default(0),
@@ -91,9 +93,16 @@ export const leads = pgTable(
     status: text('status').$type<LeadStatus>().notNull().default('found'),
     disposition: text('disposition').$type<LeadDisposition>(),
     contactabilityGrade: text('contactability_grade').$type<ContactabilityGrade>(),
+    identityConfidence: integer('identity_confidence'),
+    commercialFit: integer('commercial_fit'),
+    painEvidence: integer('pain_evidence'),
+    contactability: text('contactability').$type<ContactabilityGrade>(),
+    nurtureReason: text('nurture_reason'),
+    recheckAfter: text('recheck_after'),
     contactRoutes: jsonb('contact_routes').$type<ContactRoute[]>(),
     nextReviewAt: text('next_review_at'),
     currentTrigger: text('current_trigger'),
+    decisionSummary: jsonb('decision_summary').$type<DecisionSummary>(),
     raw: jsonb('raw').$type<RawLeadData>().notNull(),
     isSynthetic: boolean('is_synthetic').notNull().default(false),
     possibleDuplicateUnresolved: boolean('possible_duplicate_unresolved').notNull().default(false),
@@ -166,7 +175,7 @@ export const leadSignals = pgTable('lead_signals', {
   runId: text('run_id').notNull().references(() => runs.id),
   mode: text('mode').$type<LeadGenMode>().notNull(),
   kind: text('kind').$type<HarvestedSignal['kind']>().notNull(),
-  signalType: text('signal_type').$type<MoneySignalType | PainSignalType>().notNull(),
+  signalType: text('signal_type').$type<MoneySignalType | PainSignalType | ChangeSignalType>().notNull(),
   strength: text('strength').$type<SignalStrength>().notNull(),
   weight: integer('weight').notNull(),
   detail: text('detail').notNull(),
@@ -176,6 +185,11 @@ export const leadSignals = pgTable('lead_signals', {
   observedAt: text('observed_at').notNull(),
   corroborated: boolean('corroborated').notNull().default(false),
   truthClaimIds: jsonb('truth_claim_ids').$type<string[]>(),
+  triggerId: text('trigger_id'),
+  previousValue: jsonb('previous_value'),
+  currentValue: jsonb('current_value'),
+  expiresAt: text('expires_at'),
+  freshness: real('freshness'),
 }, (table) => [
   index('lead_signals_lead_idx').on(table.leadId),
   index('lead_signals_run_type_idx').on(table.runId, table.signalType),
@@ -299,16 +313,19 @@ export const outreachAttempts = pgTable('outreach_attempts', {
 export const temporalSnapshots = pgTable('temporal_snapshots', {
   id: text('id').primaryKey(),
   leadId: text('lead_id').notNull().references(() => leads.id),
+  identityId: text('identity_id').references(() => leadIdentities.id),
   capturedAt: text('captured_at').notNull(),
   source: text('source').notNull(),
   facts: jsonb('facts').notNull(),
 }, (table) => [
   index('temporal_snapshots_lead_time_idx').on(table.leadId, table.capturedAt),
+  index('temporal_snapshots_identity_time_idx').on(table.identityId, table.capturedAt),
 ]);
 
 export const temporalTriggers = pgTable('temporal_triggers', {
   id: text('id').primaryKey(),
   leadId: text('lead_id').notNull().references(() => leads.id),
+  identityId: text('identity_id').references(() => leadIdentities.id),
   type: text('type').notNull(),
   previousValue: jsonb('previous_value'),
   currentValue: jsonb('current_value'),
@@ -319,6 +336,24 @@ export const temporalTriggers = pgTable('temporal_triggers', {
   status: text('status').notNull().default('active'),
 }, (table) => [
   index('temporal_triggers_lead_status_idx').on(table.leadId, table.status, table.detectedAt),
+  index('temporal_triggers_identity_status_idx').on(table.identityId, table.status, table.detectedAt),
+]);
+
+export const reviewCache = pgTable('review_cache', {
+  cacheKey: text('cache_key').primaryKey(),
+  placeId: text('place_id'),
+  placeUrl: text('place_url').notNull(),
+  reviews: jsonb('reviews').notNull().default([]),
+  rating: real('rating'),
+  reviewCount: integer('review_count'),
+  latestReviewAt: text('latest_review_at'),
+  fetchedAt: text('fetched_at').notNull(),
+  expiresAt: text('expires_at').notNull(),
+  lastRunId: text('last_run_id'),
+  provider: text('provider').notNull().default('apify_google_maps'),
+}, (table) => [
+  index('review_cache_place_id_idx').on(table.placeId),
+  index('review_cache_expiry_idx').on(table.expiresAt),
 ]);
 
 export const leadSuppressions = pgTable('lead_suppressions', {
@@ -335,6 +370,31 @@ export const leadSuppressions = pgTable('lead_suppressions', {
   index('lead_suppressions_do_not_contact_idx').on(table.doNotContact),
 ]);
 
+export const inboundReplies = pgTable('inbound_replies', {
+  id: text('id').primaryKey(),
+  leadId: text('lead_id').references(() => leads.id),
+  runId: text('run_id'),
+  messageText: text('message_text').notNull(),
+  channel: text('channel').notNull().default('email'),
+  senderContact: text('sender_contact'),
+  category: text('category').notNull(),
+  confidence: real('confidence').notNull().default(0.9),
+  sentiment: text('sentiment').notNull().default('neutral'),
+  extractedIntent: text('extracted_intent'),
+  requiresHumanReview: boolean('requires_human_review').notNull().default(false),
+  slaTargetAt: text('sla_target_at'),
+  status: text('status').notNull().default('pending'),
+  handledBy: text('handled_by'),
+  handledAt: text('handled_at'),
+  actionTaken: text('action_taken'),
+  notes: text('notes'),
+  createdAt: text('created_at').notNull(),
+}, (table) => [
+  index('inbound_replies_status_sla_idx').on(table.status, table.slaTargetAt),
+  index('inbound_replies_lead_idx').on(table.leadId),
+  index('inbound_replies_category_idx').on(table.category),
+]);
+
 export const routeOutcomeLogs = pgTable('route_outcome_logs', {
   id: text('id').primaryKey(),
   leadId: text('lead_id'),
@@ -347,6 +407,28 @@ export const routeOutcomeLogs = pgTable('route_outcome_logs', {
 }, (table) => [
   index('route_outcome_logs_lead_idx').on(table.leadId, table.loggedAt),
   index('route_outcome_logs_channel_idx').on(table.channel, table.outcome),
+]);
+
+export const discoveryCells = pgTable('discovery_cells', {
+  id: text('id').primaryKey(),
+  category: text('category').notNull(),
+  city: text('city').notNull(),
+  country: text('country').notNull().default(''),
+  estimatedSupply: integer('estimated_supply').notNull().default(250),
+  exhausted: boolean('exhausted').notNull().default(false),
+  lastRunAt: text('last_run_at'),
+  nextEligibleAt: text('next_eligible_at'),
+  totalLeadsDiscovered: integer('total_leads_discovered').notNull().default(0),
+  totalContacted: integer('total_contacted').notNull().default(0),
+  cooldownDays: integer('cooldown_days').notNull().default(14),
+  marketCap90d: integer('market_cap_90d').notNull().default(250),
+  walkCount: integer('walk_count').notNull().default(0),
+  outreach90d: integer('outreach_90d').notNull().default(0),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => [
+  uniqueIndex('discovery_cells_cat_city_country_idx').on(table.category, table.city, table.country),
+  index('discovery_cells_next_eligible_idx').on(table.nextEligibleAt),
 ]);
 
 // ============================================================================

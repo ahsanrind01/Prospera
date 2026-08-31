@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { runOfferStrategyAgent } from '../agents/offerStrategy';
-import { LLMClient } from '../lib/llmClient';
+import { LLMClient } from '../lib/core/llmClient';
 import { LeadGenMode } from '../src/types';
 
 const raw: any = { placeId: 'p1', name: 'Fixture', address: 'Lahore', phone: '1', website: 'https://fixture.test', category: 'clinic', city: 'Lahore' };

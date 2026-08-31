@@ -1,9 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
-import { getChannelAdapter } from '../../lib/channels/registry';
+import { getChannelAdapter } from '../services/outreach/channels/registry';
 import { ChannelPlatform } from '../../src/types';
-import { logger } from '../../lib/logger';
+import { logger } from '../../lib/core/logger';
 import { createHash } from 'node:crypto';
+import { wakeInboundQueueWorker } from '../services/conversation/inboundQueueProcessor';
 
 export const webhooksRouter = Router();
 
@@ -66,6 +67,7 @@ webhooksRouter.post('/:platform', async (req: Request, res: Response) => {
       payload,
       lastError: signatureVerified ? null : 'bad_signature',
     });
+    wakeInboundQueueWorker();
     if (!signatureVerified) await db.updateInboundEventStatus(event.id, 'failed', 'bad_signature');
 
     // 5. Acknowledge within < 500ms as required by Meta

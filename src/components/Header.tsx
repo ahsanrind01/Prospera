@@ -10,6 +10,8 @@ import {
   Activity,
   Sun,
   Moon,
+  Terminal,
+  Coins,
 } from 'lucide-react';
 import { LeadRecord, RunRecord } from '../types';
 
@@ -22,6 +24,8 @@ interface HeaderProps {
   onToggleTheme?: () => void;
   onOpenSettings: () => void;
   onOpenDashboard?: () => void;
+  onOpenLogs?: () => void;
+  onOpenBudgets?: () => void;
   onOpenReviewQueue?: () => void;
   onOpenScoreChanges?: () => void;
   onOpenOperatorConsole?: () => void;
@@ -39,6 +43,8 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleTheme,
   onOpenSettings,
   onOpenDashboard,
+  onOpenLogs,
+  onOpenBudgets,
   onOpenReviewQueue,
   onOpenScoreChanges,
   onOpenOperatorConsole,
@@ -74,25 +80,6 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Quiet metrics — no color-per-metric shouting */}
           <div className="hidden md:flex items-center divide-x divide-[#E6E0D4] border border-[#E6E0D4] rounded-full px-1">
-            <div className="flex items-center gap-2 pl-3.5 pr-3 py-1.5" title="Live connection status">
-              <span className="relative flex h-1.5 w-1.5">
-                <span className={`h-1.5 w-1.5 rounded-full ${sseConnected ? 'bg-[#5B7F63] pulse-dot' : 'bg-[#A8763F]'}`}></span>
-              </span>
-              <span className="text-[12px] text-[#58524A]">
-                {activeRun?.status === 'running' ? 'Running' : sseConnected ? 'Connected' : 'Connecting…'}
-              </span>
-            </div>
-
-            <button type="button" onClick={onOpenScoreChanges} className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[#58524A] hover:bg-[#F4F1EA] transition-colors" title="Open leads with score changes">
-              <Scale className="h-3.5 w-3.5 text-[#7A6683]" strokeWidth={1.75} />
-              <span><strong className="font-semibold text-[#2C2924]">{disagreementsCount}</strong> score changes</span>
-            </button>
-
-            <button type="button" onClick={onOpenReviewQueue} className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[#58524A] hover:bg-[#F4F1EA] transition-colors" title="Open leads awaiting your approval">
-              <Inbox className="h-3.5 w-3.5 text-[#A8763F]" strokeWidth={1.75} />
-              <span><strong className="font-semibold text-[#2C2924]">{awaitingCount}</strong> to review</span>
-            </button>
-
             <div className="flex items-center gap-1.5 pl-3 pr-3.5 py-1.5 text-[12px] text-[#58524A]" title="Approved and sent">
               <CheckCircle2 className="h-3.5 w-3.5 text-[#5B7F63]" strokeWidth={1.75} />
               <span><strong className="font-semibold text-[#2C2924]">{approvedCount}</strong> approved</span>
@@ -136,6 +123,24 @@ export const Header: React.FC<HeaderProps> = ({
                 title="Cancel the active search run"
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-[#C45D50]" /> Cancel run
+              </button>
+            )}
+
+            {onOpenLogs && (
+              <button
+                id="header-logs-dataflow-btn"
+                onClick={() => onOpenLogs(activeRun?.id)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-semibold bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shadow-xs"
+                title="Inspect Raw Data Flow & Telemetry Logs"
+              >
+                <Terminal className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Logs &amp; Data Flow</span>
+              </button>
+            )}
+
+            {onOpenBudgets && (
+              <button id="header-budgets-btn" onClick={onOpenBudgets} className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[12.5px] font-medium bg-[#FFF8E8] border border-[#E7C98B] text-[#8A6427] hover:bg-[#FCEEC9] transition-colors" title="External provider budgets">
+                <Coins className="h-3.5 w-3.5" /><span className="hidden sm:inline">Budgets</span>
               </button>
             )}
 

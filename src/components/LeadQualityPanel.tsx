@@ -86,16 +86,44 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
 }) => {
   const raw = lead.raw;
   const yieldAssessment = raw.yieldAssessment;
-  const primaryRoute: any = lead.contactStrategy?.primaryRoute || raw.bestContactRoute || lead.enrichment?.bestContactRoute;
+  const candidatePrimaryRoute: any = lead.contactStrategy?.primaryRoute || raw.bestContactRoute || lead.enrichment?.bestContactRoute;
+  const websiteHost = (() => { try { return raw.website ? new URL(raw.website.startsWith('http') ? raw.website : `https://${raw.website}`).hostname.replace(/^www\./i, '').toLowerCase() : ''; } catch { return ''; } })();
+  const primaryEmailHost = candidatePrimaryRoute?.channel === 'email' ? String(candidatePrimaryRoute.destination || '').split('@')[1]?.toLowerCase() : '';
+  const primaryEmailMismatch = Boolean(candidatePrimaryRoute?.channel === 'email' && websiteHost && primaryEmailHost && primaryEmailHost !== websiteHost && !primaryEmailHost.endsWith(`.${websiteHost}`));
+  const primaryEmailInvalid = Boolean(candidatePrimaryRoute?.channel === 'email' && raw.contactVerification?.email === 'invalid');
+  const rejectedEmailRoute = primaryEmailMismatch || primaryEmailInvalid;
+  const primaryRoute: any = rejectedEmailRoute
+    ? (raw.phone && raw.contactVerification?.phoneValid !== false
+      ? { channel: 'phone', destination: raw.phone, confidence: raw.contactVerification?.phoneValid ? 'verified' : 'likely', actionPrompt: 'Use the observed phone route; email is not safe to use.' }
+      : null)
+    : candidatePrimaryRoute;
   const backupRoute: any = lead.contactStrategy?.backupRoute;
   const verification: any = raw.contactVerification;
   const visual: any = raw.visualAudit || (lead as any).visualAudit;
-  const eligibility = raw.eligibilityDecision || raw.commercialEligibility || 'Unknown';
+  // Keep the commercial classification separate from the workflow decision.
+  // `pursue`, `review`, and `suppress` are policy actions, not eligibility
+  // states and should never replace eligible/needs_review/excluded in the UI.
+  const eligibility = raw.commercialEligibility || 'Unknown';
+  const eligibilityConfidence = raw.eligibilityConfidence ?? reviewPacket?.reviewChecks?.eligibility?.confidence;
   const intent: any = (lead.enrichment as any)?.customerIntentSignals || (raw as any).customerIntentSignals;
   const provenance = raw.fieldProvenance || {};
+  const recordedFieldCount = new Set([
+    ...Object.keys(provenance),
+    ...(raw.name ? ['name'] : []), ...(raw.address ? ['address'] : []), ...(raw.phone ? ['phone'] : []),
+    ...(raw.website ? ['website'] : []), ...(raw.rating != null ? ['rating'] : []),
+    ...(raw.userRatingsTotal != null ? ['review_count'] : []), ...(raw.publicReviewSnippets?.length ? ['reviews'] : []),
+    ...(raw.sourceObservations?.length ? ['source_observations'] : []),
+  ]).size;
   const sourceCount = raw.sourceObservations?.length || reviewPacket?.sourceObservations?.length || 0;
   const jsonLd = raw.jsonLdData;
   const linktreeLinks = raw.socialDiscovery?.extractedContactLinks || [];
+  const decisionGradeEvidence = Boolean(
+    lead.enrichment?.websiteExistenceStatus === 'none' ||
+    lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.bookingStatus) ||
+    lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.formStatus) ||
+    lead.enrichment?.digitalPainOpportunity?.corroborated === true ||
+    lead.enrichment?.reviewIntelligence?.coverageStatus === 'sufficient' && lead.enrichment.reviewIntelligence.themes.length > 0
+  );
 
   const [desktopImgState, setDesktopImgState] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [mobileImgState, setMobileImgState] = useState<'loading' | 'loaded' | 'error'>('loading');
@@ -203,7 +231,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
             <strong className="text-2xl font-serif text-[#2C2924] dark:text-[#f0f6fc]">
               {yieldAssessment?.yieldScore ?? '—'}
             </strong>
-            <span className="text-[11px] text-[#8C8478]">/100 readiness</span>
+            <span className="text-[11px] text-[#8C8478]">/100 contact-route readiness</span>
             {yieldAssessment?.expectedContactReadiness !== undefined && (
               <span className="text-[10.5px] text-[#5C7690] dark:text-[#79c0ff]">
                 ({Math.round((yieldAssessment.expectedContactReadiness || 0) * 100)}% contactable)
@@ -249,6 +277,16 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
           <p className="text-[11px] text-[#58524A] dark:text-[#c9d1d9]">
             Entity: <strong className="capitalize">{label(raw.entityType || 'Unknown')}</strong> · Model: <strong className="capitalize">{label(raw.procurementModel || 'Unknown')}</strong>
           </p>
+          <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-[#8C8478] dark:text-[#8b949e]">
+            <span>
+              Evidence confidence:{' '}
+              <strong className="text-[#58524A] dark:text-[#c9d1d9]">
+                {eligibilityConfidence != null ? `${eligibilityConfidence}/100` : 'Unknown'}
+              </strong>
+            </span>
+            <span>·</span>
+            <span>Evidence quality, not conversion probability</span>
+          </div>
           {raw.eligibilityMissingEvidence?.length ? (
             <p className="text-[10.5px] text-[#8A6427] dark:text-[#f2cc60]">
               Missing: {raw.eligibilityMissingEvidence.slice(0, 2).join('; ')}
@@ -273,8 +311,14 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
               </Badge>
             )}
           </div>
-          {primaryRoute?.destination ? (
+          {rejectedEmailRoute && !primaryRoute ? (
+            <div className="space-y-1 py-1">
+              <p className="text-[11px] text-[#A85F4F]">Email route withheld: {primaryEmailInvalid ? 'provider validation marked this address invalid.' : 'domain does not match the observed business website.'}</p>
+              <p className="text-[10px] text-[#8A6427]">Research required before using that address.</p>
+            </div>
+          ) : primaryRoute?.destination ? (
             <>
+              {rejectedEmailRoute && <p className="text-[10.5px] text-[#A85F4F]">Email route withheld as {primaryEmailInvalid ? 'invalid' : 'domain-conflicted'}; showing the safest available phone route.</p>}
               <div className="flex items-center gap-2">
                 <strong className="capitalize text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">
                   {label(primaryRoute.channel)}
@@ -383,6 +427,11 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
               <p className="text-[11px] text-[#58524A] dark:text-[#c9d1d9] leading-relaxed">
                 {visual.visualQualityReason || visual.evidenceSummary || 'Website visual quality analyzed.'}
               </p>
+              {['js_rendered_uncertain', 'inaccessible'].includes(lead.enrichment?.websiteExistenceStatus || '') && (
+                <p className="rounded-lg border border-[#E7C98B] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] px-2.5 py-2 text-[10.5px] text-[#8A6427] dark:text-[#f2cc60]">
+                  Visual inspection completed separately. Deterministic feature checks remain uncertain; the screenshot does not verify booking, mobile, SSL, or conversion features.
+                </p>
+              )}
 
               {/* Screenshots Display with Dynamic Dimensions, Hashes, and Sizes */}
               {visual.screenshotPaths?.desktop || visual.screenshotPaths?.mobile ? (
@@ -534,14 +583,14 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
               Evidence, Structured Data &amp; Links
             </span>
             <span className="text-[10.5px] text-[#8C8478]">
-              {Object.keys(provenance).length} recorded fields
+              {recordedFieldCount} observed fields
             </span>
           </div>
 
           {/* Next Best Action */}
           {lead.buyerIntelligence?.recommendedNextAction && (
             <div className="rounded-xl bg-[#F2F6F3] dark:bg-[rgba(46,160,67,0.12)] p-2.5 text-[11.5px] text-[#2C2924] dark:text-[#f0f6fc] border border-[#CDDCC9] dark:border-[rgba(46,160,67,0.35)]">
-              <strong>Next Action:</strong> {lead.buyerIntelligence.recommendedNextAction}
+              <strong>Next Action:</strong> {decisionGradeEvidence ? lead.buyerIntelligence.recommendedNextAction : 'Collect sufficient current review and inquiry-path evidence before making a commercial recommendation.'}
             </div>
           )}
 

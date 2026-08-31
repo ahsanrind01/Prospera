@@ -1,13 +1,13 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
-import { onboardClient, draftKnowledgeFromWebsite } from '../../lib/clientOnboarding';
-import { encryptSecret, redactSecret } from '../../lib/crypto/secretBox';
-import { ingestClientKnowledge } from '../../lib/knowledge/embedder';
-import { createHold, confirmHold, cancelHold } from '../../lib/booking/holds';
+import { onboardClient, draftKnowledgeFromWebsite } from '../services/knowledge/clientOnboarding';
+import { encryptSecret, redactSecret } from '../services/crypto/secretBox';
+import { ingestClientKnowledge } from '../services/knowledge/embedder';
+import { createHold, confirmHold, cancelHold } from '../services/booking/holds';
 import { ClientProductMetrics, ClientStatus, KnowledgeKind } from '../../src/types';
-import { logger } from '../../lib/logger';
-import { getClientProductMetrics } from '../../lib/conversation/metrics';
-import { queueReviewRequest } from '../../lib/reviews/reviewRequestEngine';
+import { logger } from '../../lib/core/logger';
+import { getClientProductMetrics } from '../services/conversation/metrics';
+import { queueReviewRequest } from '../services/reviews/reviewRequestEngine';
 
 export const clientsRouter = Router();
 

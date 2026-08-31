@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { db } from '../server/db/database';
-import { createHold, confirmHold, cancelHold } from '../lib/booking/holds';
-import { sweepStaleHolds } from '../lib/booking/sweeper';
+import { createHold, confirmHold, cancelHold } from '../server/services/booking/holds';
+import { sweepStaleHolds } from '../server/services/booking/sweeper';
 
 export async function testBookingEngine() {
   console.log('Testing Booking Engine atomic holds, overlap prevention & sweeper...');

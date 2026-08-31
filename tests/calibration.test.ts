@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { computeWilsonScoreLowerBound, recomputeCalibration } from '../lib/calibration/recomputeCalibration';
-import { applyCalibrationReport, getActiveWeights, rejectCalibrationReport } from '../lib/calibration/weightOverrides';
+import { computeWilsonScoreLowerBound, recomputeCalibration } from '../server/services/calibration/recomputeCalibration';
+import { applyCalibrationReport, getActiveWeights, rejectCalibrationReport } from '../server/services/calibration/weightOverrides';
 import { db } from '../server/db/database';
 
 export async function testCalibration() {

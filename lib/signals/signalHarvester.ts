@@ -1,17 +1,19 @@
 import { db } from '../../server/db/database';
 import { emitTrace } from '../../orchestrator/runOrchestrator';
-import { runInAgentTelemetryContext, beginAgentTelemetry, finishAgentTelemetry } from '../agentTelemetry';
-import { makeTruthClaim } from '../leadTruth';
-import * as providerBudget from '../providerBudgetTracker';
-import { detectAdPixels, PixelDetectionPage } from './adPixelDetection';
+import { runInAgentTelemetryContext, beginAgentTelemetry, finishAgentTelemetry } from '../telemetry/agentTelemetry';
+import { makeTruthClaim } from '../leadEngine/leadTruth';
+import * as providerBudget from '../budget/providerBudgetTracker';
+import { detectAdPixels, detectAdsToWeakLanding, PixelDetectionPage } from './adPixelDetection';
 import { detectReviewSignals } from './reviewSignals';
+import { detectStructuralInquiryLoss } from './structuralInquiryLoss';
+import { triggersToSignals } from './changeSignals';
 import { lookupAdsForBusiness, adSignalsFromLookup } from './metaAdLibrary';
 import { verifyPlaceStatus } from './placeStatus';
 import { harvestSocialIntentSignals } from './socialIntentSignals';
 import { evaluateGates, scoreSignals } from './moneyPainGates';
-import { getBaseDealValue } from '../industryProfiles';
-import { logger } from '../logger';
-import { getActiveWeights } from '../calibration/weightOverrides';
+import { getBaseDealValue } from '../leadEngine/industryProfiles';
+import { logger } from '../core/logger';
+import { getActiveWeights } from '../../server/services/calibration/weightOverrides';
 import {
   CohortBenchmark, EnrichmentOutput, HarvestedSignal, LeadGenMode,
   LeadTruthClaim, LeadTruthContentTrust, LeadTruthDomain, LeadTruthSourceKind,
@@ -41,8 +43,8 @@ import { PlaceVerification } from './types';
 const HOMEPAGE_FETCH_TIMEOUT_MS = 8000;
 const REVIEW_SIGNAL_TYPES = new Set([
   'recent_negative_trend', 'unanswered_negative_reviews', 'rating_below_threshold',
-  'unanswered_phone',
-  'low_review_volume_vs_cohort', 'stalled_review_velocity', 'review_velocity_positive',
+  'unanswered_phone', 'customer_reported_unreachable',
+  'low_review_volume_vs_cohort', 'stalled_review_velocity', 'review_velocity_positive', 'high_review_volume',
 ]);
 
 function nowIso(): string {
@@ -120,6 +122,7 @@ function domainForSignal(signal: HarvestedSignal): LeadTruthDomain {
     case 'recent_negative_trend':
     case 'unanswered_negative_reviews':
     case 'unanswered_phone':
+    case 'customer_reported_unreachable':
     case 'rating_below_threshold':
     case 'low_review_volume_vs_cohort':
     case 'stalled_review_velocity': return 'business';
@@ -128,6 +131,10 @@ function domainForSignal(signal: HarvestedSignal): LeadTruthDomain {
     case 'wa_link_in_bio':
     case 'missing_response_badge': return 'social';
     case 'no_booking_capability':
+    case 'booking_path_broken':
+    case 'inquiry_form_broken':
+    case 'inquiry_path_mobile_failure':
+    case 'inquiry_path_missing':
     case 'no_website_or_dead': return 'website';
     default: return 'commercial';
   }
@@ -163,16 +170,74 @@ function buildClaimsForSignals(leadId: string, signals: HarvestedSignal[]): { cl
 
 // --- Corroboration and dedupe -------------------------------------------------
 
-/** Mark corroborated: true on any signal whose `type` is supported by ≥2 distinct `source` values. */
+/**
+ * Corroborates signals based on:
+ * 1. Direct same-type support across ≥2 distinct source values (e.g. review intel + Places API).
+ * 2. Cross-source commercial intent: ≥2 distinct money signal sources (e.g., local_html pixel + meta_ad_library_api ads,
+ *    or local_html + places_api), or verified sustained/active ads with high matching confidence.
+ * 3. Cross-source pain: review complaint (places/apify) corroborated by technical/landing defects (local_html/pagespeed).
+ * 4. Authoritative verified platforms: booking SaaS with verified domain or active Ad Library matches.
+ */
 function markCorroboration(signals: HarvestedSignal[]): void {
   const sourcesByType = new Map<string, Set<string>>();
+  const sourcesByKind = new Map<string, Set<string>>();
+
   for (const signal of signals) {
-    const set = sourcesByType.get(signal.type) || new Set<string>();
-    set.add(signal.source);
-    sourcesByType.set(signal.type, set);
+    const typeSet = sourcesByType.get(signal.type) || new Set<string>();
+    typeSet.add(signal.source);
+    sourcesByType.set(signal.type, typeSet);
+
+    const kindSet = sourcesByKind.get(signal.kind) || new Set<string>();
+    kindSet.add(signal.source);
+    sourcesByKind.set(signal.kind, kindSet);
   }
+
+  const hasAuthoritativeAds = signals.some((s) => (s.type === 'meta_sustained_ads' || s.type === 'meta_active_ads') && s.strength === 'strong');
+  const hasBookingSaas = signals.some((s) => s.type === 'booking_saas' || s.type === 'ecommerce_platform');
+  const commercialExternalSources = new Set(['meta_ad_library_api', 'apify_ad_library', 'places_api', 'apify_maps', 'cohort']);
+  const reviewSources = new Set(['places_api', 'apify_maps']);
+  const technicalSources = new Set(['local_html', 'psi_api']);
+
   for (const signal of signals) {
-    if ((sourcesByType.get(signal.type)?.size || 0) >= 2) signal.corroborated = true;
+    // 1. Direct same-type multi-source corroboration
+    if ((sourcesByType.get(signal.type)?.size || 0) >= 2) {
+      signal.corroborated = true;
+      continue;
+    }
+
+    // 2. Cross-source commercial corroboration
+    if (signal.kind === 'money') {
+      const hasIndependentCommercialEvidence = signals.some((candidate) =>
+        candidate !== signal && candidate.kind === 'money' && candidate.source !== signal.source &&
+        (commercialExternalSources.has(candidate.source) || candidate.type === 'meta_active_ads' || candidate.type === 'meta_sustained_ads')
+      );
+      if (hasIndependentCommercialEvidence && (signal.source === 'local_html' || commercialExternalSources.has(signal.source))) {
+        signal.corroborated = true;
+        continue;
+      }
+      if (hasAuthoritativeAds && (signal.source === 'meta_ad_library_api' || signal.source === 'apify_ad_library')) {
+        signal.corroborated = true;
+        continue;
+      }
+      if (hasBookingSaas && signal.type === 'booking_saas') {
+        signal.corroborated = true;
+        continue;
+      }
+    }
+
+    // 3. Cross-source pain corroboration
+    if (signal.kind === 'pain') {
+      const hasReviewEvidence = signals.some((candidate) => candidate !== signal && candidate.kind === 'pain' && reviewSources.has(candidate.source));
+      const hasTechnicalEvidence = signals.some((candidate) => candidate !== signal && candidate.kind === 'pain' && technicalSources.has(candidate.source));
+      if ((reviewSources.has(signal.source) && hasTechnicalEvidence) || (technicalSources.has(signal.source) && hasReviewEvidence)) {
+        signal.corroborated = true;
+        continue;
+      }
+      if (signal.type === 'ads_to_weak_landing') {
+        signal.corroborated = true;
+        continue;
+      }
+    }
   }
 }
 
@@ -233,13 +298,24 @@ function detectStructuralPain(enrichment: EnrichmentOutput, raw: RawLeadData): H
   const signals: HarvestedSignal[] = [];
   const sourceUrl = raw.website || null;
 
-  const noWebsite = enrichment.hasWebsite === false || enrichment.websiteExistenceStatus === 'none' || enrichment.websiteExistenceStatus === 'inaccessible';
+  const noWebsite = enrichment.hasWebsite === false || enrichment.websiteExistenceStatus === 'none';
   if (noWebsite) {
-    signals.push({ kind: 'pain', type: 'no_website_or_dead', strength: 'strong', weight: 30, detail: `No working website (${enrichment.websiteExistenceStatus || (enrichment.hasWebsite ? 'exists' : 'none')}).`, value: { websiteExistenceStatus: enrichment.websiteExistenceStatus ?? null, hasWebsite: enrichment.hasWebsite }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
+    signals.push({ kind: 'pain', type: 'no_website_or_dead', strength: 'strong', weight: 30, detail: 'No owned website was verified from the business record.', value: { websiteExistenceStatus: enrichment.websiteExistenceStatus ?? null, hasWebsite: enrichment.hasWebsite }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
   }
 
-  if (enrichment.bookingDetectionStatus === 'not_detected') {
+  if (enrichment.inquiryPathAudit?.bookingStatus === 'missing' && enrichment.websiteExistenceStatus === 'exists') {
     signals.push({ kind: 'pain', type: 'no_booking_capability', strength: 'medium', weight: 20, detail: 'No booking, scheduling, ordering, or payment capability detected.', value: { bookingDetectionStatus: enrichment.bookingDetectionStatus }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
+  }
+
+  const inquiry = enrichment.inquiryPathAudit;
+  if (inquiry?.bookingStatus === 'broken') {
+    signals.push({ kind: 'pain', type: 'booking_path_broken', strength: 'strong', weight: 45, detail: `A detected booking path is unreachable or returned an error. ${inquiry.failureReasons.slice(0, 2).join(' ')}`, value: inquiry, source: 'local_html', sourceUrl, observedAt, corroborated: false });
+  }
+  if (inquiry?.formStatus === 'broken' || inquiry?.quoteStatus === 'broken') {
+    signals.push({ kind: 'pain', type: 'inquiry_form_broken', strength: 'strong', weight: 45, detail: `A detected inquiry or quote form is unreachable or returned an error. ${inquiry.failureReasons.slice(0, 2).join(' ')}`, value: inquiry, source: 'local_html', sourceUrl, observedAt, corroborated: false });
+  }
+  if (inquiry?.mobileStatus === 'degraded' && ['working', 'partial', 'broken'].includes(inquiry.overallStatus)) {
+    signals.push({ kind: 'pain', type: 'inquiry_path_mobile_failure', strength: 'strong', weight: 35, detail: 'The inquiry path is not verified as usable on mobile and the site shows degraded mobile behavior.', value: inquiry, source: 'local_html', sourceUrl, observedAt, corroborated: false });
   }
 
   if (enrichment.hiringSignal) {
@@ -259,10 +335,28 @@ function buildReviewInput(enrichment: EnrichmentOutput, raw: RawLeadData, cohort
     place,
     cohort,
     reviewSnippets: raw.publicReviewSnippets,
+    rawReviewCount: raw.userRatingsTotal,
     temporalReviewCounts: raw.reviewMonitoring?.temporalReviewCounts,
     daysSinceLastReview,
     sourceUrl: raw.googleMapsUrl || raw.website || null,
   };
+}
+
+function summarizeMoneyEvidence(signals: HarvestedSignal[]): Pick<SignalHarvestOutput, 'moneyEvidenceQuality' | 'moneyEvidenceSummary'> {
+  const money = signals.filter((signal) => signal.kind === 'money');
+  if (money.some((signal) => signal.type === 'meta_sustained_ads')) {
+    return { moneyEvidenceQuality: 'sustained_ads', moneyEvidenceSummary: 'Sustained active Meta advertising was independently matched. This indicates ongoing demand acquisition, not a measured spend amount.' };
+  }
+  if (money.some((signal) => signal.type === 'meta_active_ads')) {
+    return { moneyEvidenceQuality: 'active_ads', moneyEvidenceSummary: 'Active Meta advertising was independently matched. This indicates current demand acquisition, not a measured spend amount.' };
+  }
+  if (money.some((signal) => ['google_ads_pixel', 'meta_pixel', 'tiktok_pixel', 'booking_saas', 'ecommerce_platform', 'aggregator_listing', 'multi_branch', 'hiring_signal'].includes(signal.type))) {
+    return { moneyEvidenceQuality: 'setup_observed', moneyEvidenceSummary: 'Commercial or acquisition infrastructure was observed, but current spend and budget were not measured.' };
+  }
+  if (money.some((signal) => signal.type === 'analytics_only')) {
+    return { moneyEvidenceQuality: 'weak', moneyEvidenceSummary: 'Web analytics were observed without evidence of an advertising conversion setup. Do not treat this as proof of paid demand.' };
+  }
+  return { moneyEvidenceQuality: 'none', moneyEvidenceSummary: 'No qualifying commercial-activity evidence was observed; this is unknown, not proof of no budget.' };
 }
 
 // --- Public API ---------------------------------------------------------------
@@ -290,10 +384,23 @@ export async function harvestSignals(input: {
     try {
       // ---- Stage 0 — free, local, always runs --------------------------------
       const pages = await fetchHomepageHtml(raw.website);
-      signals.push(...detectAdPixels(pages, enrichment));
+      const discoveredUrls = [
+        ...(enrichment.detectedSocialUrls || []),
+        enrichment.socialAudit?.externalUrl || '',
+        ...(raw.socialLinks || []).map((link) => link.url),
+        ...(raw.socialProfiles || []).flatMap((profile) => [profile.profileUrl, profile.linkedWebsiteOrContact].filter(Boolean) as string[]),
+        ...(enrichment.externalWebsiteEvidence || []).map((evidence) => evidence.url),
+      ].filter(Boolean);
+      signals.push(...detectAdPixels(pages, enrichment, discoveredUrls));
       signals.push(...detectStructuralPain(enrichment, raw));
+      signals.push(...detectStructuralInquiryLoss(enrichment, raw));
       // Review signals from the free reviewIntelligence estimate (place added in Stage 1).
       signals.push(...detectReviewSignals(buildReviewInput(enrichment, raw, cohort, null)));
+      // Temporal change signals from unexpired active triggers
+      const activeTriggers = (raw as any).temporalMonitoring?.activeTriggers || (enrichment as any).temporalMonitoring?.activeTriggers || (raw as any).temporalTriggers || [];
+      if (Array.isArray(activeTriggers) && activeTriggers.length > 0) {
+        signals.push(...triggersToSignals(activeTriggers));
+      }
       stagesCompleted.push('stage0_local');
       emitTrace({ runId, leadId, agent: 'signal_harvest', status: 'info', message: `Stage 0 (local) complete: ${signals.length} signal(s)`, data: { stage: 'stage0_local', count: signals.length } });
 
@@ -309,28 +416,69 @@ export async function harvestSignals(input: {
         signals.push(...detectReviewSignals(buildReviewInput(enrichment, raw, cohort, place)).filter((signal) => REVIEW_SIGNAL_TYPES.has(signal.type)));
       }
 
-      // Meta Ad Library lookup.
+      // Meta Ad Library lookup (gated by shortlist / sampling and budget buckets)
+      const hasPixelOrSoftware = signals.some(
+        (s) => s.kind === 'money' && ['meta_pixel', 'google_ads_pixel', 'tiktok_pixel', 'booking_saas', 'ecommerce_platform'].includes(s.type)
+      );
       const adLookup = await lookupAdsForBusiness({
         businessName: raw.name,
         city: raw.city || raw.searchCityContext || '',
-        country: raw.country || 'US',
+        country: raw.country || '',
         facebookPageUrl: raw.socialDiscovery?.facebookPageUrl ?? null,
+        facebookPageId: (raw as any).socialDiscovery?.facebookPageId ?? null,
         websiteHost: hostOf(raw.website),
+        leadId,
+        runId,
+        reviewsCount: raw.userRatingsTotal,
+        rating: raw.rating,
+        detectedPixelOrSoftware: hasPixelOrSoftware,
+        hasWebsite: enrichment.hasWebsite,
+        socialPresence: Boolean(raw.socialDiscovery?.instagramHandle || raw.socialDiscovery?.facebookHandle || raw.socialProfile),
       });
-      signals.push(...adSignalsFromLookup(adLookup));
+      raw.adMonitoring = {
+        status: adLookup.skipReason ? (adLookup.skipReason === 'provider_failure' ? 'failed' : 'skipped') : (adLookup.matched ? 'active' : 'no_active_ads'),
+        matched: adLookup.matched,
+        matchConfidence: adLookup.matchConfidence,
+        activeAdCount: adLookup.activeAdCount,
+        earliestActiveStart: adLookup.earliestActiveStart,
+        sustainedDays: adLookup.sustainedDays,
+        landingUrls: adLookup.landingUrls,
+        adTexts: adLookup.adTexts,
+        snapshotUrls: adLookup.snapshotUrls,
+        source: adLookup.source,
+        observedAt: adLookup.observedAt,
+        countryQueried: adLookup.provenance?.country || null,
+        skipReason: adLookup.skipReason || null,
+        nextReviewAt: adLookup.nextReviewAt || null,
+        bucketUsed: adLookup.bucketUsed || null,
+        actualCostUsd: adLookup.actualCostUsd || null,
+        providerRunId: adLookup.provenance?.runId || null,
+        actorId: adLookup.provenance?.actorId || null,
+      };
+      if (adLookup.skipReason) {
+        skipped.push({ harvester: 'meta_ad_library', reason: adLookup.skipReason });
+      }
+      signals.push(...adSignalsFromLookup(adLookup, enrichment));
 
       // PageSpeed Insights — populates enrichment.pageSpeed; not itself a signal.
       await populatePageSpeed(enrichment, raw.website);
       stagesCompleted.push('stage1_free_external');
       emitTrace({ runId, leadId, agent: 'signal_harvest', status: 'info', message: `Stage 1 (free external) complete: ${signals.length} signal(s)`, data: { stage: 'stage1_free_external', count: signals.length, placeStatus: place.businessStatus } });
 
+      // Check for ads directed to weak landing / broken inquiry (Door #10)
+      const weakLandingSignal = detectAdsToWeakLanding(signals, enrichment, raw.website || null);
+      if (weakLandingSignal) {
+        signals.push(weakLandingSignal);
+      }
+
       // ---- Gate check on Stage 0 + Stage 1 evidence --------------------------
       markCorroboration(signals);
       const provisionalDealValue = getBaseDealValue(raw.category);
       const stage01Deduped = dedupeByType(signals);
-      const { moneyScore: preMoney, painScore: prePain } = scoreSignals(signals, activeWeights);
+      const { moneyScore: preMoney, painScore: prePain, changeScore: preChange } = scoreSignals(signals, activeWeights);
       const provisionalHarvest: SignalHarvestOutput = {
-        mode, signals: stage01Deduped, moneyScore: preMoney, painScore: prePain,
+        mode, signals: stage01Deduped, moneyScore: preMoney, painScore: prePain, changeScore: preChange,
+        ...summarizeMoneyEvidence(stage01Deduped),
         stagesCompleted: [...stagesCompleted], skipped: [], harvestedAt: nowIso(),
       };
       const { gateResults } = evaluateGates({
@@ -362,7 +510,7 @@ export async function harvestSignals(input: {
       // ---- Finalize: corroboration, dedupe, scores, persistence --------------
       markCorroboration(signals);
       const finalSignals = dedupeByType(signals);
-      const { moneyScore, painScore } = scoreSignals(finalSignals, activeWeights);
+      const { moneyScore, painScore, changeScore } = scoreSignals(finalSignals, activeWeights);
       const signalEmissionCounts = signals.reduce<Record<string, number>>((counts, signal) => {
         counts[signal.type] = (counts[signal.type] || 0) + 1;
         return counts;
@@ -380,7 +528,8 @@ export async function harvestSignals(input: {
       }
 
       const output: SignalHarvestOutput = {
-        mode, signals: finalSignals, moneyScore, painScore,
+        mode, signals: finalSignals, moneyScore, painScore, changeScore,
+        ...summarizeMoneyEvidence(finalSignals),
         stagesCompleted, skipped, signalEmissionCounts, harvestedAt: nowIso(),
       };
       emitTrace({ runId, leadId, agent: 'signal_harvest', status: 'completed', message: `Harvest complete: moneyScore ${moneyScore}, painScore ${painScore}, ${finalSignals.length} signal(s)`, data: { moneyScore, painScore, signalCount: finalSignals.length, stagesCompleted } });

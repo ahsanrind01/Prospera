@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   Users,
   Search,
@@ -31,14 +31,19 @@ import {
   X,
   Maximize2,
   Minimize2,
+  Phone,
+  Terminal,
 } from 'lucide-react';
 import { LeadRecord, LeadStatus, SalesPriority, LostReason, RunRecord, SalesOutcomeStatus } from '../types';
+import { sortLeadsByPriorityAndFreshness } from '../../lib/signals/changeSignals';
 
 interface LeadBoardProps {
   leads: LeadRecord[];
   runs?: RunRecord[];
-  onSelectLead: (leadId: string) => void;
-  onApproveLead: (leadId: string) => void;
+  activeRunId?: string | null;
+  onSelectLead: (lead: LeadRecord) => void;
+  onApproveLead?: (lead: LeadRecord) => void;
+  onOpenLogs?: (runId?: string) => void;
   onRejectLead: (leadId: string) => void;
   onSendLead: (leadId: string) => void;
   onBulkApprove?: (leadIds: string[]) => void;
@@ -72,7 +77,7 @@ const STAGE_COLUMNS: {
     badgeBg: 'bg-[#F6ECDC]',
     text: 'text-[#A8763F]',
     desc: 'Pitch ready for human review',
-    statuses: ['awaiting_approval', 'qualified_no_contact', 'verification_required'],
+    statuses: ['awaiting_approval'],
   },
   {
     status: 'approved_sent',
@@ -95,8 +100,8 @@ const STAGE_COLUMNS: {
     label: '5. Follow up later',
     badgeBg: 'bg-[#FFF8E8]',
     text: 'text-[#8A6427]',
-    desc: 'Nurture and revisit later',
-    statuses: ['nurture'],
+    desc: 'Nurture, fallback routes and scheduled verification retries',
+    statuses: ['nurture', 'qualified_no_contact', 'verification_required'],
   },
   {
     status: 'closed_outcomes',
@@ -150,11 +155,58 @@ function getInFlightProgress(status: LeadStatus): { step: number; total: number;
   }
 }
 
+function getDispositionBadge(disposition?: string) {
+  if (!disposition) return null;
+  const d = disposition.toLowerCase();
+  if (d === 'hot') {
+    return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800">HOT 🔥</span>;
+  }
+  if (d === 'warm') {
+    return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800">WARM ⚡</span>;
+  }
+  if (d === 'nurture') {
+    return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300 border border-blue-300 dark:border-blue-800">NURTURE ⏳</span>;
+  }
+  if (d === 'reject') {
+    return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700">REJECT</span>;
+  }
+  return null;
+}
+
+function getContactabilityBadge(rung?: string) {
+  if (!rung) return null;
+  const colors: Record<string, string> = {
+    C1: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800',
+    C2: 'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300 border-teal-300 dark:border-teal-800',
+    C3: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border-blue-300 dark:border-blue-800',
+    C4: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border-indigo-300 dark:border-indigo-800',
+    C5: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300 border-slate-300 dark:border-slate-700',
+    C0: 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border-rose-300 dark:border-rose-800',
+  };
+  const titles: Record<string, string> = {
+    C1: 'C1: Named Provider Verified',
+    C2: 'C2: Named Inferred/Validated',
+    C3: 'C3: Role Inbox or Verified Form',
+    C4: 'C4: Contact/Booking Form Only',
+    C5: 'C5: Phone/Social Route Only',
+    C0: 'C0: Uncontactable',
+  };
+  return (
+    <span
+      className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${colors[rung] || colors.C0}`}
+      title={titles[rung] || rung}
+    >
+      {rung}
+    </span>
+  );
+}
+
 export const LeadBoard: React.FC<LeadBoardProps> = ({
   leads,
   runs = [],
   onSelectLead,
   onApproveLead,
+  onOpenLogs,
   onRejectLead,
   onSendLead,
   onBulkApprove,
@@ -203,6 +255,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   const [stageFilter, setStageFilter] = useState<string>(initial.stageFilter);
   const [confidenceFilter, setConfidenceFilter] = useState<'all' | 'high' | 'low'>('all');
   const [contactFilter, setContactFilter] = useState<'all' | 'ready' | 'missing'>('all');
+  const [contactabilityFilter, setContactabilityFilter] = useState<string>('all');
+  const [dispositionFilter, setDispositionFilter] = useState<string>('all');
   const [yieldFilter, setYieldFilter] = useState<'all' | 'high' | 'medium' | 'near_miss' | 'unviable'>('all');
   const [eligibilityFilter, setEligibilityFilter] = useState<'all' | 'eligible' | 'needs_review' | 'excluded' | 'unknown'>('all');
   const [visualFilter, setVisualFilter] = useState<'all' | 'completed' | 'skipped' | 'failed'>('all');
@@ -211,6 +265,15 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   const [disagreementOnly, setDisagreementOnly] = useState(false);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [sortBy, setSortBy] = useState<'score' | 'confidence' | 'priority' | 'newest'>(initial.sortBy);
+
+  const reconcile = useCallback(async (leadId: string) => {
+    try {
+      await fetch(`/api/leads/${leadId}/reconcile`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+      if (typeof window !== 'undefined') window.location.reload();
+    } catch {
+      /* swallow — operator can retry */
+    }
+  }, []);
   const [selectedRunId, setSelectedRunId] = useState<string>(initial.selectedRunId);
 
   useEffect(() => {
@@ -363,6 +426,14 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       const isSuppressed = Boolean(lead.contactStrategy?.suppressionState?.isSuppressed || lead.raw.suppressionState?.isSuppressed);
       const matchesSuppression = suppressionFilter === 'all' || (suppressionFilter === 'suppressed' ? isSuppressed : !isSuppressed);
 
+      // Contactability Rung filter
+      const rung = lead.contactabilityGrade || lead.fourDimensionProfile?.contactability || 'C0';
+      const matchesContactability = contactabilityFilter === 'all' || rung === contactabilityFilter;
+
+      // Disposition filter
+      const disp = lead.disposition || lead.fourDimensionProfile?.disposition || 'nurture';
+      const matchesDisposition = dispositionFilter === 'all' || disp.toLowerCase() === dispositionFilter.toLowerCase();
+
       const matchesDisagreement = !disagreementOnly || Boolean(lead.arbiter && !lead.arbiter.agrees);
 
       return (
@@ -372,6 +443,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         matchesStage &&
         matchesConfidence &&
         matchesContact &&
+        matchesContactability &&
+        matchesDisposition &&
         matchesYield &&
         matchesElig &&
         matchesVisual &&
@@ -381,8 +454,14 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       );
     });
 
+    if (sortBy === 'score') {
+      result = sortLeadsByPriorityAndFreshness(result);
+    }
     result.sort((a, b) => {
       if (sortBy === 'score') {
+        const freshnessA = Math.max(...(a.signalHarvest?.signals || []).filter((signal) => signal.kind === 'change').map((signal) => signal.freshness || 0), 0);
+        const freshnessB = Math.max(...(b.signalHarvest?.signals || []).filter((signal) => signal.kind === 'change').map((signal) => signal.freshness || 0), 0);
+        if (Math.abs(freshnessA - freshnessB) > 0.05) return freshnessB - freshnessA;
         const scoreA = a.finalScore ?? a.scoring?.score ?? 0;
         const scoreB = b.finalScore ?? b.scoring?.score ?? 0;
         return scoreB - scoreA;
@@ -403,7 +482,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     });
 
     return result;
-  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, confidenceFilter, contactFilter, yieldFilter, eligibilityFilter, visualFilter, freshnessFilter, suppressionFilter, disagreementOnly, sortBy]);
+  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, yieldFilter, eligibilityFilter, visualFilter, freshnessFilter, suppressionFilter, disagreementOnly, sortBy]);
 
   // Inform parent of current filtered queue for modal next/prev navigation
   useEffect(() => {
@@ -576,8 +655,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       </div>
 
       {/* Visible Board Scope Indicator */}
-      <div className="flex items-center justify-between gap-3 mb-3 px-3.5 py-2 rounded-xl bg-[#FAF8F4] dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] text-[11.5px]">
-        <div className="flex items-center gap-2 text-[#58524A] dark:text-[#c9d1d9]">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-3 px-3.5 py-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] text-[11.5px]">
+        <div className="flex flex-wrap items-center gap-2 text-[#58524A] dark:text-[#c9d1d9]">
           <span className="font-semibold uppercase tracking-wider text-[10px] text-[#8C8478]">Board Scope:</span>
           {selectedRunId === 'all' ? (
             <span><strong>All Runs</strong> · {leads.length} total leads across workspace</span>
@@ -587,9 +666,21 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             </span>
           )}
         </div>
-        <span className="text-[11px] text-[#8C8478]">
-          Showing {filteredAndSortedLeads.length} of {leads.length} leads
-        </span>
+        <div className="flex items-center gap-3">
+          {selectedRunId !== 'all' && onOpenLogs && (
+            <button
+              onClick={() => onOpenLogs(selectedRunId)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900 transition shadow-xs"
+              title="Inspect raw data flow and execution trace for this run only"
+            >
+              <Terminal className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+              <span>View Run Raw Data Flow</span>
+            </button>
+          )}
+          <span className="text-[11px] text-[#8C8478]">
+            Showing {filteredAndSortedLeads.length} of {leads.length} leads
+          </span>
+        </div>
       </div>
 
       {/* Filter Chips Bar */}
@@ -639,6 +730,36 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             <option value="lost">Lost</option>
             <option value="rejected">Not a fit / rejected</option>
             <option value="failed">Needs retry</option>
+          </select>
+
+          {/* Disposition */}
+          <select
+            value={dispositionFilter}
+            onChange={(e) => setDispositionFilter(e.target.value)}
+            className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]"
+            title="Filter by 4-Dimension Lead Disposition"
+          >
+            <option value="all">All Dispositions</option>
+            <option value="hot">HOT 🔥</option>
+            <option value="warm">WARM ⚡</option>
+            <option value="nurture">NURTURE ⏳</option>
+            <option value="reject">REJECT</option>
+          </select>
+
+          {/* Contactability Rung */}
+          <select
+            value={contactabilityFilter}
+            onChange={(e) => setContactabilityFilter(e.target.value)}
+            className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]"
+            title="Filter by Contactability Ladder (C0 - C5)"
+          >
+            <option value="all">All Contactability</option>
+            <option value="C1">C1 · Named Verified</option>
+            <option value="C2">C2 · Named Valid</option>
+            <option value="C3">C3 · Role / Form</option>
+            <option value="C4">C4 · Form Only</option>
+            <option value="C5">C5 · Phone / Social</option>
+            <option value="C0">C0 · Uncontactable</option>
           </select>
 
           <button type="button" onClick={() => setShowAdvancedFilters((value) => !value)} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#E6E0D4] text-[#58524A] hover:bg-[#F4F1EA] transition-colors">
@@ -879,7 +1000,30 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                       No leads currently in this stage
                     </div>
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3.5">
+                    <>
+                      {activeCol.status === 'follow_up' && (
+                        <div className="mb-3 grid grid-cols-3 gap-2.5 text-[11.5px]">
+                          {(() => {
+                            const verCount = allColumnLeads.filter((l) => l.status === 'verification_required').length;
+                            const qnCount = allColumnLeads.filter((l) => l.status === 'qualified_no_contact').length;
+                            const nutCount = allColumnLeads.filter((l) => l.status === 'nurture').length;
+                            return [
+                              { title: 'Verification required', sub: 'recheck queued or manual check needed', count: verCount, accent: 'border-blue-300 dark:border-blue-800', bg: 'bg-blue-50 dark:bg-blue-950/30', text: 'text-blue-800 dark:text-blue-300' },
+                              { title: 'Qualified, no cold route', sub: 'no dialable phone or real email', count: qnCount, accent: 'border-slate-300 dark:border-slate-700', bg: 'bg-slate-50 dark:bg-slate-900/40', text: 'text-slate-700 dark:text-slate-300' },
+                              { title: 'Nurture until next trigger', sub: 'no current pain gate', count: nutCount, accent: 'border-amber-300 dark:border-amber-800', bg: 'bg-amber-50 dark:bg-amber-950/30', text: 'text-amber-800 dark:text-amber-300' },
+                            ].map((b) => (
+                              <div key={b.title} className={`rounded-xl border ${b.accent} ${b.bg} px-3 py-2`}>
+                                <div className={`text-[12px] font-bold ${b.text}`}>{b.title}</div>
+                                <div className={`text-[10.5px] text-[#8C8478] dark:text-[#8b949e]`}>{b.sub}</div>
+                                <div className={`mt-1 text-[14px] font-extrabold ${b.text}`}>
+                                  {b.count} {b.count === 1 ? 'lead' : 'leads'}
+                                </div>
+                              </div>
+                            ));
+                          })()}
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3.5">
                       {allColumnLeads.map((lead) => {
                         const finalScore = lead.finalScore ?? lead.scoring?.score ?? 0;
                         const priority = lead.priority || lead.scoring?.priority || 'P3';
@@ -926,7 +1070,19 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-1 shrink-0">
+                                <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                                  {getDispositionBadge(lead.disposition || lead.fourDimensionProfile?.disposition)}
+                                  {getContactabilityBadge(lead.contactabilityGrade || lead.fourDimensionProfile?.contactability)}
+                                  {(lead.commercialFit ?? lead.fourDimensionProfile?.commercialFit) != null && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border border-sky-200 dark:border-sky-900 font-semibold" title="4D commercial fit">
+                                      Fit {lead.commercialFit ?? lead.fourDimensionProfile?.commercialFit}
+                                    </span>
+                                  )}
+                                  {(lead.painEvidence ?? lead.fourDimensionProfile?.painEvidence) != null && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-900 font-semibold" title="4D pain evidence">
+                                      Pain {lead.painEvidence ?? lead.fourDimensionProfile?.painEvidence}
+                                    </span>
+                                  )}
                                   <span
                                     className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold ${
                                       priority === 'P1'
@@ -980,6 +1136,73 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
 
                               {/* Concise Signals row */}
                               <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                                {lead.status === 'awaiting_approval' && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-900 font-bold">
+                                    Email approval queue
+                                  </span>
+                                )}
+                                {lead.status === 'qualified_no_contact' && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-slate-50 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-semibold">
+                                    Fallback route only
+                                  </span>
+                                )}
+                                {lead.status === 'verification_required' && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-900 font-semibold">
+                                    {lead.enrichment?.promptInjectionDetected || (lead.verificationReasons || []).some((reason) => /prompt injection|instruction-like|external.*metadata/i.test(reason))
+                                      ? 'Manual verification required'
+                                      : 'Automated re-verification queued'}
+                                  </span>
+                                )}
+                                {(lead.moneyScore != null || lead.signalHarvest?.moneyScore != null) && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 font-semibold flex items-center gap-1" title="Money Score: Commercial Infrastructure / Spend">
+                                    💰 M: {lead.moneyScore ?? lead.signalHarvest?.moneyScore}
+                                  </span>
+                                )}
+                                {(lead.painScore != null || lead.signalHarvest?.painScore != null) && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-900 font-semibold flex items-center gap-1" title="Pain Score: Capture / Inquiry Defect Severity">
+                                    🔥 P: {lead.painScore ?? lead.signalHarvest?.painScore}
+                                  </span>
+                                )}
+                                {lead.offerAssessment?.offerTier && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-200 dark:border-purple-900 font-bold" title={`Offer Tier: ${lead.offerAssessment.offerTier} (${lead.offerAssessment.primaryOffer})`}>
+                                    Tier {lead.offerAssessment.offerTier}
+                                  </span>
+                                )}
+                                {lead.signalHarvest?.signals?.some((s) => s.type === 'ads_to_weak_landing') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-900 font-semibold flex items-center gap-1" title="Paid ads leaking to broken or slow mobile page">
+                                    ⚠️ Ad Funnel Leak
+                                  </span>
+                                )}
+                                {lead.signalHarvest?.signals?.some((s) => s.type === 'customer_reported_unreachable' || s.type === 'unanswered_phone') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-900 flex items-center gap-1 font-semibold" title="Customers reported unreachable by phone in reviews">
+                                    <Phone className="h-2.5 w-2.5" /> Unreachable (Reviews)
+                                  </span>
+                                )}
+                                {lead.signalHarvest?.signals?.some((s) => s.type === 'meta_active_ads' || s.type === 'meta_sustained_ads') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-900 font-semibold">
+                                    Meta Ads Active
+                                  </span>
+                                )}
+                                {lead.signalHarvest?.signals?.some((s) => s.type === 'meta_pixel') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-900 font-semibold" title="Meta Pixel detected on the website">
+                                    Meta Pixel
+                                  </span>
+                                )}
+                                {lead.signalHarvest?.signals?.some((s) => s.type === 'google_ads_pixel') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-orange-50 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300 border border-orange-200 dark:border-orange-900 font-semibold" title="Google Ads conversion tag detected on the website">
+                                    Google Ads Pixel
+                                  </span>
+                                )}
+                                {lead.signalHarvest?.signals?.some((s) => s.type === 'booking_saas') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900 font-semibold">
+                                    Booking SaaS
+                                  </span>
+                                )}
+                                {lead.signalHarvest?.signals?.some((s) => s.type === 'aggregator_listing') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300 border border-teal-200 dark:border-teal-900 font-semibold">
+                                    Marketplace Listed
+                                  </span>
+                                )}
                                 {lead.enrichment?.websiteQuality && (
                                   <span className="px-2 py-0.5 rounded-md bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9] capitalize">
                                     {lead.enrichment.websiteQuality === 'none' ? 'Website: None' : `Website: ${lead.enrichment.websiteQuality}`}
@@ -988,6 +1211,30 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                                 {lead.raw.yieldAssessment?.yieldBand && <span className="px-2 py-0.5 rounded-md bg-[#FFF8E8] text-[#8A6427] border border-[#E7C98B]">Yield: {lead.raw.yieldAssessment.yieldBand}</span>}
                                 {lead.raw.visualAudit?.status && <span className="px-2 py-0.5 rounded-md bg-[#E9EEF2] text-[#5C7690]">Visual: {lead.raw.visualAudit.status}</span>}
                                 {lead.raw.contactVerification && <span className="px-2 py-0.5 rounded-md bg-[#FAF8F4] text-[#58524A] border border-[#EAE4D9]">Contact: {lead.raw.contactVerification.hasActuallyVerifiedPath ? 'verified' : 'observed only'}</span>}
+                                {/* Email provenance chip: distinguishes an address the
+                                    business published itself (high reply rate) from an
+                                    SMTP-inferred role pattern (low reply rate). */}
+                                {(lead.raw.discoverySources || []).includes('apify_contact_email') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 font-bold" title="This business published its email on its Google Business Profile. Self-published addresses reply at a materially higher rate than inferred role patterns.">
+                                    ✉ Google-published
+                                  </span>
+                                )}
+                                {!(lead.raw.discoverySources || []).includes('apify_contact_email')
+                                  && (lead.enrichment?.contactDiscovery?.emails || []).some((e) => e.source === 'prospera_inference') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-900 font-semibold" title="Address was generated from a common role pattern (info@/hello@/contact@) and MX-checked. The business never published it. Expect a lower reply rate.">
+                                    ✉ Pattern-inferred
+                                  </span>
+                                )}
+                                {(lead.enrichment?.contactDiscovery?.emails || []).some((e) => e.source === 'prospera_deep_crawl') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900 font-semibold" title="Address was extracted from the business website contact/about page.">
+                                    ✉ Contact page
+                                  </span>
+                                )}
+                                {(lead.enrichment?.contactDiscovery?.emails || []).some((e) => e.source === 'prospera_social_bio') && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border border-sky-200 dark:border-sky-900 font-semibold" title="Address was extracted from a public social profile bio.">
+                                    ✉ Social bio
+                                  </span>
+                                )}
                                 {(lead.contactStrategy?.suppressionState?.isSuppressed || lead.raw.suppressionState?.isSuppressed) && <span className="px-2 py-0.5 rounded-md bg-[#FFF4F1] text-[#A85F4F]">Suppressed</span>}
                                 {lead.buyerIntelligence?.likelyDecisionMakerRole && (
                                   <span className="px-2 py-0.5 rounded-md bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.18)] text-[#5C7690] dark:text-[#79c0ff] capitalize truncate max-w-[120px]">
@@ -1010,8 +1257,47 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                                     <Scale className="h-3 w-3" /> Score changed
                                   </span>
                                 )}
-                                {finalScore <= 0 && <span className="px-1.5 py-0.5 rounded-md bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Score unavailable</span>}
+                                {finalScore <= 0 && lead.status !== 'verification_required' && <span className="px-1.5 py-0.5 rounded-md bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Score unavailable</span>}
                                 {checkIsDuplicate(lead) && <span className="px-1.5 py-0.5 rounded-md bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60]">Possible duplicate</span>}
+                                {lead.status === 'verification_required' && (lead.finalScore == null || lead.finalScore <= 0) && lead.disposition === 'hot' && (
+                                  <>
+                                    <span className="px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-900 font-bold" title="Card shows contradictions: Hot + verification_required + no score. Use the Reconcile button to consolidate.">
+                                      ⚠️ State inconsistency
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => { e.stopPropagation(); void reconcile(lead.id); }}
+                                      className="px-1.5 py-0.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-bold transition-colors cursor-pointer text-[10px]"
+                                      title="Force a single-pass state reconciliation via /api/leads/:id/reconcile"
+                                    >
+                                      Reconcile
+                                    </button>
+                                  </>
+                                )}
+                                {(lead.status === 'verification_required' || lead.status === 'qualified_no_contact' || lead.status === 'nurture') && !((lead.finalScore == null || lead.finalScore <= 0) && lead.disposition === 'hot') && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); void reconcile(lead.id); }}
+                                    className="px-1.5 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-300 dark:border-blue-800 text-blue-800 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-950/60 transition-colors cursor-pointer text-[10px] font-bold"
+                                    title="Force a single-pass state reconciliation. Use when the card shows a contradictory priority/disposition/score combination."
+                                  >
+                                    Reconcile
+                                  </button>
+                                )}
+                                {(lead.disposition === 'nurture' || lead.status === 'nurture') && (lead.nurtureReason || (lead as any).recheckAfter) && (
+                                  <div className="w-full text-[10px] text-blue-800 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 p-1.5 rounded-md border border-blue-200 dark:border-blue-900 mt-1">
+                                    {lead.nurtureReason && <span><strong className="font-semibold">Nurture:</strong> {lead.nurtureReason}</span>}
+                                    {(lead as any).recheckAfter && <span className="ml-1 text-slate-500">· Recheck {new Date((lead as any).recheckAfter).toLocaleDateString()}</span>}
+                                  </div>
+                                )}
+                                {lead.status === 'verification_required' && !(lead.enrichment?.promptInjectionDetected || (lead.verificationReasons || []).some((reason) => /prompt injection|instruction-like|external.*metadata/i.test(reason))) && (
+                                  <div className="w-full text-[10px] text-blue-800 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 p-1.5 rounded-md border border-blue-200 dark:border-blue-900 mt-1">
+                                    <strong className="font-semibold">Re-verification:</strong>{' '}
+                                    {(lead as any).nextReviewAt || (lead as any).recheckAfter
+                                      ? `next check ${new Date((lead as any).nextReviewAt || (lead as any).recheckAfter).toLocaleDateString()}`
+                                      : 'scheduled automatically'}
+                                  </div>
+                                )}
                               </div>
                             </div>
 
@@ -1059,7 +1345,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                           </div>
                         );
                       })}
-                    </div>
+                      </div>
+                    </>
                   )}
                 </div>
               </div>

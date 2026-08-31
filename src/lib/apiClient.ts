@@ -448,21 +448,28 @@ export const apiClient = {
   get: <T>(url: string, options?: RequestOptions, schema?: z.ZodType<T>) =>
     requestJson<T>(url, { method: 'GET', ...options }, schema),
 
-  post: <T>(url: string, body?: unknown, options?: RequestOptions, schema?: z.ZodType<T>) =>
-    requestJson<T>(url, {
+  post: <T>(url: string, body?: unknown, options?: RequestOptions, schema?: z.ZodType<T>) => {
+    // Keep the JSON content type after applying caller headers. Spreading
+    // `options` after this object used to overwrite Content-Type with headers
+    // such as only `Idempotency-Key`, causing Express to receive `{}`.
+    const { headers: optionHeaders, body: _ignoredBody, ...restOptions } = options || {};
+    return requestJson<T>(url, {
+      ...restOptions,
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
+      headers: { 'Content-Type': 'application/json', ...(optionHeaders || {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      ...options,
-    }, schema),
+    }, schema);
+  },
 
-  put: <T>(url: string, body?: unknown, options?: RequestOptions, schema?: z.ZodType<T>) =>
-    requestJson<T>(url, {
+  put: <T>(url: string, body?: unknown, options?: RequestOptions, schema?: z.ZodType<T>) => {
+    const { headers: optionHeaders, body: _ignoredBody, ...restOptions } = options || {};
+    return requestJson<T>(url, {
+      ...restOptions,
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
+      headers: { 'Content-Type': 'application/json', ...(optionHeaders || {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      ...options,
-    }, schema),
+    }, schema);
+  },
 
   delete: <T>(url: string, options?: RequestOptions, schema?: z.ZodType<T>) =>
     requestJson<T>(url, { method: 'DELETE', ...options }, schema),

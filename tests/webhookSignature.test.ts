@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { whatsappAdapter } from '../lib/channels/whatsappAdapter';
-import { instagramAdapter } from '../lib/channels/instagramAdapter';
-import { messengerAdapter } from '../lib/channels/messengerAdapter';
+import { whatsappAdapter } from '../server/services/outreach/channels/whatsappAdapter';
+import { instagramAdapter } from '../server/services/outreach/channels/instagramAdapter';
+import { messengerAdapter } from '../server/services/outreach/channels/messengerAdapter';
 
 export async function testWebhookSignature() {
   console.log('Testing Meta HMAC SHA-256 Webhook Signature Verification...');

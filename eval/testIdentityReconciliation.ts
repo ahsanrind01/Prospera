@@ -1,5 +1,5 @@
-import { reconcileLeadIdentity } from '../lib/identityReconciliation';
-import { isDuplicateLead } from '../lib/dedupe';
+import { reconcileLeadIdentity } from '../lib/leadEngine/identityReconciliation';
+import { isDuplicateLead } from '../lib/leadEngine/dedupe';
 import { RawLeadData } from '../src/types';
 
 function assert(condition: boolean, message: string) {

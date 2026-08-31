@@ -1,16 +1,46 @@
 {
   "2026-08": {
     "accounts": {
-      "ahsan": {
-        "used": 2.7357,
+      "name1": {
+        "used": 6.289,
         "reserved": 0
       },
-      "ehtasham": {
-        "used": 0.15,
+      "name6": {
+        "used": 0.6487,
+        "reserved": 0
+      },
+      "name2": {
+        "used": 4.57485,
+        "reserved": 0
+      }
+    },
+    "buckets": {
+      "maps_discovery": {
+        "used": 6.3828,
+        "reserved": 0
+      },
+      "meta_ads": {
+        "used": 1.83,
+        "reserved": 0
+      },
+      "review_monitoring": {
+        "used": 0.41405,
+        "reserved": 0
+      },
+      "experiment_sampling": {
+        "used": 0,
         "reserved": 0
       }
     },
     "reservations": {},
-    "unattributed": 2.1222
+    "unattributed": 2.1222,
+    "metaLookupsCount": 122,
+    "cacheHits": 0,
+    "cacheMisses": 122,
+    "experimentSampledCount": 0,
+    "skippedReasons": {
+      "country_unresolved": 61,
+      "not_shortlisted": 61
+    }
   }
 }

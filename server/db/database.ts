@@ -32,6 +32,9 @@ import {
   calibrationReports,
   signalWeightOverrides,
   caseStudySnippets,
+  inboundReplies,
+  discoveryCells,
+  reviewCache,
 } from './schema';
 import {
   AgentTelemetryRecord,
@@ -45,6 +48,7 @@ import {
   LeadTruthClaim,
   TemporalSnapshot,
   TemporalTrigger,
+  ReviewCacheRecord,
   LeadGenMode,
   SignalHarvestOutput,
   OfferAssessment,
@@ -83,10 +87,12 @@ import {
   CalibrationStat,
   MoneySignalType,
   PainSignalType,
+  InboundReply,
+  DiscoveryCell,
 } from '../../src/types';
-import { normalizeName, calculateHaversineDistance, isSyntheticPlaceId, normalizePhone, normalizeWebsiteHost, normalizeAddress } from '../../lib/dedupe';
-import { logger } from '../../lib/logger';
-import { assertLeadTransition } from '../../lib/leadStateMachine';
+import { normalizeName, calculateHaversineDistance, isSyntheticPlaceId, normalizePhone, normalizeWebsiteHost, normalizeAddress } from '../../lib/leadEngine/dedupe';
+import { logger } from '../../lib/core/logger';
+import { assertLeadTransition } from '../../lib/leadEngine/leadStateMachine';
 import { z } from 'zod';
 
 dotenv.config();
@@ -126,6 +132,7 @@ class DatabaseService {
   private pool: pg.Pool | null = null;
   private db: ReturnType<typeof drizzle> | null = null;
   private isInitialized = false;
+  private initializationPromise: Promise<void> | null = null;
 
   // In-memory fallback if Postgres is temporarily unreachable during local dev testing
   private memoryFallback = {
@@ -169,8 +176,11 @@ class DatabaseService {
     truthClaims: {} as Record<string, LeadTruthClaim>,
     temporalSnapshots: [] as TemporalSnapshot[],
     temporalTriggers: [] as TemporalTrigger[],
+    reviewCache: {} as Record<string, ReviewCacheRecord>,
     leadSignals: {} as Record<string, HarvestedSignal[]>,
     offerAssessments: {} as Record<string, OfferAssessment>,
+    inboundReplies: [] as InboundReply[],
+    discoveryCells: {} as Record<string, DiscoveryCell>,
     // Multi-tenant client & conversation in-memory storage
     clients: {} as Record<string, ClientRecord>,
     clientChannels: {} as Record<string, ClientChannelRecord>,
@@ -213,6 +223,24 @@ class DatabaseService {
 
   private async init() {
     if (this.isInitialized) return;
+    if (this.initializationPromise) return this.initializationPromise;
+
+    this.initializationPromise = this.initializePersistence();
+    try {
+      await this.initializationPromise;
+    } finally {
+      this.initializationPromise = null;
+    }
+  }
+
+  private async initializePersistence() {
+    if (this.isInitialized) return;
+
+    if (process.env.USE_MEMORY_DB === 'true') {
+      this.useMemoryFallback = true;
+      this.isInitialized = true;
+      return;
+    }
 
     try {
       this.pool = new pg.Pool({
@@ -226,6 +254,8 @@ class DatabaseService {
       const client = await this.pool.connect();
       try {
         await client.query(`
+          CREATE EXTENSION IF NOT EXISTS vector;
+
           CREATE TABLE IF NOT EXISTS runs (
             id TEXT PRIMARY KEY,
             category TEXT NOT NULL,
@@ -485,9 +515,26 @@ class DatabaseService {
           );
           CREATE INDEX IF NOT EXISTS temporal_triggers_lead_status_idx ON temporal_triggers (lead_id, status, detected_at DESC);
 
+          CREATE TABLE IF NOT EXISTS review_cache (
+            cache_key TEXT PRIMARY KEY,
+            place_id TEXT,
+            place_url TEXT NOT NULL,
+            reviews JSONB NOT NULL DEFAULT '[]'::jsonb,
+            rating DOUBLE PRECISION,
+            review_count INTEGER,
+            latest_review_at TEXT,
+            fetched_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            last_run_id TEXT,
+            provider TEXT NOT NULL DEFAULT 'apify_google_maps'
+          );
+          CREATE INDEX IF NOT EXISTS review_cache_place_id_idx ON review_cache (place_id);
+          CREATE INDEX IF NOT EXISTS review_cache_expiry_idx ON review_cache (expires_at);
+
           -- Lead-gen modes, money/pain signal harvest, and the offer decider.
           -- Additive only; defaults preserve the current website mode behaviour.
-          ALTER TABLE runs ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'website';
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'reviews';
+          ALTER TABLE runs ALTER COLUMN mode SET DEFAULT 'reviews';
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS mode TEXT;
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS money_score INTEGER;
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS pain_score INTEGER;
@@ -514,6 +561,11 @@ class DatabaseService {
           CREATE INDEX IF NOT EXISTS lead_signals_lead_idx ON lead_signals (lead_id);
           CREATE INDEX IF NOT EXISTS lead_signals_run_type_idx ON lead_signals (run_id, signal_type);
           CREATE INDEX IF NOT EXISTS lead_signals_mode_kind_idx ON lead_signals (mode, kind);
+          ALTER TABLE lead_signals ADD COLUMN IF NOT EXISTS trigger_id TEXT;
+          ALTER TABLE lead_signals ADD COLUMN IF NOT EXISTS previous_value JSONB;
+          ALTER TABLE lead_signals ADD COLUMN IF NOT EXISTS current_value JSONB;
+          ALTER TABLE lead_signals ADD COLUMN IF NOT EXISTS expires_at TEXT;
+          ALTER TABLE lead_signals ADD COLUMN IF NOT EXISTS freshness DOUBLE PRECISION;
 
           CREATE TABLE IF NOT EXISTS offer_assessments (
             id TEXT PRIMARY KEY,
@@ -595,6 +647,77 @@ class DatabaseService {
           CREATE INDEX IF NOT EXISTS agent_telemetry_run_time_idx ON agent_telemetry (run_id, completed_at DESC);
           CREATE INDEX IF NOT EXISTS cost_ledger_provider_idx ON cost_ledger (provider, created_at DESC);
 
+          ALTER TABLE temporal_snapshots ADD COLUMN IF NOT EXISTS identity_id TEXT REFERENCES lead_identities(id);
+          CREATE INDEX IF NOT EXISTS temporal_snapshots_identity_time_idx ON temporal_snapshots (identity_id, captured_at DESC);
+          ALTER TABLE temporal_triggers ADD COLUMN IF NOT EXISTS identity_id TEXT REFERENCES lead_identities(id);
+          CREATE INDEX IF NOT EXISTS temporal_triggers_identity_status_idx ON temporal_triggers (identity_id, status, detected_at DESC);
+
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS identity_confidence INTEGER;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS commercial_fit INTEGER;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS pain_evidence INTEGER;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS contactability TEXT;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS nurture_reason TEXT;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS recheck_after TEXT;
+          CREATE INDEX IF NOT EXISTS leads_disposition_idx ON leads (disposition, pain_evidence);
+          CREATE INDEX IF NOT EXISTS leads_recheck_idx ON leads (disposition, recheck_after);
+          UPDATE leads
+          SET identity_confidence = CASE WHEN scoring->>'identityConfidence' ~ '^[0-9]+$' THEN (scoring->>'identityConfidence')::integer ELSE identity_confidence END,
+              commercial_fit = CASE WHEN scoring->>'commercialFit' ~ '^[0-9]+$' THEN (scoring->>'commercialFit')::integer ELSE commercial_fit END,
+              pain_evidence = CASE WHEN scoring->>'painEvidence' ~ '^[0-9]+$' THEN (scoring->>'painEvidence')::integer ELSE pain_evidence END,
+              contactability = COALESCE(contactability, NULLIF(scoring->>'contactability', '')),
+              nurture_reason = COALESCE(nurture_reason, scoring->>'nurtureReason'),
+              recheck_after = COALESCE(recheck_after, scoring->>'recheckAfter')
+          WHERE scoring IS NOT NULL;
+
+          CREATE TABLE IF NOT EXISTS inbound_replies (
+            id TEXT PRIMARY KEY,
+            lead_id TEXT REFERENCES leads(id),
+            run_id TEXT,
+            message_text TEXT NOT NULL,
+            channel TEXT NOT NULL DEFAULT 'email',
+            sender_contact TEXT,
+            category TEXT NOT NULL,
+            confidence DOUBLE PRECISION NOT NULL DEFAULT 0.9,
+            sentiment TEXT NOT NULL DEFAULT 'neutral',
+            extracted_intent TEXT,
+            requires_human_review BOOLEAN NOT NULL DEFAULT FALSE,
+            sla_target_at TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            handled_by TEXT,
+            handled_at TEXT,
+            action_taken TEXT,
+            notes TEXT,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS inbound_replies_status_sla_idx ON inbound_replies (status, sla_target_at);
+          CREATE INDEX IF NOT EXISTS inbound_replies_lead_idx ON inbound_replies (lead_id);
+          CREATE INDEX IF NOT EXISTS inbound_replies_category_idx ON inbound_replies (category);
+          ALTER TABLE inbound_replies ADD COLUMN IF NOT EXISTS urgency TEXT;
+          ALTER TABLE inbound_replies ADD COLUMN IF NOT EXISTS extracted_facts JSONB;
+          ALTER TABLE inbound_replies ADD COLUMN IF NOT EXISTS received_at TEXT;
+          ALTER TABLE inbound_replies ADD COLUMN IF NOT EXISTS responded_at TEXT;
+
+          CREATE TABLE IF NOT EXISTS discovery_cells (
+            id TEXT PRIMARY KEY,
+            category TEXT NOT NULL,
+            city TEXT NOT NULL,
+            country TEXT NOT NULL DEFAULT '',
+            estimated_supply INTEGER NOT NULL DEFAULT 250,
+            exhausted BOOLEAN NOT NULL DEFAULT FALSE,
+            last_run_at TEXT,
+            next_eligible_at TEXT,
+            total_leads_discovered INTEGER NOT NULL DEFAULT 0,
+            total_contacted INTEGER NOT NULL DEFAULT 0,
+            cooldown_days INTEGER NOT NULL DEFAULT 14,
+            market_cap_90d INTEGER NOT NULL DEFAULT 250,
+            walk_count INTEGER NOT NULL DEFAULT 0,
+            outreach_90d INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS discovery_cells_cat_city_country_idx ON discovery_cells (category, city, country);
+          CREATE INDEX IF NOT EXISTS discovery_cells_next_eligible_idx ON discovery_cells (next_eligible_at);
+
           CREATE TABLE IF NOT EXISTS schema_migrations (
             version TEXT PRIMARY KEY,
             applied_at TEXT NOT NULL
@@ -602,7 +725,10 @@ class DatabaseService {
           INSERT INTO schema_migrations (version, applied_at)
           VALUES
             ('2026-08-18-db-hardening-v1', NOW()::TEXT),
-            ('2026-08-18-lead-state-machine-v1', NOW()::TEXT)
+            ('2026-08-18-lead-state-machine-v1', NOW()::TEXT),
+            ('2026-08-26-temporal-identity-continuity-v1', NOW()::TEXT),
+            ('2026-08-26-inbound-replies-sla-v1', NOW()::TEXT),
+            ('2026-08-26-discovery-cells-v1', NOW()::TEXT)
           ON CONFLICT (version) DO NOTHING;
 
           -- Multi-tenant client layer & conversation engine tables
@@ -1038,22 +1164,79 @@ class DatabaseService {
     }
   }
 
+  /**
+   * Removes a run that was created only as an idempotency-claim placeholder.
+   * This is used when a concurrent request already owns the same key; no
+   * pipeline work or child rows have been created for the placeholder.
+   */
+  async deleteRun(runId: string): Promise<void> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db || !this.pool) {
+      delete this.memoryFallback.runs[runId];
+      return;
+    }
+    await this.pool.query('DELETE FROM runs WHERE id = $1', [runId]);
+  }
+
   async claimRunRequest(key: string, runId: string): Promise<{ claimed: boolean; runId: string }> {
     await this.init();
     if (this.useMemoryFallback || !this.db || !this.pool) {
       const existing = this.memoryFallback.runRequests[key];
-      if (existing) return { claimed: false, runId: existing };
+      if (existing) {
+        const existingRun = this.memoryFallback.runs[existing];
+        if (existingRun && (existingRun.status === 'failed' || existingRun.status === 'cancelled')) {
+          this.memoryFallback.runRequests[key] = runId;
+          return { claimed: true, runId };
+        }
+        return { claimed: false, runId: existing };
+      }
       this.memoryFallback.runRequests[key] = runId;
       return { claimed: true, runId };
     }
-    const result = await this.pool.query(
-      `INSERT INTO run_requests (idempotency_key, run_id, created_at)
-       VALUES ($1, $2, $3) ON CONFLICT (idempotency_key) DO NOTHING RETURNING run_id`,
-      [key, runId, new Date().toISOString()]
-    );
-    if (result.rowCount) return { claimed: true, runId };
-    const existing = await this.pool.query('SELECT run_id FROM run_requests WHERE idempotency_key = $1 LIMIT 1', [key]);
-    return { claimed: false, runId: existing.rows[0]?.run_id || runId };
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const now = new Date().toISOString();
+      const result = await client.query(
+        `INSERT INTO run_requests (idempotency_key, run_id, created_at)
+         VALUES ($1, $2, $3) ON CONFLICT (idempotency_key) DO NOTHING RETURNING run_id`,
+        [key, runId, now]
+      );
+      if (result.rowCount) {
+        await client.query('COMMIT');
+        return { claimed: true, runId };
+      }
+
+      // Serialize retries for the same key. A terminal provider failure or
+      // operator cancellation may be retried; active and successful runs are
+      // still idempotent and are returned to the caller unchanged.
+      const existing = await client.query(
+        `SELECT rr.run_id, r.status
+         FROM run_requests rr
+         JOIN runs r ON r.id = rr.run_id
+         WHERE rr.idempotency_key = $1
+         FOR UPDATE`,
+        [key]
+      );
+      const existingRunId = existing.rows[0]?.run_id || runId;
+      const existingStatus = existing.rows[0]?.status;
+      if (existingStatus === 'failed' || existingStatus === 'cancelled') {
+        await client.query(
+          'UPDATE run_requests SET run_id = $2, created_at = $3 WHERE idempotency_key = $1',
+          [key, runId, now]
+        );
+        await client.query('COMMIT');
+        return { claimed: true, runId };
+      }
+
+      await client.query('COMMIT');
+      return { claimed: false, runId: existingRunId };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async claimRunLease(runId: string, owner: string, ttlMs: number): Promise<boolean> {
@@ -1403,9 +1586,16 @@ class DatabaseService {
         status: lead.status,
         disposition: lead.disposition || null,
         contactabilityGrade: lead.contactabilityGrade || null,
+        identityConfidence: lead.identityConfidence ?? null,
+        commercialFit: lead.commercialFit ?? null,
+        painEvidence: lead.painEvidence ?? null,
+        contactability: lead.contactability || null,
+        nurtureReason: lead.nurtureReason || null,
+        recheckAfter: lead.recheckAfter || null,
         contactRoutes: lead.contactRoutes || null,
         nextReviewAt: lead.nextReviewAt || null,
         currentTrigger: lead.currentTrigger || null,
+        decisionSummary: lead.decisionSummary || null,
         raw: lead.raw,
         isSynthetic: Boolean(lead.isSynthetic ?? lead.raw?.isSynthetic),
         possibleDuplicateUnresolved,
@@ -1517,14 +1707,16 @@ class DatabaseService {
         const signal = harvest.signals[i];
         await this.pool.query(
           `INSERT INTO lead_signals
-            (id, lead_id, run_id, mode, kind, signal_type, strength, weight, detail, value, source, source_url, observed_at, corroborated, truth_claim_ids)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15::jsonb)
+            (id, lead_id, run_id, mode, kind, signal_type, strength, weight, detail, value, source, source_url, observed_at, corroborated, truth_claim_ids, trigger_id, previous_value, current_value, expires_at, freshness)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15::jsonb,$16,$17::jsonb,$18::jsonb,$19,$20)
            ON CONFLICT (id) DO UPDATE SET
              run_id = EXCLUDED.run_id, mode = EXCLUDED.mode, kind = EXCLUDED.kind, signal_type = EXCLUDED.signal_type,
              strength = EXCLUDED.strength, weight = EXCLUDED.weight, detail = EXCLUDED.detail, value = EXCLUDED.value,
              source = EXCLUDED.source, source_url = EXCLUDED.source_url, observed_at = EXCLUDED.observed_at,
-             corroborated = EXCLUDED.corroborated, truth_claim_ids = EXCLUDED.truth_claim_ids`,
-          [`sig_${leadId}_${i}`, leadId, runId, mode, signal.kind, signal.type, signal.strength, signal.weight, signal.detail, JSON.stringify(signal.value ?? null), signal.source, signal.sourceUrl ?? null, signal.observedAt, signal.corroborated, JSON.stringify(signal.truthClaimIds ?? null)]
+             corroborated = EXCLUDED.corroborated, truth_claim_ids = EXCLUDED.truth_claim_ids,
+             trigger_id = EXCLUDED.trigger_id, previous_value = EXCLUDED.previous_value, current_value = EXCLUDED.current_value,
+             expires_at = EXCLUDED.expires_at, freshness = EXCLUDED.freshness`,
+          [`sig_${leadId}_${i}`, leadId, runId, mode, signal.kind, signal.type, signal.strength, signal.weight, signal.detail, JSON.stringify(signal.value ?? null), signal.source, signal.sourceUrl ?? null, signal.observedAt, signal.corroborated, JSON.stringify(signal.truthClaimIds ?? null), signal.triggerId ?? null, JSON.stringify(signal.previousValue ?? null), JSON.stringify(signal.currentValue ?? null), signal.expiresAt ?? null, signal.freshness ?? null]
         );
       }
       await this.pool.query(
@@ -2012,6 +2204,19 @@ class DatabaseService {
     }
   }
 
+  async getLeadIdentityByPlaceId(placeId: string): Promise<LeadIdentity | null> {
+    await this.init();
+    if (!placeId) return null;
+    const match = await this.findExistingLeadIdentity('', '', undefined, undefined, placeId);
+    return match ? match.identity : null;
+  }
+
+  async setSuppression(entityKey: string, doNotContact = true, reason?: string): Promise<void> {
+    if (doNotContact) {
+      await this.suppressOutreachContact(entityKey, 'all', reason || 'Suppressed by policy');
+    }
+  }
+
   async getLead(leadId: string): Promise<LeadRecord | null> {
     await this.init();
     if (this.useMemoryFallback || !this.db) {
@@ -2029,9 +2234,16 @@ class DatabaseService {
         status: l.status as LeadStatus,
         disposition: (l as any).disposition || undefined,
         contactabilityGrade: (l as any).contactabilityGrade || undefined,
+        identityConfidence: (l as any).identityConfidence ?? undefined,
+        commercialFit: (l as any).commercialFit ?? undefined,
+        painEvidence: (l as any).painEvidence ?? undefined,
+        contactability: (l as any).contactability || undefined,
+        nurtureReason: (l as any).nurtureReason ?? null,
+        recheckAfter: (l as any).recheckAfter ?? null,
         contactRoutes: (l as any).contactRoutes || undefined,
         nextReviewAt: (l as any).nextReviewAt || null,
         currentTrigger: (l as any).currentTrigger || null,
+        decisionSummary: (l as any).decisionSummary || undefined,
         raw: l.raw,
         isSynthetic: l.isSynthetic,
         categoryUnverified: Boolean(l.raw?.categoryUnverified),
@@ -2129,9 +2341,16 @@ class DatabaseService {
       if (updates.errorMessage !== undefined) updateData.errorMessage = updates.errorMessage;
       if (updates.disposition !== undefined) updateData.disposition = updates.disposition;
       if (updates.contactabilityGrade !== undefined) updateData.contactabilityGrade = updates.contactabilityGrade;
+      if (updates.identityConfidence !== undefined) updateData.identityConfidence = updates.identityConfidence;
+      if (updates.commercialFit !== undefined) updateData.commercialFit = updates.commercialFit;
+      if (updates.painEvidence !== undefined) updateData.painEvidence = updates.painEvidence;
+      if (updates.contactability !== undefined) updateData.contactability = updates.contactability;
+      if (updates.nurtureReason !== undefined) updateData.nurtureReason = updates.nurtureReason;
+      if (updates.recheckAfter !== undefined) updateData.recheckAfter = updates.recheckAfter;
       if (updates.contactRoutes !== undefined) updateData.contactRoutes = updates.contactRoutes;
       if (updates.nextReviewAt !== undefined) updateData.nextReviewAt = updates.nextReviewAt;
       if (updates.currentTrigger !== undefined) updateData.currentTrigger = updates.currentTrigger;
+      if ((updates as any).decisionSummary !== undefined) updateData.decisionSummary = (updates as any).decisionSummary;
 
       await this.db.update(leads).set(updateData).where(eq(leads.id, leadId));
       return await this.getLead(leadId);
@@ -2661,9 +2880,16 @@ class DatabaseService {
         status: l.status as LeadStatus,
         disposition: (l as any).disposition || undefined,
         contactabilityGrade: (l as any).contactabilityGrade || undefined,
+        identityConfidence: (l as any).identityConfidence ?? undefined,
+        commercialFit: (l as any).commercialFit ?? undefined,
+        painEvidence: (l as any).painEvidence ?? undefined,
+        contactability: (l as any).contactability || undefined,
+        nurtureReason: (l as any).nurtureReason ?? null,
+        recheckAfter: (l as any).recheckAfter ?? null,
         contactRoutes: (l as any).contactRoutes || undefined,
         nextReviewAt: (l as any).nextReviewAt || null,
         currentTrigger: (l as any).currentTrigger || null,
+        decisionSummary: (l as any).decisionSummary || undefined,
         raw: l.raw,
         isSynthetic: l.isSynthetic,
         categoryUnverified: Boolean(l.raw?.categoryUnverified),
@@ -2702,52 +2928,103 @@ class DatabaseService {
 
   async saveTemporalSnapshot(snapshot: TemporalSnapshot): Promise<TemporalSnapshot> {
     await this.init();
+    let identityId = snapshot.identityId || null;
+    if (!identityId) {
+      // Attempt to resolve identityId from placeId or lead
+      try {
+        const lead = await this.getLead(snapshot.leadId);
+        if (lead?.placeId) {
+          const identity = await this.getLeadIdentityByPlaceId(lead.placeId);
+          if (identity) identityId = identity.id;
+        }
+      } catch {}
+    }
+    const populated = { ...snapshot, identityId };
     if (this.useMemoryFallback || !this.pool) {
-      this.memoryFallback.temporalSnapshots.push(snapshot);
-      return snapshot;
+      this.memoryFallback.temporalSnapshots.push(populated);
+      return populated;
     }
     await this.pool.query(
-      `INSERT INTO temporal_snapshots (id, lead_id, captured_at, source, facts)
-       VALUES ($1,$2,$3,$4,$5)
-       ON CONFLICT (id) DO NOTHING`,
-      [snapshot.id, snapshot.leadId, snapshot.capturedAt, snapshot.source, snapshot.facts]
+      `INSERT INTO temporal_snapshots (id, lead_id, identity_id, captured_at, source, facts)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (id) DO UPDATE SET identity_id = EXCLUDED.identity_id`,
+      [populated.id, populated.leadId, populated.identityId, populated.capturedAt, populated.source, populated.facts]
     );
-    return snapshot;
+    return populated;
   }
 
-  async getLatestTemporalSnapshot(leadId: string): Promise<TemporalSnapshot | null> {
+  async getReviewCache(cacheKey: string): Promise<ReviewCacheRecord | null> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) return this.memoryFallback.reviewCache[cacheKey] || null;
+    const result = await this.pool.query(
+      `SELECT cache_key AS "cacheKey", place_id AS "placeId", place_url AS "placeUrl",
+              reviews, rating, review_count AS "reviewCount", latest_review_at AS "latestReviewAt",
+              fetched_at AS "fetchedAt", expires_at AS "expiresAt", last_run_id AS "lastRunId", provider
+       FROM review_cache WHERE cache_key = $1`, [cacheKey]
+    );
+    return (result.rows[0] as ReviewCacheRecord | undefined) || null;
+  }
+
+  async upsertReviewCache(record: ReviewCacheRecord): Promise<ReviewCacheRecord> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      this.memoryFallback.reviewCache[record.cacheKey] = { ...record };
+      return record;
+    }
+    await this.pool.query(
+      `INSERT INTO review_cache
+        (cache_key, place_id, place_url, reviews, rating, review_count, latest_review_at, fetched_at, expires_at, last_run_id, provider)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       ON CONFLICT (cache_key) DO UPDATE SET
+         place_id=EXCLUDED.place_id, place_url=EXCLUDED.place_url, reviews=EXCLUDED.reviews,
+         rating=EXCLUDED.rating, review_count=EXCLUDED.review_count, latest_review_at=EXCLUDED.latest_review_at,
+         fetched_at=EXCLUDED.fetched_at, expires_at=EXCLUDED.expires_at, last_run_id=EXCLUDED.last_run_id,
+         provider=EXCLUDED.provider`,
+      [record.cacheKey, record.placeId || null, record.placeUrl, JSON.stringify(record.reviews), record.rating ?? null,
+        record.reviewCount ?? null, record.latestReviewAt || null, record.fetchedAt, record.expiresAt, record.lastRunId || null, record.provider]
+    );
+    return record;
+  }
+
+  async getLatestTemporalSnapshot(leadId: string, identityId?: string): Promise<TemporalSnapshot | null> {
     await this.init();
     if (this.useMemoryFallback || !this.pool) {
       return this.memoryFallback.temporalSnapshots
-        .filter((snapshot) => snapshot.leadId === leadId)
+        .filter((snapshot) => (identityId && snapshot.identityId === identityId) || snapshot.leadId === leadId)
         .sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt))[0] || null;
     }
-    const result = await this.pool.query(
-      `SELECT id, lead_id AS "leadId", captured_at AS "capturedAt", source, facts
-       FROM temporal_snapshots WHERE lead_id = $1 ORDER BY captured_at DESC LIMIT 1`,
-      [leadId]
-    );
+    const query = identityId
+      ? `SELECT id, lead_id AS "leadId", identity_id AS "identityId", captured_at AS "capturedAt", source, facts
+         FROM temporal_snapshots WHERE identity_id = $1 OR lead_id = $2 ORDER BY captured_at DESC LIMIT 1`
+      : `SELECT id, lead_id AS "leadId", identity_id AS "identityId", captured_at AS "capturedAt", source, facts
+         FROM temporal_snapshots WHERE lead_id = $1 ORDER BY captured_at DESC LIMIT 1`;
+    const params = identityId ? [identityId, leadId] : [leadId];
+    const result = await this.pool.query(query, params);
     return result.rows[0] || null;
   }
 
-  async getTemporalReviewCounts(leadId: string, limit = 12): Promise<number[]> {
+  async getTemporalReviewCounts(leadId: string, limit = 12, identityId?: string): Promise<number[]> {
     await this.init();
     const safeLimit = Math.max(2, Math.min(limit, 50));
     if (this.useMemoryFallback || !this.pool) {
       return this.memoryFallback.temporalSnapshots
-        .filter((snapshot) => snapshot.leadId === leadId)
+        .filter((snapshot) => (identityId && snapshot.identityId === identityId) || snapshot.leadId === leadId)
         .sort((a, b) => Date.parse(a.capturedAt) - Date.parse(b.capturedAt))
         .slice(-safeLimit)
         .map((snapshot) => Number((snapshot.facts as Record<string, unknown>).reviewCount))
         .filter((count) => Number.isFinite(count));
     }
-    const result = await this.pool.query(
-      `SELECT facts->>'reviewCount' AS review_count
-       FROM temporal_snapshots
-       WHERE lead_id = $1 AND facts ? 'reviewCount'
-       ORDER BY captured_at DESC LIMIT $2`,
-      [leadId, safeLimit]
-    );
+    const query = identityId
+      ? `SELECT facts->>'reviewCount' AS review_count
+         FROM temporal_snapshots
+         WHERE (identity_id = $1 OR lead_id = $2) AND facts ? 'reviewCount'
+         ORDER BY captured_at DESC LIMIT $3`
+      : `SELECT facts->>'reviewCount' AS review_count
+         FROM temporal_snapshots
+         WHERE lead_id = $1 AND facts ? 'reviewCount'
+         ORDER BY captured_at DESC LIMIT $2`;
+    const params = identityId ? [identityId, leadId, safeLimit] : [leadId, safeLimit];
+    const result = await this.pool.query(query, params);
     return result.rows
       .reverse()
       .map((row) => Number(row.review_count))
@@ -2756,54 +3033,347 @@ class DatabaseService {
 
   async createTemporalTrigger(trigger: TemporalTrigger): Promise<TemporalTrigger> {
     await this.init();
+    let identityId = trigger.identityId || null;
+    if (!identityId) {
+      try {
+        const lead = await this.getLead(trigger.leadId);
+        if (lead?.placeId) {
+          const identity = await this.getLeadIdentityByPlaceId(lead.placeId);
+          if (identity) identityId = identity.id;
+        }
+      } catch {}
+    }
+    const populated = { ...trigger, identityId };
     if (this.useMemoryFallback || !this.pool) {
-      this.memoryFallback.temporalTriggers.push(trigger);
-      return trigger;
+      this.memoryFallback.temporalTriggers.push(populated);
+      return populated;
     }
     await this.pool.query(
-      `INSERT INTO temporal_triggers (id, lead_id, type, previous_value, current_value, confidence, detected_at, expires_at, evidence, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [trigger.id, trigger.leadId, trigger.type, trigger.previousValue, trigger.currentValue, trigger.confidence, trigger.detectedAt, trigger.expiresAt, trigger.evidence, trigger.status]
+      `INSERT INTO temporal_triggers (id, lead_id, identity_id, type, previous_value, current_value, confidence, detected_at, expires_at, evidence, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       ON CONFLICT (id) DO UPDATE SET identity_id = EXCLUDED.identity_id`,
+      [populated.id, populated.leadId, populated.identityId, populated.type, populated.previousValue, populated.currentValue, populated.confidence, populated.detectedAt, populated.expiresAt, populated.evidence, populated.status]
     );
-    return trigger;
+    return populated;
   }
 
-  async listTemporalTriggers(leadId?: string): Promise<TemporalTrigger[]> {
+  async listTemporalTriggers(leadId?: string, identityId?: string): Promise<TemporalTrigger[]> {
     await this.init();
     if (this.useMemoryFallback || !this.pool) {
-      return this.memoryFallback.temporalTriggers.filter((trigger) => !leadId || trigger.leadId === leadId);
+      return this.memoryFallback.temporalTriggers.filter((trigger) => {
+        if (identityId && trigger.identityId === identityId) return true;
+        if (leadId && trigger.leadId === leadId) return true;
+        return !leadId && !identityId;
+      });
     }
-    const result = leadId
-      ? await this.pool.query(`SELECT id, lead_id AS "leadId", type, previous_value AS "previousValue", current_value AS "currentValue", confidence, detected_at AS "detectedAt", expires_at AS "expiresAt", evidence, status FROM temporal_triggers WHERE lead_id = $1 ORDER BY detected_at DESC`, [leadId])
-      : await this.pool.query(`SELECT id, lead_id AS "leadId", type, previous_value AS "previousValue", current_value AS "currentValue", confidence, detected_at AS "detectedAt", expires_at AS "expiresAt", evidence, status FROM temporal_triggers ORDER BY detected_at DESC`);
+    let query = `SELECT id, lead_id AS "leadId", identity_id AS "identityId", type, previous_value AS "previousValue", current_value AS "currentValue", confidence, detected_at AS "detectedAt", expires_at AS "expiresAt", evidence, status FROM temporal_triggers`;
+    const params: unknown[] = [];
+    if (identityId && leadId) {
+      query += ` WHERE identity_id = $1 OR lead_id = $2 ORDER BY detected_at DESC`;
+      params.push(identityId, leadId);
+    } else if (identityId) {
+      query += ` WHERE identity_id = $1 ORDER BY detected_at DESC`;
+      params.push(identityId);
+    } else if (leadId) {
+      query += ` WHERE lead_id = $1 ORDER BY detected_at DESC`;
+      params.push(leadId);
+    } else {
+      query += ` ORDER BY detected_at DESC`;
+    }
+    const result = await this.pool.query(query, params);
     return result.rows as TemporalTrigger[];
+  }
+
+  async expireTemporalTriggers(now = new Date().toISOString()): Promise<number> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      let count = 0;
+      for (const trigger of this.memoryFallback.temporalTriggers) {
+        if (trigger.status === 'active' && trigger.expiresAt && Date.parse(trigger.expiresAt) < Date.parse(now)) {
+          trigger.status = 'expired';
+          count++;
+        }
+      }
+      return count;
+    }
+    const result = await this.pool!.query(`UPDATE temporal_triggers SET status = 'expired' WHERE status = 'active' AND expires_at < $1`, [now]);
+    return Number(result.rowCount || 0);
+  }
+
+  async backfillTemporalIdentities(): Promise<{ snapshotsUpdated: number; triggersUpdated: number }> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) return { snapshotsUpdated: 0, triggersUpdated: 0 };
+    const updateSnapshots = await this.pool.query(`
+      UPDATE temporal_snapshots ts
+      SET identity_id = li.id
+      FROM leads l
+      JOIN lead_identities li ON l.place_id = li.first_seen_place_id OR li.all_known_place_ids ? l.place_id
+      WHERE ts.lead_id = l.id AND ts.identity_id IS NULL AND l.place_id IS NOT NULL
+    `);
+    const updateTriggers = await this.pool.query(`
+      UPDATE temporal_triggers tt
+      SET identity_id = li.id
+      FROM leads l
+      JOIN lead_identities li ON l.place_id = li.first_seen_place_id OR li.all_known_place_ids ? l.place_id
+      WHERE tt.lead_id = l.id AND tt.identity_id IS NULL AND l.place_id IS NOT NULL
+    `);
+    return {
+      snapshotsUpdated: updateSnapshots.rowCount || 0,
+      triggersUpdated: updateTriggers.rowCount || 0,
+    };
+  }
+
+  async saveInboundReply(reply: InboundReply): Promise<InboundReply> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      const idx = this.memoryFallback.inboundReplies.findIndex((r) => r.id === reply.id);
+      if (idx >= 0) this.memoryFallback.inboundReplies[idx] = reply;
+      else this.memoryFallback.inboundReplies.push(reply);
+      return reply;
+    }
+    await this.pool.query(
+      `INSERT INTO inbound_replies (
+        id, lead_id, run_id, message_text, channel, sender_contact,
+        category, confidence, sentiment, extracted_intent, requires_human_review,
+        sla_target_at, status, handled_by, handled_at, action_taken, notes, urgency, extracted_facts, received_at, responded_at, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+      ON CONFLICT (id) DO UPDATE SET
+        category = EXCLUDED.category,
+        confidence = EXCLUDED.confidence,
+        sentiment = EXCLUDED.sentiment,
+        extracted_intent = EXCLUDED.extracted_intent,
+        requires_human_review = EXCLUDED.requires_human_review,
+        sla_target_at = EXCLUDED.sla_target_at,
+        status = EXCLUDED.status,
+        handled_by = EXCLUDED.handled_by,
+        handled_at = EXCLUDED.handled_at,
+        action_taken = EXCLUDED.action_taken,
+        notes = EXCLUDED.notes`,
+      [
+        reply.id, reply.leadId || null, reply.runId || null, reply.messageText, reply.channel || 'email',
+        reply.senderContact || null, reply.category, reply.confidence, reply.sentiment,
+        reply.extractedIntent || null, reply.requiresHumanReview, reply.slaTargetAt || null,
+        reply.status, reply.handledBy || null, reply.handledAt || null, reply.actionTaken || null,
+        reply.notes || null, reply.urgency || null, JSON.stringify(reply.extractedFacts || null), reply.receivedAt || reply.createdAt, reply.respondedAt || null, reply.createdAt
+      ]
+    );
+    return reply;
+  }
+
+  async getInboundReply(id: string): Promise<InboundReply | null> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      return this.memoryFallback.inboundReplies.find((r) => r.id === id) || null;
+    }
+    const result = await this.pool.query(
+      `SELECT
+        id, lead_id AS "leadId", run_id AS "runId", message_text AS "messageText",
+        channel, sender_contact AS "senderContact", category, confidence, sentiment,
+        extracted_intent AS "extractedIntent", requires_human_review AS "requiresHumanReview",
+        sla_target_at AS "slaTargetAt", status, handled_by AS "handledBy", handled_at AS "handledAt",
+        action_taken AS "actionTaken", notes, urgency, extracted_facts AS "extractedFacts", received_at AS "receivedAt", responded_at AS "respondedAt", created_at AS "createdAt"
+       FROM inbound_replies WHERE id = $1`,
+      [id]
+    );
+    return result.rows[0] || null;
+  }
+
+  async listInboundReplies(filter?: {
+    status?: string;
+    requiresHumanReview?: boolean;
+    leadId?: string;
+  }): Promise<InboundReply[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      return this.memoryFallback.inboundReplies
+        .filter((r) => {
+          if (filter?.status && r.status !== filter.status) return false;
+          if (filter?.requiresHumanReview !== undefined && r.requiresHumanReview !== filter.requiresHumanReview) return false;
+          if (filter?.leadId && r.leadId !== filter.leadId) return false;
+          return true;
+        })
+        .sort((a, b) => (a.slaTargetAt && b.slaTargetAt ? Date.parse(a.slaTargetAt) - Date.parse(b.slaTargetAt) : Date.parse(b.createdAt) - Date.parse(a.createdAt)));
+    }
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (filter?.status) {
+      params.push(filter.status);
+      conditions.push(`status = $${params.length}`);
+    }
+    if (filter?.requiresHumanReview !== undefined) {
+      params.push(filter.requiresHumanReview);
+      conditions.push(`requires_human_review = $${params.length}`);
+    }
+    if (filter?.leadId) {
+      params.push(filter.leadId);
+      conditions.push(`lead_id = $${params.length}`);
+    }
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const result = await this.pool.query(
+      `SELECT
+        id, lead_id AS "leadId", run_id AS "runId", message_text AS "messageText",
+        channel, sender_contact AS "senderContact", category, confidence, sentiment,
+        extracted_intent AS "extractedIntent", requires_human_review AS "requiresHumanReview",
+        sla_target_at AS "slaTargetAt", status, handled_by AS "handledBy", handled_at AS "handledAt",
+        action_taken AS "actionTaken", notes, urgency, extracted_facts AS "extractedFacts", received_at AS "receivedAt", responded_at AS "respondedAt", created_at AS "createdAt"
+       FROM inbound_replies ${where}
+       ORDER BY sla_target_at ASC NULLS LAST, created_at DESC`,
+      params
+    );
+    return result.rows as InboundReply[];
+  }
+
+  async resolveInboundReply(id: string, updates: { handledBy: string; actionTaken: string; notes?: string }): Promise<InboundReply | null> {
+    const existing = await this.getInboundReply(id);
+    if (!existing) return null;
+    const handledAt = new Date().toISOString();
+    const updated: InboundReply = {
+      ...existing,
+      status: 'resolved',
+      handledBy: updates.handledBy,
+      handledAt,
+      actionTaken: updates.actionTaken,
+      notes: updates.notes || existing.notes,
+    };
+    return await this.saveInboundReply(updated);
+  }
+
+  async saveDiscoveryCell(cell: DiscoveryCell): Promise<DiscoveryCell> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      this.memoryFallback.discoveryCells[cell.id] = cell;
+      return cell;
+    }
+    await this.pool.query(
+      `INSERT INTO discovery_cells (
+        id, category, city, country, estimated_supply, exhausted,
+        last_run_at, next_eligible_at, total_leads_discovered, total_contacted,
+        cooldown_days, market_cap_90d, walk_count, outreach_90d, created_at, updated_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+      ON CONFLICT (id) DO UPDATE SET
+        category = EXCLUDED.category,
+        city = EXCLUDED.city,
+        country = EXCLUDED.country,
+        estimated_supply = EXCLUDED.estimated_supply,
+        exhausted = EXCLUDED.exhausted,
+        last_run_at = EXCLUDED.last_run_at,
+        next_eligible_at = EXCLUDED.next_eligible_at,
+        total_leads_discovered = EXCLUDED.total_leads_discovered,
+        total_contacted = EXCLUDED.total_contacted,
+        cooldown_days = EXCLUDED.cooldown_days,
+        market_cap_90d = EXCLUDED.market_cap_90d,
+        walk_count = EXCLUDED.walk_count,
+        outreach_90d = EXCLUDED.outreach_90d,
+        updated_at = EXCLUDED.updated_at`,
+      [
+        cell.id, cell.category, cell.city, cell.country || '', cell.estimatedSupply, cell.exhausted,
+        cell.lastRunAt || null, cell.nextEligibleAt || null, cell.totalLeadsDiscovered, cell.totalContacted,
+        cell.cooldownDays, cell.marketCap90d, cell.walkCount || 0, cell.outreach90d ?? cell.totalContacted, cell.createdAt, cell.updatedAt
+      ]
+    );
+    return cell;
+  }
+
+  async getDiscoveryCell(id: string): Promise<DiscoveryCell | null> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      return this.memoryFallback.discoveryCells[id] || null;
+    }
+    const result = await this.pool.query(
+      `SELECT
+        id, category, city, country,
+        estimated_supply AS "estimatedSupply", exhausted,
+        last_run_at AS "lastRunAt", next_eligible_at AS "nextEligibleAt",
+        total_leads_discovered AS "totalLeadsDiscovered", total_contacted AS "totalContacted",
+        cooldown_days AS "cooldownDays", market_cap_90d AS "marketCap90d",
+        walk_count AS "walkCount", outreach_90d AS "outreach90d",
+        created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM discovery_cells WHERE id = $1`,
+      [id]
+    );
+    return result.rows[0] || null;
+  }
+
+  async getDiscoveryCellByLocation(category: string, city: string, country = ''): Promise<DiscoveryCell | null> {
+    await this.init();
+    const normalizedCat = category.trim().toLowerCase();
+    const normalizedCity = city.trim().toLowerCase();
+    const normalizedCountry = (country || '').trim().toUpperCase();
+    if (this.useMemoryFallback || !this.pool) {
+      return Object.values(this.memoryFallback.discoveryCells).find((c) =>
+        c.category.trim().toLowerCase() === normalizedCat &&
+        c.city.trim().toLowerCase() === normalizedCity &&
+        (c.country || '').trim().toUpperCase() === normalizedCountry
+      ) || null;
+    }
+    const result = await this.pool.query(
+      `SELECT
+        id, category, city, country,
+        estimated_supply AS "estimatedSupply", exhausted,
+        last_run_at AS "lastRunAt", next_eligible_at AS "nextEligibleAt",
+        total_leads_discovered AS "totalLeadsDiscovered", total_contacted AS "totalContacted",
+        cooldown_days AS "cooldownDays", market_cap_90d AS "marketCap90d",
+        walk_count AS "walkCount", outreach_90d AS "outreach90d",
+        created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM discovery_cells
+       WHERE LOWER(TRIM(category)) = $1 AND LOWER(TRIM(city)) = $2 AND UPPER(TRIM(country)) = $3
+       LIMIT 1`,
+      [normalizedCat, normalizedCity, normalizedCountry]
+    );
+    return result.rows[0] || null;
+  }
+
+  async listDiscoveryCells(): Promise<DiscoveryCell[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      return Object.values(this.memoryFallback.discoveryCells);
+    }
+    const result = await this.pool.query(
+      `SELECT
+        id, category, city, country,
+        estimated_supply AS "estimatedSupply", exhausted,
+        last_run_at AS "lastRunAt", next_eligible_at AS "nextEligibleAt",
+        total_leads_discovered AS "totalLeadsDiscovered", total_contacted AS "totalContacted",
+        cooldown_days AS "cooldownDays", market_cap_90d AS "marketCap90d",
+        walk_count AS "walkCount", outreach_90d AS "outreach90d",
+        created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM discovery_cells ORDER BY category ASC, city ASC`
+    );
+    return result.rows as DiscoveryCell[];
   }
 
   async listLeadsDueForTemporalMonitoring(limit = 25): Promise<LeadRecord[]> {
     const leads = await this.listLeads();
     const now = Date.now();
     const due: LeadRecord[] = [];
-    const excludedStatuses = new Set<LeadStatus>(['found', 'enriching', 'failed', 'rejected']);
+    const excludedStatuses = new Set<LeadStatus>(['found', 'enriching', 'failed', 'rejected', 'scoring', 'arbitrating', 'drafting']);
+    const p1Days = Math.max(1, Number(process.env.TEMPORAL_MONITOR_P1_INTERVAL_DAYS || 7));
+    const p2Days = Math.max(p1Days, Number(process.env.TEMPORAL_MONITOR_P2_INTERVAL_DAYS || 14));
+    const warmDays = Math.max(p2Days, Number(process.env.TEMPORAL_MONITOR_WARM_INTERVAL_DAYS || 30));
+    const nurtureDays = Math.max(warmDays, Number(process.env.TEMPORAL_MONITOR_NURTURE_INTERVAL_DAYS || process.env.TEMPORAL_MONITOR_DEFAULT_INTERVAL_DAYS || 90));
+    const dispositionRank: Record<string, number> = { hot: 0, warm: 1, nurture: 2, reject: 3 };
+    const candidates: Array<{ lead: LeadRecord; capturedAt: number; intervalDays: number }> = [];
     for (const lead of leads) {
-      // Monitoring is for real, sufficiently processed prospects. A synthetic
-      // fixture, an incomplete lead, or a lead with no refreshable web/social
-      // source would only create a misleading snapshot without checking
-      // anything new.
-      // Google review refresh is deliberately limited to P1/P2. P3/P4 leads
-      // retain their discovery-time review evidence but do not consume Apify
-      // credits during monitoring.
-      if (lead.priority !== 'P1' && lead.priority !== 'P2') continue;
-      const hasRefreshableSource = Boolean(lead.raw.googleMapsUrl);
+      // Every real, sufficiently processed lead with at least one refreshable
+      // public source belongs to the monitoring population. Priority controls
+      // frequency; it no longer decides whether a Nurture lead is invisible.
+      const hasRefreshableSource = Boolean(lead.raw.googleMapsUrl || lead.raw.website || lead.raw.socialProfile || lead.raw.socialDiscovery);
       if (lead.isSynthetic || excludedStatuses.has(lead.status) || !hasRefreshableSource) continue;
-      const latest = await this.getLatestTemporalSnapshot(lead.id);
-      const p1Days = Math.max(1, Number(process.env.TEMPORAL_MONITOR_P1_INTERVAL_DAYS || 7));
-      const p2Days = Math.max(p1Days, Number(process.env.TEMPORAL_MONITOR_P2_INTERVAL_DAYS || 30));
-      const days = lead.priority === 'P1' || (lead.finalScore || lead.raw.salesValueScore || 0) >= 80
+      const disposition = String(lead.disposition || 'nurture').toLowerCase();
+      const intervalDays = disposition === 'hot' || lead.priority === 'P1'
         ? p1Days
-        : p2Days;
-      if (!latest || now - Date.parse(latest.capturedAt) >= days * 86400000) due.push(lead);
-      if (due.length >= Math.max(1, Math.min(limit, 100))) break;
+        : disposition === 'warm' || lead.priority === 'P2'
+        ? p2Days
+        : disposition === 'nurture' && lead.priority === 'P3'
+        ? warmDays
+        : nurtureDays;
+      const identity = lead.placeId ? await this.getLeadIdentityByPlaceId(lead.placeId) : null;
+      const latest = await this.getLatestTemporalSnapshot(lead.id, identity?.id || undefined);
+      const capturedAt = latest ? Date.parse(latest.capturedAt) : 0;
+      if (!latest || now - capturedAt >= intervalDays * 86400000) candidates.push({ lead, capturedAt, intervalDays });
     }
+    candidates.sort((a, b) => (dispositionRank[String(a.lead.disposition || 'nurture')] ?? 2) - (dispositionRank[String(b.lead.disposition || 'nurture')] ?? 2) || a.capturedAt - b.capturedAt);
+    due.push(...candidates.slice(0, Math.max(1, Math.min(limit, 100))).map((candidate) => candidate.lead));
     return due;
   }
 
@@ -2843,6 +3413,44 @@ class DatabaseService {
       if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Trace event persistence', err);
       this.memoryFallback.events.push(event);
       return event;
+    }
+  }
+
+  async addTraceEventsBatch(eventList: TraceEvent[]): Promise<void> {
+    if (!eventList || eventList.length === 0) return;
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      this.memoryFallback.events.push(...eventList);
+      if (this.memoryFallback.events.length > 3000) {
+        this.memoryFallback.events = this.memoryFallback.events.slice(-3000);
+      }
+      return;
+    }
+
+    try {
+      const rows = eventList.map((event) => ({
+        id: event.id,
+        runId: event.runId,
+        leadId: event.leadId || null,
+        leadName: event.leadName || null,
+        agent: event.agent,
+        status: event.status,
+        message: event.message,
+        data: event.data || null,
+        executionId: event.executionId || null,
+        latencyMs: event.latencyMs ?? null,
+        inputTokens: event.inputTokens ?? null,
+        outputTokens: event.outputTokens ?? null,
+        costUsd: event.costUsd ?? null,
+        provider: event.provider || null,
+        model: event.model || null,
+        timestamp: event.timestamp,
+      }));
+      await this.db.insert(traceEvents).values(rows);
+    } catch (err: any) {
+      logger.error({ err: err.message, count: eventList.length }, 'Error batch adding trace events to PostgreSQL');
+      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Trace events batch persistence', err);
+      this.memoryFallback.events.push(...eventList);
     }
   }
 
@@ -6502,6 +7110,7 @@ class DatabaseService {
       truthClaims: {},
       temporalSnapshots: [],
       temporalTriggers: [],
+      reviewCache: {},
       leadSignals: {},
       offerAssessments: {},
       clients: {},
@@ -6523,6 +7132,8 @@ class DatabaseService {
       calibrationReports: {},
       signalWeightOverrides: {},
       caseStudySnippets: {},
+      inboundReplies: [],
+      discoveryCells: {},
     };
     if (this.db) {
       try {

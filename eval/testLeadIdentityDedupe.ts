@@ -1,5 +1,5 @@
 import dotenv from 'dotenv';
-import { calculateHaversineDistance, isDuplicateLead, normalizeAddress, normalizeName } from '../lib/dedupe';
+import { calculateHaversineDistance, isDuplicateLead, normalizeAddress, normalizeName } from '../lib/leadEngine/dedupe';
 import { db } from '../server/db/database';
 import { RawLeadData } from '../src/types';
 

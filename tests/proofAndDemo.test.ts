@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { db } from '../server/db/database';
-import { validateProofFacts } from '../lib/proof/proofFactValidator';
-import { buildDemoAgent } from '../lib/proof/demoAgentBuilder';
-import { recordDemoEngagement } from '../lib/proof/demoEngagementSignals';
+import { validateProofFacts } from '../server/services/proof/proofFactValidator';
+import { buildDemoAgent } from '../server/services/proof/demoAgentBuilder';
+import { recordDemoEngagement } from '../server/services/proof/demoEngagementSignals';
 import { RawLeadData, HarvestedSignal, LeadRecord } from '../src/types';
 
 export async function testProofAndDemo() {

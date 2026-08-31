@@ -1,7 +1,7 @@
 import { classifyAddressGeography, validateCategoryRelevance, mapApifyResultToRawLead, prequalifyCandidate } from '../agents/finder';
-import { canonicalizeWebsiteUrl, isOwnedBusinessWebsite } from '../lib/websiteUrl';
-import { normalizeE164Phone, getLeadBlockingKeys, isDuplicateLead } from '../lib/dedupe';
-import { validateApifyMapsItems, ApifyGoogleMapsItemSchema, ApifyMapsResult } from '../lib/apifyClient';
+import { canonicalizeWebsiteUrl, isOwnedBusinessWebsite } from '../agents/enrichment/lib/websiteUrl';
+import { normalizeE164Phone, getLeadBlockingKeys, isDuplicateLead } from '../lib/leadEngine/dedupe';
+import { validateApifyMapsItems, ApifyGoogleMapsItemSchema, ApifyMapsResult } from '../lib/budget/apifyClient';
 import { RawLeadData } from '../src/types';
 import fs from 'fs';
 import path from 'path';

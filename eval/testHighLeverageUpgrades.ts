@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { extractJsonLdData } from '../lib/jsonLdParser';
-import { isLinkHubUrl, expandLinkHub } from '../lib/linkHubExpander';
-import { extractWhatsAppNumber, extractWhatsAppLinksFromHtml } from '../lib/whatsappNormalization';
-import { synthesizeBestContactRoute } from '../lib/bestContactRoute';
+import { extractJsonLdData } from '../agents/enrichment/lib/jsonLdParser';
+import { isLinkHubUrl, expandLinkHub } from '../agents/socialEnrichment/lib/linkHubExpander';
+import { extractWhatsAppNumber, extractWhatsAppLinksFromHtml } from '../server/services/outreach/whatsappNormalization';
+import { synthesizeBestContactRoute } from '../agents/contactStrategy/lib/bestContactRoute';
 import { extractContactsFromBio } from '../agents/socialEnrichment';
 import { parseFeaturesAndSignals } from '../agents/enrichment';
-import { synthesizePersonalizedOutreachHook } from '../lib/reviewIntelligence';
+import { synthesizePersonalizedOutreachHook } from '../server/services/reviews/reviewIntelligence';
 import { ReviewIntelligence } from '../src/types';
 
 function pass(msg: string) {

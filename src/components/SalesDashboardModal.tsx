@@ -22,6 +22,7 @@ import {
   Globe,
   ArrowRight,
   Filter,
+  Radio,
 } from 'lucide-react';
 import { LeadRecord } from '../types';
 import {
@@ -143,16 +144,33 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   const [metrics, setMetrics] = useState<MetricsData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'funnel' | 'calibration' | 'market'>('funnel');
+  const [activeTab, setActiveTab] = useState<'funnel' | 'calibration' | 'market' | 'emissions'>('funnel');
   const [windowHours, setWindowHours] = useState(24);
   const [agentMetrics, setAgentMetrics] = useState<AgentMetric[]>([]);
   const [rejectionFeedback, setRejectionFeedback] = useState<{ total: number; withReason: number; reasons: { reason: string; count: number }[] } | null>(null);
+  const [signalEmissionsData, setSignalEmissionsData] = useState<{
+    generatedAt?: string;
+    windowDays?: number;
+    totalLeadsHarvested?: number;
+    leadsWithSignals?: number;
+    totalSignalsEmitted?: number;
+    emissions?: Array<{
+      type: string;
+      kind: string;
+      count: number;
+      percentageOfLeads: number;
+      avgWeight: number;
+      sources: Record<string, number>;
+    }>;
+  } | null>(null);
+  const [discoveryCells, setDiscoveryCells] = useState<Array<any>>([]);
+  const [emissionKindFilter, setEmissionKindFilter] = useState<string>('all');
 
   const fetchMetricsData = async () => {
     setLoading(true);
     setError(null);
     try {
-      const [data, telemetry, feedback] = await Promise.all([
+      const [data, telemetry, feedback, emissions, cells] = await Promise.all([
         apiClient.get<any>(
           `/api/sales/metrics?windowHours=${windowHours}`,
           undefined,
@@ -164,10 +182,16 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
         apiClient
           .get<any>('/api/evaluation/rejection-feedback', undefined, rejectionFeedbackSchema)
           .catch(() => null),
+        apiClient
+          .get<any>('/api/metrics/signal-emissions?days=30')
+          .catch(() => null),
+        apiClient.get<any[]>('/api/discovery/cells').catch(() => []),
       ]);
       setMetrics(data);
       setAgentMetrics(telemetry?.agents || []);
       setRejectionFeedback(feedback?.feedback || null);
+      setSignalEmissionsData(emissions || null);
+      setDiscoveryCells(Array.isArray(cells) ? cells : []);
     } catch (err: any) {
       console.error('Error fetching sales metrics:', err);
       setError(err?.message || 'Sales metrics could not be loaded.');
@@ -322,6 +346,17 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
               >
                 <Globe className="h-3.5 w-3.5" />
                 <span>Market &amp; Sources</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('emissions')}
+                className={`px-4 py-1.5 rounded-lg transition-all font-medium flex items-center gap-1.5 cursor-pointer ${
+                  activeTab === 'emissions'
+                    ? 'bg-white dark:bg-[#30363d] shadow-xs text-[#2C2924] dark:text-[#f0f6fc]'
+                    : 'text-[#8C8478] dark:text-[#8b949e] hover:text-[#2C2924] dark:hover:text-[#f0f6fc]'
+                }`}
+              >
+                <Radio className="h-3.5 w-3.5" />
+                <span>Signal Emissions (32 Signals)</span>
               </button>
             </div>
           </div>
@@ -519,7 +554,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                         </div>
                       )}
                       <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] text-[11px] text-[#8C8478] dark:text-[#8b949e]">
-                        Rejected: {metrics.rejected} · Failed: {metrics.failed} · Needs verification: {metrics.verificationRequired}
+                        Rejected: {metrics.rejected} · Failed: {metrics.failed} · Verification retry queue: {metrics.verificationRequired}
                       </div>
                     </div>
                   </div>
@@ -733,6 +768,13 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
 
                   {/* Deduplication & Entity Resolution Health */}
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
+                    <div className="flex items-center gap-2 text-[#2C2924] dark:text-[#f0f6fc] font-semibold text-[13px]"><Layers className="h-4 w-4 text-[#A8763F]" /><span>Discovery Cell Scheduler</span></div>
+                    <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">Provider discovery is allowed only for eligible category × city cells. Cooldowns and the 90-day outreach cap are enforced before spend.</p>
+                    {discoveryCells.length === 0 ? <p className="text-[12px] text-[#8C8478] italic">No discovery cells recorded yet.</p> : <div className="space-y-2">{discoveryCells.slice(0, 8).map((cell) => <div key={cell.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] p-2.5 text-[11px]"><span className="font-semibold">{cell.category} · {cell.city} {cell.country && `(${cell.country})`}</span><span className={cell.exhausted ? 'text-rose-600' : cell.nextEligibleAt && Date.parse(cell.nextEligibleAt) > Date.now() ? 'text-amber-600' : 'text-emerald-600'}>{cell.exhausted ? 'Exhausted' : cell.nextEligibleAt && Date.parse(cell.nextEligibleAt) > Date.now() ? `Cooldown until ${new Date(cell.nextEligibleAt).toLocaleDateString()}` : 'Eligible'} · {cell.outreach90d ?? cell.totalContacted ?? 0}/{cell.marketCap90d ?? 75} outreach</span></div>)}</div>}
+                  </div>
+
+                  {/* Deduplication & Entity Resolution Health */}
+                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
                     <div className="flex items-center gap-2 text-[#2C2924] dark:text-[#f0f6fc] font-semibold text-[13px]">
                       <ShieldCheck className="h-4 w-4 text-[#5B7F63] dark:text-[#7ee787]" />
                       <span>Identity &amp; Deduplication Health</span>
@@ -756,6 +798,176 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                       </div>
                     </div>
                     <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">{metrics.duplicateMetrics.note}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 4: SIGNAL EMISSIONS & ZERO-COUNT VISIBILITY */}
+              {activeTab === 'emissions' && (
+                <div className="space-y-5 animate-in fade-in duration-200">
+                  {/* Summary Metric Cards */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-4 shadow-xs">
+                      <div className="flex items-center justify-between text-[#8C8478] dark:text-[#8b949e] text-[11px] mb-1">
+                        <span>Harvested Leads (30d)</span>
+                        <Users className="h-4 w-4 text-[#5B7F63]" />
+                      </div>
+                      <div className="text-[22px] font-serif font-bold text-[#2C2924] dark:text-[#f0f6fc]">
+                        {signalEmissionsData?.totalLeadsHarvested ?? leads.length}
+                      </div>
+                      <span className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">
+                        {signalEmissionsData?.leadsWithSignals ?? 0} with emitted signals
+                      </span>
+                    </div>
+
+                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-4 shadow-xs">
+                      <div className="flex items-center justify-between text-[#8C8478] dark:text-[#8b949e] text-[11px] mb-1">
+                        <span>Total Signals Emitted</span>
+                        <Radio className="h-4 w-4 text-[#5C7690]" />
+                      </div>
+                      <div className="text-[22px] font-serif font-bold text-[#2C2924] dark:text-[#f0f6fc]">
+                        {signalEmissionsData?.totalSignalsEmitted ?? 0}
+                      </div>
+                      <span className="text-[11px] text-[#5B7F63] font-medium">
+                        Cross-channel harvester output
+                      </span>
+                    </div>
+
+                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-4 shadow-xs">
+                      <div className="flex items-center justify-between text-[#8C8478] dark:text-[#8b949e] text-[11px] mb-1">
+                        <span>Active Signal Types</span>
+                        <Sparkles className="h-4 w-4 text-[#A8763F]" />
+                      </div>
+                      <div className="text-[22px] font-serif font-bold text-[#2C2924] dark:text-[#f0f6fc]">
+                        {(signalEmissionsData?.emissions || []).filter((e) => e.count > 0).length} / {(signalEmissionsData?.emissions || []).length || 0}
+                      </div>
+                      <span className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">
+                        Canonical signals firing
+                      </span>
+                    </div>
+
+                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-4 shadow-xs">
+                      <div className="flex items-center justify-between text-[#8C8478] dark:text-[#8b949e] text-[11px] mb-1">
+                        <span>Zero-Count Audited</span>
+                        <ShieldCheck className="h-4 w-4 text-[#5B7F63]" />
+                      </div>
+                      <div className="text-[22px] font-serif font-bold text-[#2C2924] dark:text-[#f0f6fc]">
+                        {(signalEmissionsData?.emissions || []).filter((e) => e.count === 0).length}
+                      </div>
+                      <span className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">
+                        100% telemetry coverage
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Filter & Subheader */}
+                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#F0EBE0] dark:border-[#30363d]">
+                      <div>
+                        <h3 className="font-semibold text-[13.5px] text-[#2C2924] dark:text-[#f0f6fc] flex items-center gap-2">
+                          <Radio className="h-4 w-4 text-indigo-600" />
+                          <span>Canonical Signal Emissions &amp; Zero-Count Visibility (§10.2, §20)</span>
+                        </h3>
+                        <p className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e] mt-0.5">
+                          Aggregated signal emission telemetry across local HTML, Apify Ads, PSI, Google Maps, and Temporal Change monitors.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 text-[11.5px]">
+                        <Filter className="h-3.5 w-3.5 text-[#8C8478]" />
+                        <select
+                          value={emissionKindFilter}
+                          onChange={(e) => setEmissionKindFilter(e.target.value)}
+                          className="bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] rounded-lg px-2.5 py-1 text-[#58524A] dark:text-[#c9d1d9] focus:outline-none focus:border-[#5B7F63]"
+                        >
+                          <option value="all">All 32 Signals</option>
+                          <option value="money">Money Signals Only</option>
+                          <option value="pain">Pain Signals Only</option>
+                          <option value="change">Change Signals Only</option>
+                          <option value="zero_only">Zero-Count Only (Auditing)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Table */}
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[12px]">
+                        <thead>
+                          <tr className="border-b border-[#F0EBE0] dark:border-[#30363d] text-[#8C8478] dark:text-[#8b949e] text-[10.5px] uppercase tracking-wider">
+                            <th className="py-2.5 px-3">Signal Name &amp; Type</th>
+                            <th className="py-2.5 px-3">Category</th>
+                            <th className="py-2.5 px-3 text-right">30d Count</th>
+                            <th className="py-2.5 px-3">% of Harvested Leads</th>
+                            <th className="py-2.5 px-3 text-right">Avg Weight</th>
+                            <th className="py-2.5 px-3">Top Ingestion Sources</th>
+                            <th className="py-2.5 px-3 text-center">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#F0EBE0] dark:divide-[#30363d]">
+                          {(signalEmissionsData?.emissions || [])
+                            .filter((em) => {
+                              if (emissionKindFilter === 'zero_only') return em.count === 0;
+                              if (emissionKindFilter !== 'all' && em.kind !== emissionKindFilter) return false;
+                              return true;
+                            })
+                            .map((em) => {
+                              const sourcesList = Object.entries(em.sources || {}).map(([s, c]) => `${s}: ${c}`).join(', ');
+                              return (
+                                <tr
+                                  key={em.type}
+                                  className="hover:bg-[#FAF8F4] dark:hover:bg-[#21262d] transition-colors"
+                                >
+                                  <td className="py-2.5 px-3 font-mono font-medium text-[#2C2924] dark:text-[#f0f6fc]">
+                                    {em.type}
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold uppercase ${
+                                      em.kind === 'money' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
+                                      em.kind === 'pain' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
+                                      'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                                    }`}>
+                                      {em.kind}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-semibold text-[#2C2924] dark:text-[#f0f6fc]">
+                                    {em.count}
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <div className="flex items-center gap-2">
+                                      <div className="flex-1 bg-[#EAE4D9] dark:bg-[#30363d] h-1.5 rounded-full overflow-hidden max-w-[100px]">
+                                        <div
+                                          className={`h-full rounded-full ${em.kind === 'money' ? 'bg-[#5B7F63]' : em.kind === 'pain' ? 'bg-[#A85F4F]' : 'bg-[#7A6683]'}`}
+                                          style={{ width: `${Math.min(100, em.percentageOfLeads)}%` }}
+                                        />
+                                      </div>
+                                      <span className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">
+                                        {em.percentageOfLeads}%
+                                      </span>
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-medium text-[#2C2924] dark:text-[#f0f6fc]">
+                                    +{em.avgWeight}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-[11px] text-[#8C8478] dark:text-[#8b949e] truncate max-w-[200px]" title={sourcesList || 'None'}>
+                                    {sourcesList || '—'}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-center">
+                                    {em.count > 0 ? (
+                                      <span className="px-2 py-0.5 rounded text-[9.5px] font-bold bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.18)] text-[#4B6B53] dark:text-[#7ee787]">
+                                        Active
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded text-[9.5px] font-bold bg-[#FAF8F4] dark:bg-[#21262d] text-[#8C8478] dark:text-[#8b949e] border border-[#E6E0D4] dark:border-[#30363d]">
+                                        0 (Audited)
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 </div>
               )}

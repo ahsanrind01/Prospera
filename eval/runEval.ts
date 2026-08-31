@@ -5,7 +5,7 @@ import { calculateSalesPriority, runScoringAgent } from '../agents/scoring';
 import { runArbiterAgent } from '../agents/arbiter';
 import { runBuyerIntelligenceAgent } from '../agents/buyerIntelligence';
 import { EnrichmentOutput, RawLeadData } from '../src/types';
-import { getIndustryProfile } from '../lib/industryProfiles';
+import { getIndustryProfile } from '../lib/leadEngine/industryProfiles';
 import {
   calibrationSummary,
   kendallTauB,
@@ -15,7 +15,7 @@ import {
   precisionAtK,
   recallAtK,
   spearmanCorrelation,
-} from '../lib/rankingMetrics';
+} from '../lib/telemetry/rankingMetrics';
 import { AblationVariant, GoldenAblationTarget, GoldenLabels } from './goldenTypes';
 import {
   getEvaluatableSubset,

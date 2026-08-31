@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { classifyLeadDisposition, getContactabilityGrade } from '../lib/leadDisposition';
+import { classifyLeadDisposition, getContactabilityGrade } from '../agents/scoring/lib/leadDisposition';
 import { evaluateGates } from '../lib/signals/moneyPainGates';
-import { PRIMARY_PRODUCT, getModeDefinition } from '../lib/leadGenModes';
+import { PRIMARY_PRODUCT, getModeDefinition } from '../lib/leadEngine/leadGenModes';
 import { RawLeadData } from '../src/types';
 
 function baseLead(overrides: Partial<RawLeadData> = {}): RawLeadData {

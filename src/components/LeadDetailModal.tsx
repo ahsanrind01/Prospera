@@ -23,10 +23,12 @@ import {
   AlertTriangle,
   Clock,
   ExternalLink,
+  ClipboardCheck,
 } from 'lucide-react';
 import { LeadRecord, LeadStatus, LostReason, OutreachTouch, SalesPriority, LeadTruthClaim, SalesOutcomeStatus } from '../types';
-import { getIndustryProfile } from '../../lib/industryProfiles';
+import { getIndustryProfile } from '../../lib/leadEngine/industryProfiles';
 import { LeadQualityPanel } from './LeadQualityPanel';
+import { LeadReviewBreakdown } from './LeadReviewBreakdown';
 import {
   apiClient,
   reviewPacketSchema,
@@ -42,6 +44,7 @@ interface LeadDetailModalProps {
   onClose: () => void;
   onApprove: (leadId: string, reviewId?: string) => Promise<any> | void;
   onRejectLead: (leadId: string, reviewId?: string, reason?: string) => Promise<any> | void;
+  onQueueForReview?: (leadId: string) => Promise<any> | void;
   onOverrideScore?: (leadId: string, score: number, reviewId?: string, reason?: string) => Promise<void>;
   onSaveDraft: (
     leadId: string,
@@ -57,12 +60,19 @@ interface LeadDetailModalProps {
   onNavigateLead?: (leadId: string) => void;
 }
 
+function hasColdEmailRouteForUi(lead: LeadRecord): boolean {
+  const email = lead.enrichment?.detectedEmail || lead.raw?.email;
+  if (!email || lead.raw?.contactVerification?.email === 'invalid') return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
 export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   lead,
   isOpen,
   onClose,
   onApprove,
   onRejectLead,
+  onQueueForReview,
   onOverrideScore,
   onSaveDraft,
   onSend,
@@ -150,29 +160,23 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     }
   };
 
-  const isClosingRef = React.useRef(false);
+  const handleModalClose = useCallback(() => {
+    const activeReviewId = reviewId;
+    const activeLeadId = lead?.id;
 
-  const handleModalClose = useCallback(async () => {
-    if (isClosingRef.current) return;
-    isClosingRef.current = true;
-    try {
-      if (reviewState === 'active' && reviewId && lead) {
-        const activeReviewId = reviewId;
-        await apiClient.post(
-          `/api/leads/${lead.id}/review/finish`,
-          { reviewId: activeReviewId, action: 'closed' },
-          { headers: { 'Idempotency-Key': `review:${activeReviewId}:closed` } },
-          humanReviewRecordSchema
-        );
-        setReviewId(undefined);
-        setReviewState('completed');
-      }
-      onClose();
-    } catch (error: any) {
-      setReviewState(error?.isConflict || error?.status === 409 ? 'conflict' : 'active');
-      setActionError(error?.message || 'The review could not be closed. The review remains open.');
-    } finally {
-      isClosingRef.current = false;
+    // Closing the details view must never depend on a network round-trip.
+    // Close immediately so the Cancel/Close control never appears stuck or broken.
+    onClose();
+
+    if (reviewState === 'active' && activeReviewId && activeLeadId) {
+      void apiClient.post(
+        `/api/leads/${activeLeadId}/review/finish`,
+        { reviewId: activeReviewId, action: 'closed' },
+        { headers: { 'Idempotency-Key': `review:${activeReviewId}:closed` } },
+        humanReviewRecordSchema
+      ).catch((error: any) => {
+        console.warn('Lead review cleanup failed after modal close:', error?.message || error);
+      });
     }
   }, [reviewState, reviewId, lead, onClose]);
 
@@ -486,10 +490,53 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   };
 
   const finalScore = lead.finalScore ?? lead.scoring?.score ?? null;
+  const prequalificationScore = lead.raw?.prequalificationScore ?? null;
+  const yieldScore = lead.yieldScore ?? lead.raw?.yieldAssessment?.yieldScore ?? null;
+  const salesValueScore = lead.raw?.salesValueScore ?? null;
+  const routingBaselineAvailable = lead.identityConfidence != null || lead.commercialFit != null || lead.painEvidence != null || lead.contactability != null;
+  const scoreStatus = finalScore != null
+    ? 'Scoring complete'
+    : routingBaselineAvailable
+    ? 'Deterministic baseline only'
+    : lead.status === 'verification_required'
+    ? 'Scoring held for verification'
+    : lead.status === 'failed' || Boolean(lead.errorMessage)
+    ? 'Scoring unavailable'
+    : 'Scoring pending';
   const priority: SalesPriority = lead.priority || lead.scoring?.priority || 'P3';
   const confidence = lead.scoring?.evidenceConfidence ?? null;
   const evidenceTier = lead.scoring?.evidenceTier || (confidence === null ? 'unknown' : confidence >= 70 ? 'verified' : confidence >= 50 ? 'supported' : confidence > 0 ? 'thin' : 'unknown');
   const opportunityTier = lead.tier || null;
+  // Prefer the persisted disposition; priority is only a fallback for older
+  // records. This prevents P3's legacy label from contradicting Warm routing.
+  const routingDisposition = lead.disposition || (lead.priority === 'P1' ? 'hot' : lead.priority === 'P2' ? 'warm' : lead.priority === 'P4' ? 'nurture' : null);
+  const displayDisposition = lead.status === 'rejected' || priority === 'REJECT' ? 'rejected' : routingDisposition;
+  const hasDecisionGradeCommercialEvidence = Boolean(
+    lead.enrichment?.websiteExistenceStatus === 'none' ||
+    lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.bookingStatus) ||
+    lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.formStatus) ||
+    lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.quoteStatus) ||
+    lead.enrichment?.digitalPainOpportunity?.corroborated === true ||
+    lead.enrichment?.reviewIntelligence?.coverageStatus === 'sufficient' && lead.enrichment.reviewIntelligence.themes.length > 0
+  );
+  const identityEvidenceUnresolved = Boolean(
+    lead.raw?.categoryUnverified ||
+    ['unverified', 'web_unverified', 'social_unverified', 'needs_review'].includes(lead.raw?.verificationStatus || '') ||
+    ['uncertain', 'unverified', 'outside_area', 'outside_requested_area'].includes(lead.raw?.geographyStatus || '')
+  );
+  const evidenceLimited = identityEvidenceUnresolved || !hasDecisionGradeCommercialEvidence || evidenceTier === 'unknown';
+  const locationLabel = lead.raw?.city || lead.raw?.address || (lead.raw?.searchCityContext ? `Search area: ${lead.raw.searchCityContext}` : 'Location unknown');
+  const qualificationLabel = identityEvidenceUnresolved
+    ? 'Needs verification'
+    : lead.raw?.commercialEligibility === 'eligible'
+    ? 'Qualified'
+    : lead.raw?.commercialEligibility?.replace('_', ' ');
+  const companiesHouse = (lead.enrichment?.externalSources?.companiesHouse || null) as { companyName?: string; companyStatus?: string; companyNumber?: string } | null;
+  const registryConflict = companiesHouse?.companyStatus === 'dissolved' || companiesHouse?.companyStatus === 'liquidation' || companiesHouse?.companyStatus === 'receivership';
+  const observedEmail = lead.enrichment?.detectedEmail || lead.raw?.email || null;
+  const websiteHost = (() => { try { return lead.raw?.website ? new URL(lead.raw.website.startsWith('http') ? lead.raw.website : `https://${lead.raw.website}`).hostname.replace(/^www\./i, '').toLowerCase() : ''; } catch { return ''; } })();
+  const observedEmailHost = observedEmail?.split('@')[1]?.toLowerCase() || '';
+  const emailDomainMismatch = Boolean(observedEmail && websiteHost && observedEmailHost && observedEmailHost !== websiteHost && !observedEmailHost.endsWith(`.${websiteHost}`));
   const hasDisagreement = lead.arbiter && !lead.arbiter.agrees;
   const isSynthetic = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
   const industryProfile = getIndustryProfile(lead.raw?.category || lead.scoring?.industryProfile || '');
@@ -603,10 +650,10 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                         : 'bg-[#F4F1EA] dark:bg-[#21262d] text-[#8C8478] dark:text-[#8b949e] border border-[#E6E0D4] dark:border-[#30363d]'
                     }`}
                   >
-                    {priority} · {priority === 'P1' ? 'Highest' : priority === 'P2' ? 'Strong' : priority === 'P3' ? 'Nurture' : 'Low'}
+                    {priority} · {displayDisposition === 'rejected' ? 'Rejected' : displayDisposition === 'hot' ? 'Hot' : displayDisposition === 'warm' ? 'Warm' : displayDisposition === 'nurture' ? 'Nurture' : priority === 'P1' ? 'Highest' : priority === 'P2' ? 'Strong' : 'Low'}
                   </span>
-                  <span className="text-[11.5px] font-semibold px-2.5 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] text-[#2C2924] dark:text-[#f0f6fc] shrink-0">
-                    {finalScore == null ? '—' : `${finalScore}/100`}
+                  <span className={`text-[11.5px] font-semibold px-2.5 py-0.5 rounded-full border shrink-0 ${finalScore == null ? 'bg-[#FFF8E8] text-[#8A6427] border-[#E7C98B]' : 'bg-[#FAF8F4] dark:bg-[#21262d] border-[#E6E0D4] dark:border-[#30363d] text-[#2C2924] dark:text-[#f0f6fc]'}`} title={scoreStatus}>
+                    {finalScore == null ? `Final score · ${scoreStatus}` : `${finalScore}/100 final`}
                   </span>
                   <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9] capitalize shrink-0">
                     {lead.status.replace('_', ' ')}
@@ -638,14 +685,14 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 <div className="flex items-center gap-2 text-[12px] text-[#8C8478] dark:text-[#8b949e] mt-0.5 flex-wrap">
                   <span className="truncate">{lead.raw.category || 'Local Business'}</span>
                   <span>·</span>
-                  <span className="truncate">{lead.raw.city || lead.raw.address}</span>
-                  {lead.raw.commercialEligibility && (
+                  <span className="truncate">{locationLabel}</span>
+                  {qualificationLabel && (
                     <>
                       <span>·</span>
                       <span className={`font-medium ${
                         lead.raw.commercialEligibility === 'eligible' ? 'text-[#5B7F63] dark:text-[#7ee787]' : 'text-[#A8763F] dark:text-[#f0883e]'
                       }`}>
-                        {lead.raw.commercialEligibility === 'eligible' ? 'Qualified' : lead.raw.commercialEligibility.replace('_', ' ')}
+                        {qualificationLabel}
                       </span>
                     </>
                   )}
@@ -686,6 +733,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
               )}
 
               <button
+                type="button"
                 onClick={handleModalClose}
                 className="p-1.5 rounded-full hover:bg-[#F4F1EA] dark:hover:bg-[#30363d] text-[#8C8478] hover:text-[#2C2924] dark:hover:text-[#f0f6fc] transition-colors cursor-pointer"
                 aria-label="Close dialog (Escape)"
@@ -758,7 +806,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     <span>Best opening</span>
                   </div>
                   <div className="p-3.5 rounded-xl bg-[#F6ECDC]/50 dark:bg-[rgba(210,153,34,0.12)] border border-[#E6D3B2] dark:border-[rgba(210,153,34,0.3)] text-[13.5px] font-medium text-[#2C2924] dark:text-[#f0f6fc] leading-relaxed break-words">
-                    "{lead.enrichment?.commercialGaps?.[0] || lead.enrichment?.conversionGaps?.[0] || lead.buyerIntelligence?.strongestSalesAngle || lead.enrichment?.summary || 'Review the current digital journey for missed customer enquiries.'}"
+                    "{evidenceLimited ? 'Insufficient verified evidence for a sales opening. Complete identity, location, and contact verification first.' : lead.enrichment?.commercialGaps?.[0] || lead.enrichment?.conversionGaps?.[0] || lead.buyerIntelligence?.strongestSalesAngle || lead.enrichment?.summary || 'Review the current digital journey for missed customer enquiries.'}"
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -767,7 +815,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                         Suggested service
                       </span>
                       <span className="text-[12.5px] font-medium text-[#2C2924] dark:text-[#f0f6fc] block break-words">
-                        {lead.buyerIntelligence?.likelyServiceType || 'Modern Conversion Landing Page + WhatsApp Booking Funnel'}
+                        {evidenceLimited ? 'Not recommended until evidence is verified' : lead.buyerIntelligence?.likelyServiceType || 'Modern Conversion Landing Page + WhatsApp Booking Funnel'}
                       </span>
                     </div>
                     <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
@@ -775,11 +823,255 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                         Main opportunity
                       </span>
                       <span className="text-[12.5px] text-[#58524A] dark:text-[#c9d1d9] block break-words">
-                        {lead.buyerIntelligence?.commercialProblems?.[0] || 'Lack of automated lead capture resulting in lost customer inquiries.'}
+                        {evidenceLimited ? 'No grounded commercial opportunity was established.' : lead.buyerIntelligence?.commercialProblems?.[0] || 'Lack of automated lead capture resulting in lost customer inquiries.'}
                       </span>
                     </div>
                   </div>
                 </div>
+
+                {/* 1B. Four-Dimension Conservative Routing Profile */}
+                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2 text-indigo-700 dark:text-indigo-400 font-semibold text-[12px] uppercase tracking-wider">
+                      <ShieldCheck className="h-4 w-4" />
+                      <span>4-Dimension Routing Profile (§5, §15)</span>
+                    </div>
+                    {displayDisposition && (
+                      <span className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase ${
+                        routingDisposition === 'hot' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border border-rose-300' :
+                        routingDisposition === 'warm' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300' :
+                        routingDisposition === 'nurture' ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border border-blue-300' :
+                        'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-300'
+                      }`}>
+                        {displayDisposition} Disposition
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d]">
+                      <span className="text-[10px] font-semibold text-[#8C8478] dark:text-[#8b949e] uppercase block">Identity Conf</span>
+                      <span className="text-[14px] font-bold text-slate-800 dark:text-white">
+                        {lead.identityConfidence != null ? `${lead.identityConfidence}%` : 'Unknown'}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d]">
+                      <span className="text-[10px] font-semibold text-[#8C8478] dark:text-[#8b949e] uppercase block">Commercial Fit</span>
+                      <span className="text-[14px] font-bold text-emerald-700 dark:text-emerald-400">
+                        {lead.commercialFit != null ? `${lead.commercialFit}%` : 'Unknown'}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d]">
+                      <span className="text-[10px] font-semibold text-[#8C8478] dark:text-[#8b949e] uppercase block">Pain Evidence</span>
+                      <span className="text-[14px] font-bold text-rose-700 dark:text-rose-400">
+                        {lead.painEvidence != null ? `${lead.painEvidence}%` : 'Unknown'}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d]">
+                      <span className="text-[10px] font-semibold text-[#8C8478] dark:text-[#8b949e] uppercase block">Contact Ladder</span>
+                      <span className="text-[14px] font-bold text-indigo-700 dark:text-indigo-400">
+                        {lead.contactability || lead.contactabilityGrade || (lead.raw?.phone ? 'C2' : 'C0')}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className={`rounded-xl border px-3 py-2 text-[11px] ${lead.raw?.contactVerification?.email === 'invalid' || !lead.raw?.email && !lead.enrichment?.detectedEmail ? 'border-amber-200 bg-amber-50/70 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200' : 'border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200'}`}>
+                    <strong>Email workflow: </strong>
+                    {lead.raw?.contactVerification?.email === 'invalid'
+                      ? 'Blocked — email is invalid. Phone is fallback only.'
+                      : (lead.raw?.email || lead.enrichment?.detectedEmail)
+                        ? 'Email route observed; verify deliverability before sending.'
+                        : 'No email route. Phone and social routes are research-only.'}
+                  </div>
+
+                  {lead.status === 'verification_required' && (() => {
+                    const manualOnly = Boolean(lead.enrichment?.promptInjectionDetected || (lead.verificationReasons || []).some((reason) => /prompt injection|instruction-like|external.*metadata/i.test(reason)));
+                    const nextCheck = lead.nextReviewAt || lead.recheckAfter;
+                    return (
+                      <div className={`rounded-xl border px-3 py-2 text-[11px] ${manualOnly ? 'border-amber-200 bg-amber-50/70 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200' : 'border-blue-200 bg-blue-50/70 text-blue-900 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-200'}`}>
+                        <strong>{manualOnly ? 'Manual verification required: ' : 'Automated re-verification: '}</strong>
+                        {manualOnly
+                          ? 'This lead is held because external content looked instruction-like. An operator must review it before processing can resume.'
+                          : nextCheck
+                            ? `The lead will be checked again ${new Date(nextCheck).toLocaleString()}. Scoring is paused until verification succeeds.`
+                            : 'This lead is queued for an automatic verification retry. Scoring is paused until verification succeeds.'}
+                      </div>
+                    );
+                  })()}
+
+                  {(lead.nurtureReason || lead.recheckAfter) && (
+                    <div className="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-[11.5px] text-blue-900 dark:text-blue-200 space-y-1">
+                      {lead.nurtureReason && <div><strong className="font-semibold">Nurture Reason:</strong> {lead.nurtureReason}</div>}
+                      {lead.recheckAfter && <div><strong className="font-semibold">Scheduled Recheck:</strong> {new Date(lead.recheckAfter).toLocaleDateString()}</div>}
+                    </div>
+                  )}
+                </div>
+
+                {lead.decisionSummary && (
+                  <div className="bg-[#F2F6F3] dark:bg-[rgba(46,160,67,0.12)] border border-[#CDDCC9] dark:border-[rgba(46,160,67,0.3)] rounded-2xl p-5 shadow-xs space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#2E4A35] dark:text-[#7ee787] font-semibold text-[12px] uppercase tracking-wider">Decision summary</span>
+                      <span className="text-[11px] font-bold text-[#5B7F63] dark:text-[#7ee787]">{lead.decisionSummary.contactabilityRung}</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px]">
+                      <div><span className="text-[10px] uppercase text-[#8C8478] block">Door</span><strong>{lead.decisionSummary.door}</strong><p className="mt-1 text-slate-700 dark:text-slate-300">{lead.decisionSummary.doorQuote}</p></div>
+                      <div><span className="text-[10px] uppercase text-[#8C8478] block">Money proof</span><p>{lead.decisionSummary.moneyProof}</p><span className="text-[10px] uppercase text-[#8C8478] block mt-2">Why now</span><p>{lead.decisionSummary.whyNow}</p></div>
+                      <div><span className="text-[10px] uppercase text-[#8C8478] block">Pain evidence</span><p>{lead.decisionSummary.painEvidence}</p></div>
+                      <div><span className="text-[10px] uppercase text-[#8C8478] block">Customer math</span><p>{lead.decisionSummary.oneExtraCustomerMath}</p></div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Score availability: do not confuse early-stage scores with the final score. */}
+                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-indigo-700 dark:text-indigo-400 font-semibold text-[12px] uppercase tracking-wider">Score availability</span>
+                    <span className={`text-[10.5px] font-semibold px-2 py-0.5 rounded-full ${finalScore != null ? 'bg-[#E9F0E9] text-[#3F5A45]' : scoreStatus === 'Scoring unavailable' ? 'bg-[#FFF4F1] text-[#A85F4F]' : 'bg-[#FFF8E8] text-[#8A6427]'}`}>{scoreStatus}</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d]"><span className="text-[10px] text-[#8C8478] block">Final score</span><strong>{finalScore != null ? `${finalScore}/100` : 'Not available'}</strong></div>
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d]"><span className="text-[10px] text-[#8C8478] block">Prequalification</span><strong>{prequalificationScore != null ? `${prequalificationScore}/100` : 'Not observed'}</strong></div>
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d]"><span className="text-[10px] text-[#8C8478] block">Yield readiness</span><strong>{yieldScore != null ? `${yieldScore}/100` : 'Not assessed'}</strong></div>
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d]"><span className="text-[10px] text-[#8C8478] block">Sales value</span><strong>{salesValueScore != null ? `${salesValueScore}/100` : 'Not calculated'}</strong></div>
+                  </div>
+                  {finalScore == null && <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">{lead.status === 'verification_required' ? 'Final scoring is intentionally paused while this lead is re-verified. The four-dimension values above are a deterministic routing baseline.' : 'Final LLM scoring did not run for this lead. The four-dimension values above are a deterministic routing baseline; they are not a replacement for the final score'}{lead.status !== 'verification_required' && lead.errorMessage ? `: ${lead.errorMessage}` : lead.status !== 'verification_required' ? '.' : ''}</p>}
+                  {scoreStatus === 'Scoring unavailable' && lead.errorMessage && <p className="text-[11px] text-[#A85F4F] dark:text-[#ff7b72]">{lead.errorMessage}</p>}
+                </div>
+
+                {/* 1C. Harvested Signals & 45-Day Freshness Telemetry */}
+                {lead.signalHarvest && (
+                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 text-indigo-700 dark:text-indigo-400 font-semibold text-[12px] uppercase tracking-wider">
+                        <Sparkles className="h-4 w-4" />
+                        <span>Harvested Signals & Temporal Freshness (§2, §3)</span>
+                      </div>
+                      <span className="text-[10.5px] font-semibold text-slate-500">
+                        {(lead.signalHarvest.signals || []).length} Signals Emitted
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl border border-[#CDDCC9] dark:border-[rgba(46,160,67,0.3)] bg-[#F2F6F3] dark:bg-[rgba(46,160,67,0.12)] px-3 py-2 text-[11px] text-[#3D6B4E] dark:text-[#7ee787]">
+                      <strong>Money evidence: {(lead.signalHarvest.moneyEvidenceQuality || 'unknown').replace(/_/g, ' ')}</strong>
+                      <span className="block mt-0.5 text-[#58524A] dark:text-[#c9d1d9]">{lead.signalHarvest.moneyEvidenceSummary || 'Commercial activity evidence has not been classified. This is not a spend estimate.'}</span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {(lead.signalHarvest.signals || []).map((sig, idx) => {
+                        const isFresh = sig.freshness == null || sig.freshness >= 0.7;
+                        return (
+                          <div
+                            key={idx}
+                            className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                              <div className="flex items-center gap-1.5">
+                                <span className={`px-2 py-0.5 rounded-full font-bold uppercase text-[9.5px] ${
+                                  sig.kind === 'money' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
+                                  sig.kind === 'pain' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
+                                  'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                                }`}>
+                                  {sig.kind}
+                                </span>
+                                <strong className="text-slate-900 dark:text-white font-mono text-[11px]">
+                                  {sig.type}
+                                </strong>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${sig.corroborated ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'}`} title={sig.corroborated ? 'Supported by independent evidence' : 'Single-source or unverified evidence'}>
+                                  {sig.corroborated ? '✓ Corroborated' : 'Single-source'}
+                                </span>
+                                {sig.freshness != null && (
+                                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                                    isFresh
+                                      ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
+                                      : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                  }`}>
+                                    {isFresh ? '🔥' : '⏳'} {Math.round(sig.freshness * 100)}% Fresh
+                                  </span>
+                                )}
+                                <span className="text-slate-400 text-[10.5px]">Weight: +{sig.weight}</span>
+                              </div>
+                            </div>
+
+                            <p className="text-[12px] text-slate-700 dark:text-slate-300">
+                              {sig.detail}
+                            </p>
+
+                            <div className="text-[10.5px] text-slate-400 flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
+                              <span>Source: {sig.source}</span>
+                              <span>Observed: {new Date(sig.observedAt).toLocaleDateString()}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 1D. Offer Strategy & Proof Asset Specification */}
+                {lead.offerAssessment && (
+                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-semibold text-[12px] uppercase tracking-wider">
+                        <Award className="h-4 w-4" />
+                        <span>Offer Strategy & Proof Asset (§10, §12)</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {lead.offerAssessment.offerTier && (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-300">
+                            Tier {lead.offerAssessment.offerTier}
+                          </span>
+                        )}
+                        <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold capitalize ${
+                          lead.offerAssessment.verdict === 'pursue' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
+                          lead.offerAssessment.verdict === 'review' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' :
+                          'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}>
+                          Verdict: {lead.offerAssessment.verdict} ({lead.offerAssessment.confidence}% conf)
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
+                        <span className="text-[10px] font-semibold text-[#8C8478] dark:text-[#8b949e] uppercase block">Primary Offer Family</span>
+                        <span className="text-[13px] font-semibold text-[#2C2924] dark:text-[#f0f6fc] block capitalize">
+                          {lead.offerAssessment.primaryOffer.replace(/_/g, ' ')}
+                        </span>
+                        <span className="text-[11px] text-slate-500 block">
+                          Est. Deal Value: ${lead.offerAssessment.estimatedDealValue.toLocaleString()} · Target Fee: ${lead.offerAssessment.monthlyFeeTarget}/mo
+                        </span>
+                      </div>
+
+                      {lead.offerAssessment.proofAssetSpec && (
+                        <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
+                          <span className="text-[10px] font-semibold text-[#8C8478] dark:text-[#8b949e] uppercase block">Proof Asset Spec</span>
+                          <span className="text-[12.5px] font-medium text-[#2C2924] dark:text-[#f0f6fc] block capitalize">
+                            {lead.offerAssessment.proofAssetSpec.assetType.replace(/_/g, ' ')}
+                          </span>
+                          <span className="text-[11px] text-slate-500 block truncate" title={lead.offerAssessment.proofAssetSpec.headlineFact}>
+                            Headline: "{lead.offerAssessment.proofAssetSpec.headlineFact}"
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {lead.offerAssessment.pitchAngle && (
+                      <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-[12.5px] text-emerald-950 dark:text-emerald-200">
+                        <strong className="font-semibold block mb-0.5 text-emerald-800 dark:text-emerald-300">Grounded Pitch Angle:</strong>
+                        "{lead.offerAssessment.pitchAngle}"
+                      </div>
+                    )}
+
+                    {lead.offerAssessment.reasoning && (
+                      <p className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e]">
+                        <strong className="font-semibold text-slate-700 dark:text-slate-300">Strategy Reasoning:</strong> {lead.offerAssessment.reasoning}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {/* 2. Why This Lead (Top Evidence Signals) */}
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
@@ -818,7 +1110,12 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   </div>
                   {industryProfile && (
                     <p className="text-[10.5px] text-[#8C8478] dark:text-[#8b949e]">
-                      Weighted total: need ×{industryProfile.weights.need}, viability ×{industryProfile.weights.viability}, contact ×{industryProfile.weights.reachability}, fit ×{industryProfile.weights.fit}, timing ×{industryProfile.weights.timing}. Dimension values below are raw scores.
+                      Supporting legacy score detail: need ×{industryProfile.weights.need}, viability ×{industryProfile.weights.viability}, contact ×{industryProfile.weights.reachability}, fit ×{industryProfile.weights.fit}, timing ×{industryProfile.weights.timing}. Routing is determined by the four dimensions above.
+                    </p>
+                  )}
+                  {!lead.scoring && (
+                    <p className="rounded-xl border border-[#E7C98B] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] px-3 py-2 text-[11px] text-[#8A6427] dark:text-[#f2cc60]">
+                      The seven-dimension score was not run because this lead stopped at an earlier qualification or verification gate. Dashes below mean not evaluated, not zero.
                     </p>
                   )}
 
@@ -899,6 +1196,8 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   )}
                 </div>
 
+                <LeadReviewBreakdown lead={lead} temporalTriggers={reviewPacket?.temporal?.triggers || []} />
+
                 {/* 4. Likely Objections & Rebuttals */}
                 {lead.buyerIntelligence?.likelyObjections && lead.buyerIntelligence.likelyObjections.length > 0 && (
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
@@ -970,8 +1269,53 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       <span className="text-[#8C8478] dark:text-[#8b949e] flex items-center gap-1.5">
                         <Mail className="h-3.5 w-3.5" /> Email:
                       </span>
-                      <span className="font-medium text-[#2C2924] dark:text-[#f0f6fc] truncate max-w-[160px]">{lead.enrichment?.detectedEmail || 'Unverified'}</span>
+                        <span className={`font-medium truncate max-w-[210px] ${lead.raw?.contactVerification?.email === 'invalid' ? 'text-[#A85F4F]' : 'text-[#2C2924] dark:text-[#f0f6fc]'}`}>{lead.enrichment?.detectedEmail || 'Unverified'}{lead.raw?.contactVerification?.email === 'invalid' ? ' · invalid — do not use' : ''}</span>
                     </div>
+                    {/* Email provenance. Operators must be able to tell a
+                        self-published business address (high reply rate) from
+                        an SMTP-inferred role pattern (low reply rate). */}
+                    {(lead.enrichment?.detectedEmail || lead.raw?.email) && (() => {
+                      const emailValue = (lead.enrichment?.detectedEmail || lead.raw?.email || '').toLowerCase();
+                      const discoverySources = lead.raw?.discoverySources || [];
+                      const evidenceRecord = (lead.enrichment?.contactDiscovery?.emails || [])
+                        .find((entry) => entry.value?.toLowerCase() === emailValue);
+                      const evidenceSource = evidenceRecord?.source;
+                      const cameFromApify = discoverySources.includes('apify_contact_email');
+
+                      const provenance = cameFromApify
+                        ? { label: 'Published on Google listing', tone: 'emerald', note: 'The business itself published this address on its Google Business Profile.' }
+                        : evidenceSource === 'prospera_deep_crawl'
+                        ? { label: 'Found on contact page', tone: 'emerald', note: 'Extracted from the business website contact/about page.' }
+                        : evidenceSource === 'prospera_social_bio'
+                        ? { label: 'Found in social bio', tone: 'sky', note: 'Extracted from a public social profile bio.' }
+                        : evidenceSource === 'prospera_inference'
+                        ? { label: 'Pattern-inferred (unpublished)', tone: 'amber', note: 'Generated from a common role pattern and MX-checked. The business never published this address.' }
+                        : evidenceSource === 'official_site'
+                        ? { label: 'Found on website', tone: 'emerald', note: 'Extracted from the business website HTML.' }
+                        : { label: 'Source not recorded', tone: 'slate', note: 'No provenance was captured for this address.' };
+
+                      const toneClass = provenance.tone === 'emerald'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-900'
+                        : provenance.tone === 'sky'
+                        ? 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-900'
+                        : provenance.tone === 'amber'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 dark:bg-slate-900/60 dark:text-slate-300 dark:border-slate-700';
+
+                      return (
+                        <div className="flex items-start justify-between gap-3">
+                          <span className="text-[#8C8478] dark:text-[#8b949e]">Email source:</span>
+                          <span className="text-right">
+                            <span className={`inline-block px-1.5 py-0.5 rounded-md border text-[10px] font-bold ${toneClass}`} title={provenance.note}>
+                              {provenance.label}
+                            </span>
+                            <span className="block mt-1 text-[10px] text-[#8C8478] dark:text-[#8b949e] max-w-[210px]">
+                              {provenance.note}
+                            </span>
+                          </span>
+                        </div>
+                      );
+                    })()}
                     {(lead.enrichment?.detectedSocials || []).length > 0 && (
                       <div className="flex items-start justify-between gap-3">
                         <span className="text-[#8C8478] dark:text-[#8b949e]">Website socials:</span>
@@ -996,7 +1340,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     )}
                     {(lead.buyerIntelligence.buyingTriggers || []).length > 0 ? (
                       <div className="flex flex-wrap gap-1.5">
-                        {lead.buyerIntelligence.buyingTriggers.slice(0, 8).map((trigger) => <span key={trigger} className="px-2 py-1 rounded-lg bg-[#F6ECDC] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60] border border-[#E6D3B2] dark:border-[rgba(210,153,34,0.3)] text-[10.5px]">{trigger.replace(/_/g, ' ')}</span>)}
+                        {lead.buyerIntelligence.buyingTriggers.slice(0, 8).map((trigger) => <span key={String(trigger)} className="px-2 py-1 rounded-lg bg-[#F6ECDC] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60] border border-[#E6D3B2] dark:border-[rgba(210,153,34,0.3)] text-[10.5px]">{String(trigger).replace(/_/g, ' ')}</span>)}
                       </div>
                     ) : <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">No verified buying triggers recorded.</p>}
                   </div>
@@ -1013,11 +1357,16 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Identity</span><strong className="capitalize">{reviewPacket.reviewChecks.identity?.status || 'Unknown'}</strong></div>
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Location</span><strong className="capitalize">{reviewPacket.reviewChecks.geography}</strong></div>
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Category</span><strong className="capitalize">{reviewPacket.reviewChecks.category}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Qualification</span><strong className="capitalize">{reviewPacket.reviewChecks.eligibility.status}{reviewPacket.reviewChecks.eligibility.confidence != null ? ` · ${reviewPacket.reviewChecks.eligibility.confidence}%` : ''}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Phone</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.phoneVerification.replace(/_/g, ' ')}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Commercial eligibility</span><strong className="capitalize">{reviewPacket.reviewChecks.eligibility.status || 'Unknown'}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Evidence confidence</span><strong>{reviewPacket.reviewChecks.eligibility.confidence != null ? `${reviewPacket.reviewChecks.eligibility.confidence}/100` : 'Unknown'}</strong><p className="text-[#8C8478] mt-1">Evidence quality, not conversion probability.</p></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Phone</span><strong className="capitalize">{String(reviewPacket.reviewChecks.contact?.phoneVerification || 'Unknown').replace(/_/g, ' ')}</strong></div>
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Phone validity</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.phoneProviderValid === true ? 'provider verified' : reviewPacket.reviewChecks.contact.phoneProviderValid === false ? 'invalid' : 'unknown'}</strong><p className="text-[#8C8478] mt-1 capitalize">{reviewPacket.reviewChecks.contact.phoneLineType || 'line type unknown'}</p></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">WhatsApp</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.whatsappConfirmed ? 'confirmed' : 'not confirmed'}</strong><p className="text-[#8C8478] mt-1">A mobile number alone is not proof</p></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Email</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.emailVerification.replace(/_/g, ' ')}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">WhatsApp</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.whatsappConfirmed ? 'confirmed' : String(reviewPacket.reviewChecks.contact.whatsappVerification || 'unknown').replace(/_/g, ' ')}</strong><p className="text-[#8C8478] mt-1">A mobile number alone is not proof</p></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Email</span><strong className="capitalize">{String(reviewPacket.reviewChecks.contact?.emailVerification || 'Unknown').replace(/_/g, ' ')}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Website</span><strong className="capitalize">{reviewPacket.reviewChecks.website?.secondaryCrawlConfirmed ? 'secondary crawl confirmed' : String(reviewPacket.reviewChecks.website?.existence || 'unknown').replace(/_/g, ' ')}</strong><p className="text-[#8C8478] mt-1">{reviewPacket.reviewChecks.website?.secondaryCrawlConfirmed ? `${reviewPacket.reviewChecks.website.secondaryCrawl.pagesInspected} page(s) observed${reviewPacket.reviewChecks.website.directExistence ? `; direct check was ${String(reviewPacket.reviewChecks.website.directExistence).replace(/_/g, ' ')}` : ''}` : reviewPacket.reviewChecks.website?.listedUrl ? 'URL observed' : 'URL not observed'}</p></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Booking path</span><strong className="capitalize">{String(reviewPacket.reviewChecks.website?.booking || 'unknown').replace(/_/g, ' ')}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Inquiry form</span><strong className="capitalize">{String(reviewPacket.reviewChecks.website?.form || 'unknown').replace(/_/g, ' ')}</strong></div>
+                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Mobile / SSL</span><strong className="capitalize">{String(reviewPacket.reviewChecks.website?.mobile || 'unknown').replace(/_/g, ' ')} · {String(reviewPacket.reviewChecks.website?.ssl || 'unknown').replace(/_/g, ' ')}</strong></div>
                     </div>
                   ) : (
                     <p className="text-[11.5px] text-[#8C8478]">Loading evidence checks…</p>
@@ -1094,10 +1443,22 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       </div>
                       {lead.enrichment.externalWebsiteEvidence.slice(0, 5).map((evidence) => (
                         <div key={`${evidence.url}-${evidence.title}`} className="space-y-0.5 border-t border-[#EAE4D9] dark:border-[#30363d] pt-2 first:border-t-0 first:pt-0">
-                          <div className="flex items-center justify-between gap-2"><a href={evidence.url} target="_blank" rel="noreferrer" className="font-medium text-[#5C7690] dark:text-[#79c0ff] hover:underline truncate">{evidence.title}</a><span className="capitalize text-[#8C8478] dark:text-[#8b949e]">{evidence.match.replace(/_/g, ' ')}</span></div>
+                          <div className="flex items-center justify-between gap-2"><a href={evidence.url} target="_blank" rel="noreferrer" className="font-medium text-[#5C7690] dark:text-[#79c0ff] hover:underline truncate">{evidence.title}</a><span className="capitalize text-[#8C8478] dark:text-[#8b949e]">{String(evidence.match || 'unknown').replace(/_/g, ' ')}</span></div>
                           <p className="text-[#8C8478] dark:text-[#8b949e] line-clamp-2">{evidence.snippet}</p>
                         </div>
                       ))}
+                    </div>
+                  )}
+                  {lead.enrichment?.externalSources?.sourcesEvaluated?.length > 0 && (
+                    <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 space-y-2 text-[11px]">
+                      <div className="flex items-center justify-between"><span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">Approved external sources</span><span className="text-[#8C8478] dark:text-[#8b949e]">Feature-flagged</span></div>
+                      <div className="flex flex-wrap gap-1.5">{lead.enrichment.externalSources.sourcesEvaluated.map((source: string) => <span key={source} className="rounded-full bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] px-2 py-1 capitalize">{source.replace(/_/g, ' ')}</span>)}</div>
+                      <p className="text-[#8C8478] dark:text-[#8b949e]">These sources are corroboration inputs only; they do not override verified identity or gate decisions.</p>
+                    </div>
+                  )}
+                  {registryConflict && (
+                    <div className="rounded-xl border border-[#E3A39A] bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.12)] p-3 text-[11px] text-[#8A4B3C] dark:text-[#ffaba5]">
+                      <strong>Company registry conflict:</strong> Companies House reports {companiesHouse?.companyName || 'a matched company'} as {companiesHouse?.companyStatus}. This does not prove the operating business is closed, but the identity requires manual verification before relying on it.
                     </div>
                   )}
                   {lead.enrichment?.detectedEcommercePlatform && (
@@ -1165,10 +1526,10 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     <details className="pt-1">
                       <summary className="cursor-pointer text-[11px] font-medium text-[#5C7690] dark:text-[#79c0ff]">Show audit dimensions</summary>
                       <div className="grid grid-cols-2 gap-1.5 pt-2 text-[10.5px]">
-                        {(Object.entries(lead.enrichment.websiteAudit.dimensions) as Array<[string, { score: number; max: number; status: string }]>).map(([name, dimension]) => (
+                        {(Object.entries(lead.enrichment.websiteAudit.dimensions || {}) as Array<[string, { score?: number; max?: number; status?: string }]>).map(([name, dimension]) => (
                           <div key={name} className="rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] p-2">
                             <span className="capitalize text-[#8C8478] dark:text-[#8b949e] block">{name.replace(/([A-Z])/g, ' $1')}</span>
-                            <strong>{dimension.score}/{dimension.max} · {dimension.status}</strong>
+                            <strong>{dimension.score ?? '—'}/{dimension.max ?? '—'} · {dimension.status || 'Unknown'}</strong>
                           </div>
                         ))}
                       </div>
@@ -1310,7 +1671,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     <span className="text-[10px] uppercase tracking-wide text-[#8C8478]">Manual only</span>
                   </div>
                   <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-[#3F4D42] dark:text-[#c9d1d9]">{lead.manualOutreachAsset.message}</p>
-                  <ul className="list-disc pl-4 space-y-1 text-[11px] text-[#68756B] dark:text-[#8b949e]">{lead.manualOutreachAsset.instructions.map((instruction, index) => <li key={`${instruction}-${index}`}>{instruction}</li>)}</ul>
+                      <ul className="list-disc pl-4 space-y-1 text-[11px] text-[#68756B] dark:text-[#8b949e]">{(lead.manualOutreachAsset.instructions || []).map((instruction, index) => <li key={`${instruction}-${index}`}>{instruction}</li>)}</ul>
                   <button type="button" onClick={() => void recordManualOutreach()} disabled={manualOutreachBusy} className="rounded-lg bg-[#5B7F63] hover:bg-[#4B6B53] text-white px-3 py-1.5 text-[11px] disabled:opacity-50">{manualOutreachBusy ? 'Recording…' : 'Record manual outreach'}</button>
                 </div>
               )}
@@ -1545,43 +1906,29 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 </div>
               </div>
 
-              {/* Google review monitoring */}
-              <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
-                {(() => {
-                  const reviewState = lead.raw.reviewMonitoring;
-                  const reviewIntel = lead.enrichment?.reviewIntelligence;
-                  const snippets = (lead.raw.publicReviewSnippets || []).slice(-6).reverse();
-                  const monitorEligible = lead.priority === 'P1' || lead.priority === 'P2';
-                  return <>
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Google Review monitoring</span>
-                        <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] mt-1">A small review sample is collected before scoring; scheduled refresh remains limited to P1/P2.</p>
-                      </div>
-                      <span className={`rounded-full px-2.5 py-1 text-[10.5px] ${monitorEligible ? 'bg-[#E9F0E9] text-[#3F5A45] dark:bg-[rgba(46,160,67,0.16)] dark:text-[#7ee787]' : 'bg-[#FAF8F4] text-[#8C8478] dark:bg-[#21262d]'}`}>{monitorEligible ? 'P1/P2 enrolled' : 'Not monitored'}</span>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Rating</span><strong>{lead.raw.rating ?? '—'}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Review count</span><strong>{lead.raw.userRatingsTotal ?? '—'}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Analyzed</span><strong>{reviewState?.reviewsAnalyzed || reviewIntel?.analyzedReviewCount || snippets.length || 0}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">New last check</span><strong>{reviewState?.newReviews ?? 0}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Last checked</span><strong>{reviewState?.lastCheckedAt ? new Date(reviewState.lastCheckedAt).toLocaleDateString() : 'Discovery only'}</strong></div>
-                    </div>
-                    {!monitorEligible ? <p className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e]">P3/P4 leads keep their discovery-time review evidence but do not consume Apify credits for scheduled refreshes.</p> : null}
-                    {reviewIntel?.reviewEntityWarning && <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 text-[11px] text-[#8A6427] dark:text-[#f2cc60]">{reviewIntel.reviewEntityWarning} Excluded reviews remain visible below for operator inspection but do not influence complaint scoring.</div>}
-                    {(reviewIntel?.themes?.length || reviewState?.complaintThemes?.length) ? <div><span className="font-medium text-[#58524A] dark:text-[#c9d1d9] text-[11px]">Detected complaint themes</span><div className="flex flex-wrap gap-1.5 mt-2">{(reviewIntel?.themes || reviewState?.complaintThemes || []).map((theme) => <span key={theme.theme} className="rounded-full bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] text-[#8A6427] dark:text-[#f2cc60] px-2 py-1 text-[10.5px]">{theme.theme.replace(/_/g, ' ')} · {theme.count}</span>)}</div></div> : <p className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e]">No repeated complaint theme was detected in the available sample.</p>}
-                    {lead.enrichment?.digitalPainOpportunity && <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 text-[11px]"><div className="flex items-center justify-between"><span className="font-medium text-[#8A6427] dark:text-[#f2cc60]">Digital pain opportunity</span><strong>{lead.enrichment.digitalPainOpportunity.score}/100</strong></div><p className="mt-1 text-[#8A6427] dark:text-[#f2cc60]">{lead.enrichment.digitalPainOpportunity.corroborated ? 'Corroborated by website/conversion evidence.' : 'Review signal only; website corroboration not established.'}</p></div>}
-                    {reviewIntel?.ownerResponseEvidence?.length ? <div className="rounded-xl bg-[#F4F8FB] dark:bg-[rgba(56,139,253,0.12)] p-3 text-[11px] text-[#58524A] dark:text-[#c9d1d9]"><span className="font-medium block mb-1">Owner-response evidence</span>{reviewIntel.ownerResponseEvidence.map((item, index) => <p key={index}>• {item}</p>)}</div> : null}
-                    {snippets.length > 0 && <div className="space-y-2"><span className="font-medium text-[#58524A] dark:text-[#c9d1d9] text-[11px]">Latest observed review evidence</span>{snippets.map((review, index) => <div key={review.reviewId || review.textHash || index} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 text-[11px]"><div className="flex justify-between gap-2 text-[#8C8478] dark:text-[#8b949e]"><span>{review.rating != null ? `${review.rating}★` : 'Rating unknown'}</span><span>{review.publishedAt || 'Date unknown'}</span></div><p className="mt-1.5 text-[#58524A] dark:text-[#c9d1d9] leading-relaxed">{review.text}</p>{review.ownerResponse && <p className="mt-1.5 text-[#5C7690] dark:text-[#79c0ff]">Owner response observed: {review.ownerResponse}</p>}</div>)}</div>}
-                  </>;
-                })()}
-              </div>
+              {/* Review breakdown is placed directly below score breakdown in the left overview column. */}
+
+              {/* Meta advertising evidence */}
+              {lead.raw.adMonitoring && <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between gap-3"><div><span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Meta advertising evidence</span><p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] mt-1">Commercial activity evidence only; active ads do not prove revenue, spend, or ROI.</p></div><span className="rounded-full px-2.5 py-1 text-[10.5px] bg-[#E9EEF2] text-[#5C7690]">{lead.raw.adMonitoring.status.replace(/_/g, ' ')}</span></div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                  <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Active ads</span><strong>{lead.raw.adMonitoring.activeAdCount}</strong></div>
+                  <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Sustained</span><strong>{lead.raw.adMonitoring.sustainedDays != null ? lead.raw.adMonitoring.sustainedDays + ' days' : 'Unknown'}</strong></div>
+                  <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Match confidence</span><strong>{Math.round(lead.raw.adMonitoring.matchConfidence * 100)}%</strong></div>
+                  <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Country queried</span><strong>{lead.raw.adMonitoring.countryQueried || 'Unknown'}</strong></div>
+                  <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Observed</span><strong>{lead.raw.adMonitoring.observedAt ? new Date(lead.raw.adMonitoring.observedAt).toLocaleDateString() : 'Unknown'}</strong></div>
+                </div>
+                {lead.raw.adMonitoring.skipReason && <p className="text-[11px] text-[#8C8478]">Lookup status: {lead.raw.adMonitoring.skipReason.replace(/_/g, ' ')}. This is unknown evidence, not proof that the business has no ads.</p>}
+                {lead.raw.adMonitoring.landingUrls.length > 0 && <div><span className="font-medium text-[11px]">Landing pages</span>{lead.raw.adMonitoring.landingUrls.map((url) => <a key={url} href={url} target="_blank" rel="noreferrer" className="block truncate text-[11px] text-[#5C7690] mt-1">{url}</a>)}</div>}
+                {lead.raw.adMonitoring.adTexts.length > 0 && <div><span className="font-medium text-[11px]">Observed ad copy</span>{lead.raw.adMonitoring.adTexts.slice(0, 3).map((text, index) => <p key={index} className="mt-1 text-[11px] line-clamp-2">{text}</p>)}</div>}
+                {lead.raw.adMonitoring.snapshotUrls.length > 0 && <div><span className="font-medium text-[11px]">Ad snapshots</span>{lead.raw.adMonitoring.snapshotUrls.map((url) => <a key={url} href={url} target="_blank" rel="noreferrer" className="ml-2 text-[11px] text-[#5C7690]">Open snapshot</a>)}</div>}
+              </div>}
 
               {lead.raw.competitiveContext && (
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
                   <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Same-run competitive context</span>
                   <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">Compared with {lead.raw.competitiveContext.cohortSize} {lead.raw.competitiveContext.cohortLabel} discovered in this run.</p>
-                  <div className="space-y-1 text-[11px] text-[#58524A] dark:text-[#c9d1d9]">{lead.raw.competitiveContext.comparisonEvidence.map((item, index) => <p key={index}>• {item}</p>)}</div>
+                  <div className="space-y-1 text-[11px] text-[#58524A] dark:text-[#c9d1d9]">{(lead.raw.competitiveContext.comparisonEvidence || []).map((item, index) => <p key={index}>• {item}</p>)}</div>
                 </div>
               )}
 
@@ -1619,12 +1966,12 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Contact strategy</span>
                       <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] mt-1">The recommended person, channel, sender, and next step.</p>
                     </div>
-                    <span className="rounded-full px-2.5 py-1 text-[10.5px] bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.12)] text-[#5C7690] dark:text-[#79c0ff] capitalize">{lead.contactStrategy.decision.replace(/_/g, ' ')}</span>
+                    <span className="rounded-full px-2.5 py-1 text-[10.5px] bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.12)] text-[#5C7690] dark:text-[#79c0ff] capitalize">{String(lead.contactStrategy.decision || 'needs_review').replace(/_/g, ' ')}</span>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                     <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Contact</span><strong className="capitalize">{lead.contactStrategy.targetRole}</strong><p className="text-[#8C8478] mt-1">{lead.contactStrategy.targetIdentityConfidence}% confidence</p></div>
                     <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Best channel</span><strong className="capitalize">{lead.contactStrategy.recommendedChannel}</strong><p className="text-[#8C8478] mt-1">{lead.contactStrategy.channelConfidence}% confidence</p></div>
-                    {lead.contactStrategy.channelPrior && <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Channel prior</span><strong className="capitalize">{lead.contactStrategy.channelPrior.preferred.slice(0, 3).join(' → ')}</strong><p className="text-[#8C8478] mt-1">{lead.contactStrategy.channelPrior.reason}</p></div>}
+                    {lead.contactStrategy.channelPrior && <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Channel prior</span><strong className="capitalize">{Array.isArray(lead.contactStrategy.channelPrior.preferred) ? lead.contactStrategy.channelPrior.preferred.slice(0, 3).join(' → ') : 'Unknown'}</strong><p className="text-[#8C8478] mt-1">{lead.contactStrategy.channelPrior.reason || 'No reason recorded.'}</p></div>}
                     <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Sender</span><strong className="capitalize">{lead.contactStrategy.senderMode}</strong><p className="text-[#8C8478] mt-1 truncate">{lead.contactStrategy.senderIdentity}</p></div>
                     <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">Draft route</span><strong className="capitalize">{lead.contactStrategy.draftingChannel || 'Manual'}</strong><p className="text-[#8C8478] mt-1">{lead.contactStrategy.usedModel ? 'Reviewed with model' : 'Rule-based route'}</p></div>
                   </div>
@@ -1639,7 +1986,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       </div>
                       <p className="whitespace-pre-wrap text-[11.5px] leading-relaxed text-[#3F4D42] dark:text-[#c9d1d9]">{lead.manualOutreachAsset.message}</p>
                       <ul className="list-disc pl-4 space-y-1 text-[10.5px] text-[#68756B] dark:text-[#8b949e]">
-                        {lead.manualOutreachAsset.instructions.map((instruction, index) => <li key={`${instruction}-${index}`}>{instruction}</li>)}
+                        {(lead.manualOutreachAsset.instructions || []).map((instruction, index) => <li key={`${instruction}-${index}`}>{instruction}</li>)}
                       </ul>
                       <button type="button" onClick={() => void recordManualOutreach()} disabled={manualOutreachBusy} className="rounded-lg bg-[#5B7F63] hover:bg-[#4B6B53] text-white px-3 py-1.5 text-[10.5px] disabled:opacity-50">
                         {manualOutreachBusy ? 'Recording…' : 'Record manual outreach'}
@@ -1648,7 +1995,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   )}
                   </div>
                   <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] p-3"><span className="font-medium text-[#A8763F] dark:text-[#f0883e] block mb-1">Strongest angle</span><p className="text-[11.5px] text-[#58524A] dark:text-[#c9d1d9]">{lead.contactStrategy.strongestAngle}</p></div>
-                  {lead.outreachBundle && <div className="rounded-xl border border-[#CAD8E2] dark:border-[rgba(88,166,255,0.35)] bg-[#F4F8FB] dark:bg-[rgba(56,139,253,0.12)] p-3 text-[11px] space-y-1"><div className="flex items-center justify-between"><span className="font-semibold text-[#5C7690] dark:text-[#79c0ff]">Unified outreach bundle</span><span>{lead.outreachBundle.evidenceClaimIds.length} evidence links</span></div><p className="text-[#58524A] dark:text-[#c9d1d9]">{lead.outreachBundle.draft ? `Structured ${lead.outreachBundle.draft.channel} sequence ready.` : lead.outreachBundle.manualAsset ? `${lead.outreachBundle.manualAsset.title} ready for manual use.` : 'Strategy saved; asset still requires research.'}</p></div>}
+                  {lead.outreachBundle && <div className="rounded-xl border border-[#CAD8E2] dark:border-[rgba(88,166,255,0.35)] bg-[#F4F8FB] dark:bg-[rgba(56,139,253,0.12)] p-3 text-[11px] space-y-1"><div className="flex items-center justify-between"><span className="font-semibold text-[#5C7690] dark:text-[#79c0ff]">Unified outreach bundle</span><span>{lead.outreachBundle.evidenceClaimIds?.length || 0} evidence links</span></div><p className="text-[#58524A] dark:text-[#c9d1d9]">{lead.outreachBundle.draft ? `Structured ${lead.outreachBundle.draft.channel} sequence ready.` : lead.outreachBundle.manualAsset ? `${lead.outreachBundle.manualAsset.title} ready for manual use.` : 'Strategy saved; asset still requires research.'}</p></div>}
                   {(lead.contactStrategy.researchNeeded?.length > 0 || lead.contactStrategy.risks?.length > 0) && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
                     {lead.contactStrategy.researchNeeded?.length > 0 && <div className="rounded-xl bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3"><span className="font-medium text-[#8A6427] dark:text-[#f2cc60] block mb-1">Research needed</span><ul className="list-disc pl-4 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.contactStrategy.researchNeeded.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul></div>}
                     {lead.contactStrategy.risks?.length > 0 && <div className="rounded-xl bg-[#F5E9E5] dark:bg-[rgba(248,81,73,0.12)] p-3"><span className="font-medium text-[#8A4B3C] dark:text-[#ffaba5] block mb-1">Risks</span><ul className="list-disc pl-4 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.contactStrategy.risks.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul></div>}
@@ -1678,6 +2025,12 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   </div>
                 )}
 
+                {emailDomainMismatch && (
+                  <div className="rounded-xl border border-[#E3A39A] bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.12)] p-3 text-[11px] text-[#8A4B3C] dark:text-[#ffaba5]">
+                    <strong>Identity mismatch:</strong> {observedEmail} does not belong to the observed website domain {websiteHost}. It is retained as raw evidence only and is excluded from contact routes and outreach.
+                  </div>
+                )}
+
                 {contactResearch.length > 0 ? (
                   <div className="space-y-2">
                     {contactResearch.map((record, index) => (
@@ -1703,7 +2056,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 {contactDiscovery && (contactDiscovery.emails?.length > 0 || contactDiscovery.phones?.length > 0 || contactDiscovery.contactPages?.length > 0 || contactDiscovery.contactForms?.length > 0 || contactDiscovery.whatsappLinks?.length > 0) && (
                   <div className="space-y-1.5 text-[11px]">
                     <span className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Evidence links and observed values</span>
-                    {[...(contactDiscovery.emails || []), ...(contactDiscovery.phones || [])].slice(0, 6).map((item, index) => <p key={`${item.kind}-${item.value}-${index}`} className="text-[#8C8478] dark:text-[#8b949e] break-all"><strong className="capitalize">{item.kind}</strong>: {item.value} · {item.match.replace('_', ' ')} · {item.sourceUrl}</p>)}
+                    {[...(contactDiscovery.emails || []), ...(contactDiscovery.phones || [])].slice(0, 6).map((item, index) => <p key={`${item.kind}-${item.value}-${index}`} className="text-[#8C8478] dark:text-[#8b949e] break-all"><strong className="capitalize">{item.kind}</strong>: {item.value} · {String(item.match || 'unknown').replace('_', ' ')} · {item.sourceUrl}</p>)}
                     {[...(contactDiscovery.contactPages || []), ...(contactDiscovery.contactForms || []), ...(contactDiscovery.whatsappLinks || [])].slice(0, 6).map((url, index) => <a key={`${url}-${index}`} href={url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-[#5C7690] dark:text-[#79c0ff] hover:underline break-all"><ExternalLink className="h-3 w-3 shrink-0" />{url}</a>)}
                   </div>
                 )}
@@ -1718,7 +2071,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   <span className="rounded-full px-2.5 py-1 text-[10.5px] bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.12)] text-[#5C7690] dark:text-[#79c0ff]">{socialProfiles.length} scraped</span>
                 </div>
                 <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">{candidateSocialLinks.length ? `${candidateSocialLinks.length} non-Instagram candidate link${candidateSocialLinks.length === 1 ? '' : 's'} found; ${socialProfiles.length ? 'the selected profile result is shown below.' : 'none has returned data yet.'}` : 'No non-Instagram social links were discovered for this lead.'}</p>
-                {socialProfiles.length > 0 && <div className="space-y-2">{socialProfiles.map((profile, index) => <div key={`${profile.platform}-${profile.handle || index}`} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 text-[11px]"><div className="flex items-center justify-between gap-2 flex-wrap"><span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] capitalize">{profile.platform} {profile.handle ? `· ${profile.handle}` : ''}</span><span className="capitalize text-[#5C7690] dark:text-[#79c0ff]">{profile.identityStatus || 'unverified'} · {profile.identityConfidence ?? 0}% match</span></div><div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[#58524A] dark:text-[#c9d1d9]"><span>Source: <strong>{profile.dataSource === 'lobstr' ? 'Lobstr.io' : profile.dataSource}</strong></span>{profile.followerCount != null && <span>Followers: <strong>{profile.followerCount.toLocaleString()}</strong></span>}{profile.linkedWebsiteOrContact && <a href={profile.linkedWebsiteOrContact} target="_blank" rel="noreferrer" className="text-[#5C7690] dark:text-[#79c0ff] hover:underline">Profile/site link</a>}</div>{profile.identityEvidence?.length ? <p className="mt-1.5 text-[#8C8478] dark:text-[#8b949e]">{profile.identityEvidence.join(' ')}</p> : null}</div>)}</div>}
+                {socialProfiles.length > 0 && <div className="space-y-2">{socialProfiles.map((profile, index) => <div key={`${profile.platform}-${profile.handle || index}`} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 text-[11px]"><div className="flex items-center justify-between gap-2 flex-wrap"><span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] capitalize">{profile.platform} {profile.handle ? `· ${profile.handle}` : ''}</span><span className="capitalize text-[#5C7690] dark:text-[#79c0ff]">{profile.identityStatus || 'unverified'} · {profile.identityConfidence ?? 0}% match</span></div><div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[#58524A] dark:text-[#c9d1d9]"><span>Source: <strong>{profile.dataSource === 'lobstr' ? 'Lobstr.io' : profile.dataSource}</strong></span>{profile.followerCount != null && <span>Followers: <strong>{Number(profile.followerCount).toLocaleString()}</strong></span>}{profile.linkedWebsiteOrContact && <a href={profile.linkedWebsiteOrContact} target="_blank" rel="noreferrer" className="text-[#5C7690] dark:text-[#79c0ff] hover:underline">Profile/site link</a>}</div>{profile.identityEvidence?.length ? <p className="mt-1.5 text-[#8C8478] dark:text-[#8b949e]">{profile.identityEvidence.join(' ')}</p> : null}</div>)}</div>}
               </div>
 
               {/* Canonical Truth Claims */}
@@ -1802,7 +2155,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       </div>
                     ) : <p className="mt-1 text-[10px] text-[#8C8478]">No provider charges recorded for this lead.</p>}
                   </div>
-                  {reviewPacket.temporal?.triggers?.length > 0 && <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 space-y-1.5"><span className="font-semibold text-[#8A6427] dark:text-[#f2cc60]">Changes detected</span>{reviewPacket.temporal.triggers.map((trigger: any, index: number) => <div key={`${trigger.id || trigger.predicate || 'trigger'}-${index}`} className="text-[11px] text-[#58524A] dark:text-[#c9d1d9]">{trigger.message || trigger.description || `${trigger.predicate || 'Evidence'} changed`}{trigger.oldValue != null || trigger.newValue != null ? ` · ${String(trigger.oldValue ?? 'unknown')} → ${String(trigger.newValue ?? 'unknown')}` : ''}</div>)}</div>}
+                  {reviewPacket.temporal?.triggers?.length > 0 && <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 space-y-1.5"><span className="font-semibold text-[#8A6427] dark:text-[#f2cc60]">Changes detected</span>{reviewPacket.temporal.triggers.map((trigger: any, index: number) => <div key={`${trigger.id || 'trigger'}-${index}`} className="text-[11px] text-[#58524A] dark:text-[#c9d1d9]"><strong>{String(trigger.type || 'evidence change').replace(/_/g, ' ')}</strong>{` · ${JSON.stringify(trigger.previousValue)} → ${JSON.stringify(trigger.currentValue)}`}<div className="text-[#8C8478] mt-0.5">Detected {trigger.detectedAt ? new Date(trigger.detectedAt).toLocaleString() : 'unknown'} · expires {trigger.expiresAt ? new Date(trigger.expiresAt).toLocaleDateString() : 'unknown'} · {trigger.status || 'active'}</div>{trigger.evidence?.length ? <div className="mt-0.5">{trigger.evidence.join(' ')}</div> : null}</div>)}</div>}
                   <div className="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar">
                     {(reviewPacket.statusTransitions || []).slice(-8).reverse().map((transition: any, index: number) => (
                       <div key={`${transition.changedAt}-${index}`} className="flex items-center justify-between gap-3 text-[11px] border-b border-[#F0EBE0] dark:border-[#30363d] pb-1.5">
@@ -1840,7 +2193,14 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            {lead.status === 'awaiting_approval' && (
+            <button
+              type="button"
+              onClick={handleModalClose}
+              className="px-4 py-1.5 rounded-xl text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9] bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] hover:bg-[#F2EFE8] dark:hover:bg-[#30363d] transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+            {['awaiting_approval', 'verification_required', 'qualified_no_contact', 'nurture'].includes(lead.status) && (
               <>
                 <input
                   value={rejectionReason}
@@ -1874,7 +2234,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 >
                   {actionBusy ? 'Processing…' : 'Reject lead'}
                 </button>
-                <button
+                {lead.status === 'awaiting_approval' && <button
                   onClick={async () => {
                     if (isSynthetic || actionBusy) return;
                     setActionBusy(true);
@@ -1903,8 +2263,31 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   }`}
                 >
                   {actionBusy ? 'Approving…' : 'Approve Outreach'}
-                </button>
+                </button>}
               </>
+            )}
+
+            {onQueueForReview && hasColdEmailRouteForUi(lead) && ['verification_required', 'qualified_no_contact', 'nurture'].includes(lead.status) && (
+              <button
+                type="button"
+                disabled={actionBusy || isSynthetic}
+                onClick={async () => {
+                  if (actionBusy || isSynthetic) return;
+                  setActionBusy(true);
+                  setActionError(null);
+                  try {
+                    await onQueueForReview(lead.id);
+                  } catch (err: any) {
+                    setActionError(err?.message || 'Could not queue this lead for operator review.');
+                  } finally {
+                    setActionBusy(false);
+                  }
+                }}
+                className="px-4 py-1.5 rounded-xl text-[12px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors disabled:opacity-50"
+              >
+                <ClipboardCheck className="h-3.5 w-3.5 inline mr-1" />
+                {actionBusy ? 'Queuing…' : 'Queue for operator review'}
+              </button>
             )}
 
             {lead.status === 'approved' && (

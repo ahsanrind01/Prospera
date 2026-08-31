@@ -6,12 +6,12 @@ import {
   approveAndLaunchCampaign,
   pauseCampaign,
   dispatchCampaignBatch,
-} from '../../lib/campaigns/reactivationCampaigner';
-import { logger } from '../../lib/logger';
+} from '../services/campaigns/reactivationCampaigner';
+import { logger } from '../../lib/core/logger';
 
 export const campaignsRouter = Router();
 
-campaignsRouter.get('/api/clients/:clientId/campaigns', async (req: Request, res: Response) => {
+campaignsRouter.get('/clients/:clientId/campaigns', async (req: Request, res: Response) => {
   const { clientId } = req.params;
   try {
     const list = await db.listCampaigns(clientId);
@@ -22,7 +22,7 @@ campaignsRouter.get('/api/clients/:clientId/campaigns', async (req: Request, res
   }
 });
 
-campaignsRouter.post('/api/clients/:clientId/campaigns', async (req: Request, res: Response) => {
+campaignsRouter.post('/clients/:clientId/campaigns', async (req: Request, res: Response) => {
   const { clientId } = req.params;
   const { name, kind, templateName, templateLanguage, templateVariables, segmentDefinition, dailySendCap } = req.body;
 
@@ -48,7 +48,7 @@ campaignsRouter.post('/api/clients/:clientId/campaigns', async (req: Request, re
   }
 });
 
-campaignsRouter.get('/api/clients/:clientId/campaigns/:id', async (req: Request, res: Response) => {
+campaignsRouter.get('/clients/:clientId/campaigns/:id', async (req: Request, res: Response) => {
   const { clientId, id } = req.params;
   try {
     const campaign = await db.getCampaign(clientId, id);
@@ -61,7 +61,7 @@ campaignsRouter.get('/api/clients/:clientId/campaigns/:id', async (req: Request,
   }
 });
 
-campaignsRouter.post('/api/clients/:clientId/campaigns/:id/dry-run', async (req: Request, res: Response) => {
+campaignsRouter.post('/clients/:clientId/campaigns/:id/dry-run', async (req: Request, res: Response) => {
   const { clientId, id } = req.params;
   try {
     const preview = await runCampaignDryRun(clientId, id);
@@ -72,7 +72,7 @@ campaignsRouter.post('/api/clients/:clientId/campaigns/:id/dry-run', async (req:
   }
 });
 
-campaignsRouter.post('/api/clients/:clientId/campaigns/:id/approve', async (req: Request, res: Response) => {
+campaignsRouter.post('/clients/:clientId/campaigns/:id/approve', async (req: Request, res: Response) => {
   const { clientId, id } = req.params;
   const { approvedBy } = req.body;
   if (typeof approvedBy !== 'string' || !approvedBy.trim()) return res.status(400).json({ error: 'approvedBy is required' });
@@ -86,7 +86,7 @@ campaignsRouter.post('/api/clients/:clientId/campaigns/:id/approve', async (req:
   }
 });
 
-campaignsRouter.post('/api/clients/:clientId/campaigns/:id/pause', async (req: Request, res: Response) => {
+campaignsRouter.post('/clients/:clientId/campaigns/:id/pause', async (req: Request, res: Response) => {
   const { clientId, id } = req.params;
   try {
     const updated = await pauseCampaign(clientId, id);
@@ -97,7 +97,7 @@ campaignsRouter.post('/api/clients/:clientId/campaigns/:id/pause', async (req: R
   }
 });
 
-campaignsRouter.post('/api/clients/:clientId/campaigns/:id/dispatch', async (req: Request, res: Response) => {
+campaignsRouter.post('/clients/:clientId/campaigns/:id/dispatch', async (req: Request, res: Response) => {
   const { clientId, id } = req.params;
   const { batchSize = 25 } = req.body;
 

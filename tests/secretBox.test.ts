@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { encryptSecret, decryptSecret, redactSecret } from '../lib/crypto/secretBox';
+import { encryptSecret, decryptSecret, redactSecret } from '../server/services/crypto/secretBox';
 
 export async function testSecretBox() {
   console.log('Testing SecretBox AES-256-GCM encryption & decryption...');

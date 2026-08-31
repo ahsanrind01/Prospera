@@ -17,6 +17,17 @@ export interface AdLibraryLookupResult {
   snapshotUrls: string[];
   source: Extract<HarvestedSignal['source'], 'apify_ad_library' | 'meta_ad_library_api'>;
   observedAt: string;
+  skipReason?: string;
+  nextReviewAt?: string | null;
+  bucketUsed?: string | null;
+  experimentSampled?: boolean;
+  actualCostUsd?: number | null;
+  provenance?: {
+    actorId?: string;
+    runId?: string | null;
+    query?: string;
+    country?: string;
+  };
 }
 
 /** An advertiser surfaced by keyword discovery (drives `ai_agent` mode). */
@@ -27,6 +38,10 @@ export interface AdvertiserCandidate {
   landingUrls: string[];
   activeAdCount: number;
   adTexts: string[];
+  city?: string | null;
+  country?: string | null;
+  actualCostUsd?: number | null;
+  observedAt?: string;
 }
 
 /** Authoritative Google Places (New) verification, replacing Apify estimates. */

@@ -1,19 +1,19 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
-import { recomputeCalibration } from '../../lib/calibration/recomputeCalibration';
-import { applyReport, getActiveWeights, rejectCalibrationReport } from '../../lib/calibration/weightOverrides';
+import { recomputeCalibration } from '../services/calibration/recomputeCalibration';
+import { applyReport, getActiveWeights, rejectCalibrationReport } from '../services/calibration/weightOverrides';
 import {
   proposeSnippetsFromMetrics,
   approveCaseStudySnippet,
   toggleCaseStudySnippet,
-} from '../../lib/caseStudies/caseStudyLibrary';
-import { logger } from '../../lib/logger';
+} from '../../agents/drafting';
+import { logger } from '../../lib/core/logger';
 
 export const calibrationRouter = Router();
 
 // --- Calibration Reports ---
 
-calibrationRouter.get('/api/calibration/reports', async (req: Request, res: Response) => {
+calibrationRouter.get('/calibration/reports', async (req: Request, res: Response) => {
   try {
     const { status } = req.query;
     const reports = await db.listCalibrationReports(status as string | undefined);
@@ -24,7 +24,7 @@ calibrationRouter.get('/api/calibration/reports', async (req: Request, res: Resp
   }
 });
 
-calibrationRouter.post('/api/calibration/recompute', async (req: Request, res: Response) => {
+calibrationRouter.post('/calibration/recompute', async (req: Request, res: Response) => {
   try {
     const { windowDays, windowStart, windowEnd } = req.body;
     const report = await recomputeCalibration({
@@ -39,7 +39,7 @@ calibrationRouter.post('/api/calibration/recompute', async (req: Request, res: R
   }
 });
 
-calibrationRouter.get('/api/calibration/reports/:id', async (req: Request, res: Response) => {
+calibrationRouter.get('/calibration/reports/:id', async (req: Request, res: Response) => {
   try {
     const report = await db.getCalibrationReport(req.params.id);
     if (!report) return res.status(404).json({ error: 'Calibration report not found' });
@@ -50,7 +50,7 @@ calibrationRouter.get('/api/calibration/reports/:id', async (req: Request, res: 
   }
 });
 
-calibrationRouter.post('/api/calibration/reports/:id/apply', async (req: Request, res: Response) => {
+calibrationRouter.post('/calibration/reports/:id/apply', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { appliedBy, acceptedSignalTypes } = req.body;
 
@@ -66,7 +66,7 @@ calibrationRouter.post('/api/calibration/reports/:id/apply', async (req: Request
   }
 });
 
-calibrationRouter.post('/api/calibration/reports/:id/reject', async (req: Request, res: Response) => {
+calibrationRouter.post('/calibration/reports/:id/reject', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { rejectedBy = 'operator' } = req.body;
 
@@ -79,7 +79,7 @@ calibrationRouter.post('/api/calibration/reports/:id/reject', async (req: Reques
   }
 });
 
-calibrationRouter.get('/api/calibration/weights', async (req: Request, res: Response) => {
+calibrationRouter.get('/calibration/weights', async (req: Request, res: Response) => {
   try {
     const weights = await getActiveWeights();
     return res.json(weights);
@@ -91,7 +91,7 @@ calibrationRouter.get('/api/calibration/weights', async (req: Request, res: Resp
 
 // --- Case Study Snippets ---
 
-calibrationRouter.get('/api/case-studies', async (req: Request, res: Response) => {
+calibrationRouter.get('/case-studies', async (req: Request, res: Response) => {
   const { category, city, activeOnly } = req.query;
   try {
     const list = await db.listCaseStudySnippets({
@@ -106,7 +106,7 @@ calibrationRouter.get('/api/case-studies', async (req: Request, res: Response) =
   }
 });
 
-calibrationRouter.post('/api/case-studies/generate', async (req: Request, res: Response) => {
+calibrationRouter.post('/case-studies/generate', async (req: Request, res: Response) => {
   try {
     const proposed = await proposeSnippetsFromMetrics({ clientId: req.body?.clientId, from: req.body?.from, to: req.body?.to });
     return res.status(201).json(proposed);
@@ -116,7 +116,7 @@ calibrationRouter.post('/api/case-studies/generate', async (req: Request, res: R
   }
 });
 
-calibrationRouter.post('/api/case-studies/:id/approve', async (req: Request, res: Response) => {
+calibrationRouter.post('/case-studies/:id/approve', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { approvedBy } = req.body;
   if (typeof approvedBy !== 'string' || !approvedBy.trim()) return res.status(400).json({ error: 'approvedBy is required' });
@@ -131,7 +131,7 @@ calibrationRouter.post('/api/case-studies/:id/approve', async (req: Request, res
   }
 });
 
-calibrationRouter.post('/api/case-studies/:id/toggle', async (req: Request, res: Response) => {
+calibrationRouter.post('/case-studies/:id/toggle', async (req: Request, res: Response) => {
   const { id } = req.params;
   const { isActive } = req.body;
 

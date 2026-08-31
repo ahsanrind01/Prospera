@@ -19,6 +19,14 @@ import {
   ToggleLeft,
   ToggleRight,
   HelpCircle,
+  PhoneCall,
+  Code,
+  Radio,
+  Play,
+  Copy,
+  Check,
+  Send,
+  Loader2,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
 import { ClientRecord, ClientServiceRecord } from '../../types';
@@ -41,9 +49,17 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
   const [approvedDrafts, setApprovedDrafts] = useState(0);
   const [groundingViolations, setGroundingViolations] = useState(0);
   const [activeTab, setActiveTab] = useState<
-    'conversations' | 'approvals' | 'knowledge' | 'services' | 'bookings' | 'roi'
+    'conversations' | 'approvals' | 'knowledge' | 'services' | 'bookings' | 'roi' | 'delivery'
   >('conversations');
   const [loading, setLoading] = useState(true);
+
+  // Delivery Simulator state
+  const [simType, setSimType] = useState<'missed_call' | 'web_chat' | 'after_hours'>('missed_call');
+  const [simCallerPhone, setSimCallerPhone] = useState('+15125550199');
+  const [simChatMessage, setSimChatMessage] = useState('Hi! Do you have any openings for a consultation this Friday?');
+  const [simBusy, setSimBusy] = useState(false);
+  const [simResult, setSimResult] = useState<any>(null);
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
 
   // New Service Form
   const [isAddingService, setIsAddingService] = useState(false);
@@ -314,6 +330,18 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
           <TrendingUp className="w-4 h-4" />
           Monthly ROI Report
         </button>
+
+        <button
+          onClick={() => setActiveTab('delivery')}
+          className={`px-4 py-2 rounded-xl transition flex items-center gap-1.5 ${
+            activeTab === 'delivery'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 border border-slate-200 dark:border-slate-800'
+          }`}
+        >
+          <PhoneCall className="w-4 h-4" />
+          Delivery &amp; Recovery Adapters
+        </button>
       </div>
 
       {/* Tab Content */}
@@ -323,6 +351,251 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
         {activeTab === 'knowledge' && <KnowledgeEditor clientId={clientId} />}
         {activeTab === 'bookings' && <BookingCalendar clientId={clientId} />}
         {activeTab === 'roi' && <ClientRoiReport clientId={clientId} clientName={client.businessName} />}
+
+        {activeTab === 'delivery' && (
+          <div className="space-y-6">
+            {/* Header */}
+            <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <PhoneCall className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                US/UK Delivery &amp; Inbound Recovery Adapters (§9, §18)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Automated multi-channel adapters capturing missed calls, website chats, and after-hours web enquiries.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+              {/* 1. Missed-Call SMS Text-Back */}
+              <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 flex flex-col justify-between">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5" /> Missed-Call SMS
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                      Active
+                    </span>
+                  </div>
+                  <h4 className="font-semibold text-sm text-slate-900 dark:text-white">Auto SMS Recovery</h4>
+                  <p className="text-xs text-slate-500">
+                    Immediately texts callers when a phone call goes unanswered or busy, offering calendar booking links.
+                  </p>
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] space-y-1">
+                    <span className="text-slate-400 block font-semibold">Auto-Response Template:</span>
+                    <p className="italic text-slate-700 dark:text-slate-300">
+                      "Hi! Sorry we missed your call at {client.businessName}. How can we help you today? Reply here or book online."
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <span>Inbound Webhook: <code>/api/delivery/missed-call</code></span>
+                </div>
+              </div>
+
+              {/* 2. Web Chat Concierge Widget */}
+              <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 flex flex-col justify-between">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400 flex items-center gap-1.5">
+                      <Code className="w-3.5 h-3.5" /> Web Concierge
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
+                      Ready
+                    </span>
+                  </div>
+                  <h4 className="font-semibold text-sm text-slate-900 dark:text-white">Embeddable Live Chat</h4>
+                  <p className="text-xs text-slate-500">
+                    AI chat assistant grounded in {knowledgeCount} knowledge items, qualifying leads directly on the client's site.
+                  </p>
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] space-y-1.5">
+                    <span className="text-slate-400 block font-semibold">HTML Embed Snippet:</span>
+                    <code className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 break-all block">
+                      &lt;script src="https://cdn.prospera.ai/widget.js" data-client="{clientId}" defer&gt;&lt;/script&gt;
+                    </code>
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(`<script src="https://cdn.prospera.ai/widget.js" data-client="${clientId}" defer></script>`);
+                        setCopiedSnippet(true);
+                        setTimeout(() => setCopiedSnippet(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-indigo-600 hover:text-indigo-800 mt-1"
+                    >
+                      {copiedSnippet ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                      {copiedSnippet ? 'Copied to Clipboard!' : 'Copy Script Tag'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <span>Chat Endpoint: <code>/api/delivery/chat-message</code></span>
+                </div>
+              </div>
+
+              {/* 3. After-Hours Form Intake */}
+              <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 flex flex-col justify-between">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5" /> After-Hours Form
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
+                      9:00 AM Queue
+                    </span>
+                  </div>
+                  <h4 className="font-semibold text-sm text-slate-900 dark:text-white">Next-Morning Dispatch</h4>
+                  <p className="text-xs text-slate-500">
+                    Captures overnight form inquiries and queues them for high-priority 9:00 AM local callback/SMS delivery.
+                  </p>
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] space-y-1">
+                    <span className="text-slate-400 block font-semibold">Priority Callback Window:</span>
+                    <p className="text-slate-700 dark:text-slate-300 font-medium">
+                      09:00 AM - 10:00 AM Local Time ({client.city || 'Austin, TX'})
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <span>Form Endpoint: <code>/api/delivery/after-hours</code></span>
+                </div>
+              </div>
+            </div>
+
+            {/* Delivery Adapter Simulator */}
+            <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div>
+                  <h4 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                    <Play className="w-4 h-4 text-emerald-600" />
+                    Delivery Adapter Test Simulator
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Simulate an inbound trigger (missed call or website chat) to test end-to-end adapter responses.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setSimType('missed_call')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                      simType === 'missed_call'
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Missed Call Test
+                  </button>
+                  <button
+                    onClick={() => setSimType('web_chat')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                      simType === 'web_chat'
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Web Chat Test
+                  </button>
+                  <button
+                    onClick={() => setSimType('after_hours')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${simType === 'after_hours' ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'}`}
+                  >
+                    After-Hours Test
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-3">
+                  {simType === 'missed_call' ? (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Prospect Caller Phone Number:
+                      </label>
+                      <input
+                        type="text"
+                        value={simCallerPhone}
+                        onChange={(e) => setSimCallerPhone(e.target.value)}
+                        className="w-full text-xs px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Website Visitor Chat Query:
+                      </label>
+                      <textarea
+                        value={simChatMessage}
+                        onChange={(e) => setSimChatMessage(e.target.value)}
+                        rows={3}
+                        className="w-full text-xs px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl"
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    disabled={simBusy}
+                    onClick={async () => {
+                      setSimBusy(true);
+                      setSimResult(null);
+                      try {
+                        let res: any;
+                        if (simType === 'missed_call') {
+                          res = await apiClient.post('/api/delivery/missed-call', {
+                            clientId,
+                            callerPhone: simCallerPhone,
+                            businessPhone: '+15125550000',
+                            callSid: `sim_${Date.now()}`,
+                            callDurationSeconds: 0,
+                          });
+                        } else if (simType === 'web_chat') {
+                          res = await apiClient.post('/api/delivery/chat-message', {
+                            clientId,
+                            visitorId: `sim_${Date.now()}`,
+                            messageText: simChatMessage,
+                          });
+                        } else {
+                          res = await apiClient.post('/api/delivery/after-hours', {
+                            clientId,
+                            customerName: 'Simulator Visitor',
+                            customerContact: simCallerPhone,
+                            serviceRequested: 'Consultation',
+                            notes: simChatMessage,
+                          });
+                        }
+                        setSimResult(res);
+                      } catch (err: any) {
+                        setSimResult({ error: err?.message || 'Simulation request failed' });
+                      } finally {
+                        setSimBusy(false);
+                      }
+                    }}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-2 shadow-sm disabled:opacity-50"
+                  >
+                    {simBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                    Execute Simulator Request
+                  </button>
+                </div>
+
+                <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-xs space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">Simulator Output:</span>
+                    {simResult && <span className={`text-[10px] font-bold ${simResult.error ? 'text-rose-600' : 'text-emerald-600'}`}>{simResult.error ? 'Request failed' : 'Adapter response'}</span>}
+                  </div>
+                  {simResult ? (
+                    <pre className="p-3 bg-white dark:bg-slate-900 rounded-lg text-[11px] font-mono overflow-x-auto text-slate-800 dark:text-slate-200 border border-slate-100 dark:border-slate-800">
+                      {JSON.stringify(simResult, null, 2)}
+                    </pre>
+                  ) : (
+                    <p className="text-slate-400 py-6 text-center">
+                      Click "Execute Simulator Request" to test the live delivery adapter pipeline.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {activeTab === 'services' && (
           <div className="space-y-4">

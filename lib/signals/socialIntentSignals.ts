@@ -1,8 +1,8 @@
 import { ApifyClient } from 'apify-client';
-import { getApifyAccountTokens } from '../apifyClient';
-import { apifyBudgetTracker } from '../apifyBudgetTracker';
-import { safePromptData } from '../untrustedContent';
-import { logger } from '../logger';
+import { getApifyAccountTokens } from '../budget/apifyClient';
+import { apifyBudgetTracker } from '../budget/apifyBudgetTracker';
+import { safePromptData } from '../../agents/enrichment/lib/untrustedContent';
+import { logger } from '../core/logger';
 import { EnrichmentOutput, HarvestedSignal, LeadGenMode, RawLeadData } from '../../src/types';
 
 /**

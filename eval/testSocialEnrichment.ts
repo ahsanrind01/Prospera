@@ -6,13 +6,12 @@
 import dotenv from 'dotenv';
 import child_process from 'child_process';
 import { RawLeadData } from '../src/types';
-import { findSocialHandles, extractSocialHandlesFromUrl, scrapeInstagramProfile, scrapeFacebookPage } from '../lib/apifySocialClient';
-import { scrapeInstagramProfileLocal } from '../lib/instaloaderClient';
+import { findSocialHandles, extractSocialHandlesFromUrl, scrapeInstagramProfile, scrapeFacebookPage } from '../agents/socialEnrichment/lib/apifySocialClient';
+import { scrapeInstagramProfileLocal } from '../agents/socialEnrichment/lib/instaloaderClient';
 import { enrichLeadWithApifySocial } from '../agents/socialEnrichment';
-import { expandCategoryToQueries } from '../lib/categoryExpansion';
-import { getCitySubAreas } from '../lib/geoCoverage';
+import { expandCategoryToQueries, getCitySubAreas } from '../agents/finder';
 import { calculateEvidenceConfidence } from '../agents/scoring';
-import { apifyBudgetTracker } from '../lib/apifyBudgetTracker';
+import { apifyBudgetTracker } from '../lib/budget/apifyBudgetTracker';
 
 dotenv.config();
 

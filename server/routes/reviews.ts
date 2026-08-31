@@ -1,14 +1,14 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
-import { queueReviewRequest } from '../../lib/reviews/reviewRequestEngine';
-import { draftReviewResponse, approveReviewResponse, rejectReviewResponse } from '../../lib/reviews/reviewResponseDrafter';
-import { logger } from '../../lib/logger';
+import { queueReviewRequest } from '../services/reviews/reviewRequestEngine';
+import { draftReviewResponse, approveReviewResponse, rejectReviewResponse } from '../services/reviews/reviewResponseDrafter';
+import { logger } from '../../lib/core/logger';
 
 export const reviewsRouter = Router();
 
 // --- Review Requests ---
 
-reviewsRouter.get('/api/clients/:clientId/reviews/requests', async (req: Request, res: Response) => {
+reviewsRouter.get('/clients/:clientId/reviews/requests', async (req: Request, res: Response) => {
   const { clientId } = req.params;
   try {
     const list = await db.listReviewRequests(clientId);
@@ -19,7 +19,7 @@ reviewsRouter.get('/api/clients/:clientId/reviews/requests', async (req: Request
   }
 });
 
-reviewsRouter.post('/api/clients/:clientId/reviews/requests/trigger', async (req: Request, res: Response) => {
+reviewsRouter.post('/clients/:clientId/reviews/requests/trigger', async (req: Request, res: Response) => {
   const { clientId } = req.params;
   const { bookingId, customerPhone, customerName } = req.body;
 
@@ -46,7 +46,7 @@ reviewsRouter.post('/api/clients/:clientId/reviews/requests/trigger', async (req
 
 // --- Review Responses ---
 
-reviewsRouter.get('/api/clients/:clientId/reviews/responses', async (req: Request, res: Response) => {
+reviewsRouter.get('/clients/:clientId/reviews/responses', async (req: Request, res: Response) => {
   const { clientId } = req.params;
   const { status } = req.query;
   try {
@@ -58,7 +58,7 @@ reviewsRouter.get('/api/clients/:clientId/reviews/responses', async (req: Reques
   }
 });
 
-reviewsRouter.post('/api/clients/:clientId/reviews/responses/draft', async (req: Request, res: Response) => {
+reviewsRouter.post('/clients/:clientId/reviews/responses/draft', async (req: Request, res: Response) => {
   const { clientId } = req.params;
   const { reviewRating, reviewText, externalReviewId } = req.body;
 
@@ -80,7 +80,7 @@ reviewsRouter.post('/api/clients/:clientId/reviews/responses/draft', async (req:
   }
 });
 
-reviewsRouter.post('/api/clients/:clientId/reviews/responses/:id/approve', async (req: Request, res: Response) => {
+reviewsRouter.post('/clients/:clientId/reviews/responses/:id/approve', async (req: Request, res: Response) => {
   const { clientId, id } = req.params;
   const { approvedBy } = req.body;
   if (typeof approvedBy !== 'string' || !approvedBy.trim()) return res.status(400).json({ error: 'approvedBy is required' });
@@ -95,7 +95,7 @@ reviewsRouter.post('/api/clients/:clientId/reviews/responses/:id/approve', async
   }
 });
 
-reviewsRouter.post('/api/clients/:clientId/reviews/responses/:id/reject', async (req: Request, res: Response) => {
+reviewsRouter.post('/clients/:clientId/reviews/responses/:id/reject', async (req: Request, res: Response) => {
   const { clientId, id } = req.params;
 
   try {

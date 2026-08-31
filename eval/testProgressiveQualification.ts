@@ -4,7 +4,7 @@ import {
   evaluateCandidateYield,
   shouldPerformDeepVisualAudit,
   canDraftLead,
-} from '../lib/progressiveQualification';
+} from '../agents/finder/lib/progressiveQualification';
 import {
   RawLeadData,
   EnrichmentOutput,

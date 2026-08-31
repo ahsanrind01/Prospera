@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { logger } from '../lib/logger';
-import { beginAgentTelemetry, finishAgentTelemetry, runInAgentTelemetryContext } from '../lib/agentTelemetry';
+import { logger } from '../lib/core/logger';
+import { beginAgentTelemetry, finishAgentTelemetry, runInAgentTelemetryContext } from '../lib/telemetry/agentTelemetry';
 
 export interface RetryOptions<T> {
   agentName: string;

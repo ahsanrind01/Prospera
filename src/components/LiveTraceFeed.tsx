@@ -13,6 +13,7 @@ import {
   Send,
   Radio,
   Activity,
+  Mail,
 } from 'lucide-react';
 import { TraceEvent, AgentRole } from '../types';
 
@@ -87,6 +88,12 @@ const AGENT_CONFIG: Record<
     text: 'text-[#8c6a3b]',
     badge: 'bg-[#F3ECDC] text-[#8C6A3B]',
     icon: Activity,
+  },
+  email_search: {
+    name: 'Email Search',
+    text: 'text-[#5b6f8b]',
+    badge: 'bg-[#EAF0F8] text-[#5B6F8B]',
+    icon: Mail,
   },
 };
 

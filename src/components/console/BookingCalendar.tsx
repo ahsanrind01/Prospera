@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
 import { BookingRecord } from '../../types';
+import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 
 interface BookingCalendarProps {
   clientId: string;
@@ -22,6 +23,7 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
   const [loading, setLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [viewMode, setViewMode] = useState<'day' | 'list'>('day');
+  const isVisible = useDocumentVisibility();
 
   const fetchBookings = async () => {
     setLoading(true);
@@ -36,10 +38,11 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
   };
 
   useEffect(() => {
+    if (!isVisible) return;
     fetchBookings();
     const interval = setInterval(fetchBookings, 10000);
     return () => clearInterval(interval);
-  }, [clientId]);
+  }, [clientId, isVisible]);
 
   const handleConfirm = async (id: string) => {
     try {

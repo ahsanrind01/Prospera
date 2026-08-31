@@ -1,5 +1,6 @@
 import { CohortBenchmark, EnrichmentOutput, HarvestedSignal, PublicReviewSnippet } from '../../src/types';
 import { PlaceVerification } from './types';
+import { hasSufficientReviewEvidence } from '../../server/services/reviews/reviewIntelligence';
 
 /**
  * Stage 0 — free. Powers `reviews` mode. Consumes the existing
@@ -24,6 +25,8 @@ export interface ReviewSignalInput {
   reviewSnippets?: PublicReviewSnippet[];
   /** Chronological review-count history; the last two entries drive velocity. */
   temporalReviewCounts?: number[];
+  /** Review count from the free Maps/discovery payload. */
+  rawReviewCount?: number | null;
   /** Explicit override; otherwise derived from the newest review snippet. */
   daysSinceLastReview?: number | null;
   sourceUrl?: string | null;
@@ -36,13 +39,23 @@ function resolveRating(input: ReviewSignalInput): number | null {
 
 function resolveReviewCount(input: ReviewSignalInput): number {
   if (typeof input.place?.userRatingCount === 'number') return input.place.userRatingCount;
+  if (typeof input.rawReviewCount === 'number') return input.rawReviewCount;
   return input.enrichment.reviewIntelligence?.reviewCount ?? 0;
 }
 
 function sortedSnippetsNewestFirst(snippets: PublicReviewSnippet[]): PublicReviewSnippet[] {
-  return [...snippets]
-    .filter((snippet) => snippet.publishedAt && !Number.isNaN(Date.parse(snippet.publishedAt)))
-    .sort((a, b) => Date.parse(b.publishedAt as string) - Date.parse(a.publishedAt as string));
+  const timestamp = (value?: string | null): number | null => {
+    if (!value) return null;
+    const normalized = value.trim().replace(/^(edited|updated)\s+/i, '');
+    const absolute = Date.parse(normalized);
+    if (Number.isFinite(absolute)) return absolute;
+    const relative = normalized.toLowerCase().match(/^(\d+|a|an)\s+(year|month|week|day|hour)s?\s+ago$/);
+    if (!relative) return null;
+    const amount = relative[1] === 'a' || relative[1] === 'an' ? 1 : Number(relative[1]);
+    const days: Record<string, number> = { year: 365, month: 30, week: 7, day: 1, hour: 1 / 24 };
+    return Date.now() - amount * days[relative[2]] * 86400000;
+  };
+  return [...snippets].sort((a, b) => (timestamp(b.publishedAt) ?? 0) - (timestamp(a.publishedAt) ?? 0));
 }
 
 function deriveDaysSinceLastReview(input: ReviewSignalInput): number | null {
@@ -50,7 +63,14 @@ function deriveDaysSinceLastReview(input: ReviewSignalInput): number | null {
   const sorted = sortedSnippetsNewestFirst(input.reviewSnippets || []);
   const newest = sorted[0]?.publishedAt;
   if (!newest) return null;
-  return Math.floor((Date.now() - Date.parse(newest)) / 86400000);
+  const normalized = newest.trim().replace(/^(edited|updated)\s+/i, '');
+  const absolute = Date.parse(normalized);
+  if (Number.isFinite(absolute)) return Math.floor((Date.now() - absolute) / 86400000);
+  const relative = normalized.toLowerCase().match(/^(\d+|a|an)\s+(year|month|week|day|hour)s?\s+ago$/);
+  if (!relative) return null;
+  const amount = relative[1] === 'a' || relative[1] === 'an' ? 1 : Number(relative[1]);
+  const days: Record<string, number> = { year: 365, month: 30, week: 7, day: 1, hour: 1 / 24 };
+  return Math.floor(amount * days[relative[2]]);
 }
 
 export function detectReviewSignals(input: ReviewSignalInput): HarvestedSignal[] {
@@ -76,15 +96,49 @@ export function detectReviewSignals(input: ReviewSignalInput): HarvestedSignal[]
 
   // unanswered_negative_reviews
   const unansweredNegative = reviewIntel?.unansweredNegativeReviewCount ?? 0;
-  if (unansweredNegative >= 3) {
+  if (hasSufficientReviewEvidence(reviewIntel) && unansweredNegative >= 3) {
     signals.push({ kind: 'pain', type: 'unanswered_negative_reviews', strength: 'strong', weight: 30, detail: `${unansweredNegative} negative reviews have no owner response.`, value: { unansweredNegativeReviewCount: unansweredNegative }, source: 'apify_maps', sourceUrl, observedAt, corroborated: false });
   }
 
-  // unanswered_phone is a customer-reported missed-call problem, not an
-  // owner-response problem. Keep it as a distinct gate-driving signal.
-  const unansweredPhone = reviewIntel?.themes?.find((theme) => theme.theme === 'unanswered_phone')?.count ?? 0;
-  if (unansweredPhone > 0) {
-    signals.push({ kind: 'pain', type: 'unanswered_phone', strength: unansweredPhone >= 3 ? 'strong' : 'medium', weight: unansweredPhone >= 3 ? 35 : 25, detail: `${unansweredPhone} public review${unansweredPhone === 1 ? '' : 's'} mention unanswered calls, voicemail, or difficulty reaching the business.`, value: { unansweredPhoneReviewCount: unansweredPhone }, source: 'apify_maps', sourceUrl, observedAt, corroborated: false });
+  // customer_reported_unreachable (first-class signal with quote-level evidence)
+  // unanswered_phone preserved as backward-compatible alias.
+  const unreachableTheme = reviewIntel?.themes?.find(
+    (theme) => theme.theme === 'customer_reported_unreachable' || theme.theme === 'unanswered_phone'
+  );
+  const unreachableCount = unreachableTheme?.count ?? 0;
+  if (hasSufficientReviewEvidence(reviewIntel) && unreachableCount >= 2) {
+    const quotes = unreachableTheme?.quotes || [];
+    const topQuote = quotes[0]?.quotedText || unreachableTheme?.examples[0] || '';
+    signals.push({
+      kind: 'pain',
+      type: 'customer_reported_unreachable',
+      strength: unreachableCount >= 3 ? 'strong' : 'medium',
+      weight: unreachableCount >= 3 ? 45 : 30,
+      detail: `${unreachableCount} public review${unreachableCount === 1 ? '' : 's'} report unanswered calls, unreturned voicemails, or difficulty reaching the business: "${topQuote.slice(0, 100)}${topQuote.length > 100 ? '...' : ''}"`,
+      value: {
+        unreachableReviewCount: unreachableCount,
+        quotes,
+        topQuote,
+        reviewId: quotes[0]?.reviewId || null,
+        reviewUrl: quotes[0]?.reviewUrl || null,
+      },
+      source: 'apify_maps',
+      sourceUrl: quotes[0]?.reviewUrl || sourceUrl,
+      observedAt,
+      corroborated: false,
+    });
+    signals.push({
+      kind: 'pain',
+      type: 'unanswered_phone',
+      strength: unreachableCount >= 3 ? 'strong' : 'medium',
+      weight: unreachableCount >= 3 ? 35 : 20,
+      detail: `${unreachableCount} public review${unreachableCount === 1 ? '' : 's'} mention unanswered calls, voicemail, or difficulty reaching the business.`,
+      value: { unansweredPhoneReviewCount: unreachableCount, quotes },
+      source: 'apify_maps',
+      sourceUrl,
+      observedAt,
+      corroborated: false,
+    });
   }
 
   // rating_below_threshold
@@ -107,6 +161,23 @@ export function detectReviewSignals(input: ReviewSignalInput): HarvestedSignal[]
   const counts = (input.temporalReviewCounts || []).filter((n) => typeof n === 'number' && Number.isFinite(n));
   if (counts.length >= 2 && counts[counts.length - 1] > counts[counts.length - 2]) {
     signals.push({ kind: 'money', type: 'review_velocity_positive', strength: 'weak', weight: 15, detail: `Review count rose from ${counts[counts.length - 2]} to ${counts[counts.length - 1]} between snapshots.`, value: { previous: counts[counts.length - 2], current: counts[counts.length - 1] }, source: 'apify_maps', sourceUrl, observedAt, corroborated: false });
+  }
+
+  // high_review_volume (money) — high review volume as a proxy for demand/money.
+  const cohortMedian = (input.cohort.available && typeof input.cohort.medianReviewCount === 'number' && input.cohort.medianReviewCount > 0) ? input.cohort.medianReviewCount : 20;
+  if (reviewCount >= 100 || reviewCount > cohortMedian * 5) {
+    signals.push({
+      kind: 'money',
+      type: 'high_review_volume',
+      strength: reviewCount >= 300 ? 'strong' : 'medium',
+      weight: reviewCount >= 300 ? 40 : 30,
+      detail: `High review volume (${reviewCount}) indicates strong historical customer demand and likely revenue flow.`,
+      value: { reviewCount, cohortMedian },
+      source: input.place ? 'places_api' : 'apify_maps',
+      sourceUrl,
+      observedAt,
+      corroborated: false
+    });
   }
 
   return signals;

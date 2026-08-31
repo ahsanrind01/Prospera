@@ -9,6 +9,8 @@ import {
   Radio,
   Clock,
   Layers,
+  CalendarClock,
+  ClipboardCheck,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
 import { useConversationStream } from '../../lib/useConversationStream';
@@ -18,20 +20,34 @@ import { ClientConsole } from './ClientConsole';
 import { ModePerformanceBoard } from './ModePerformanceBoard';
 import { ProofReviewPanel } from './ProofReviewPanel';
 import { CalibrationPanel } from './CalibrationPanel';
+import { ReplySlaQueue } from './ReplySlaQueue';
+import { OperatorOverview } from './OperatorOverview';
+import { FollowUpQueue } from './FollowUpQueue';
+import { ProspectReviewQueue } from './ProspectReviewQueue';
+import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 
 export type OperatorView =
+  | 'overview'
   | 'approvals'
+  | 'prospects'
+  | 'replies'
+  | 'followups'
   | 'inbox'
   | 'clients'
   | 'performance'
   | 'proofs'
   | 'calibration';
 
-export const OperatorWorkspace: React.FC = () => {
-  const [currentView, setCurrentView] = useState<OperatorView>('approvals');
+export const OperatorWorkspace: React.FC<{ initialView?: OperatorView }> = ({ initialView = 'replies' }) => {
+  // The SLA queue is the operator home because it is the shortest path from
+  // attention to revenue. The measured overview remains one click away.
+  const [currentView, setCurrentView] = useState<OperatorView>(initialView);
   const [clients, setClients] = useState<any[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState<number>(0);
+  const [pendingRepliesCount, setPendingRepliesCount] = useState<number>(0);
+  const [pendingProspectsCount, setPendingProspectsCount] = useState<number>(0);
+  const isVisible = useDocumentVisibility();
 
   const { isConnected } = useConversationStream(undefined, (event) => {
     if (event.type === 'approval_required' || event.type === 'message_created') {
@@ -57,22 +73,38 @@ export const OperatorWorkspace: React.FC = () => {
         }
       }
       setPendingCount(totalPending);
+
+      // Fetch pending SLA replies
+      try {
+        const replyRes = await apiClient.get<{ count?: number; queue?: any[] }>('/api/replies/queue?status=pending&requiresHuman=true');
+        setPendingRepliesCount(replyRes?.count ?? (Array.isArray(replyRes) ? replyRes.length : (replyRes?.queue?.length ?? 0)));
+      } catch {
+        // ignore
+      }
+      try {
+        const prospectRes = await apiClient.get<{ count?: number; items?: any[] }>('/api/leads/review-queue');
+        setPendingProspectsCount(prospectRes?.count ?? prospectRes?.items?.length ?? 0);
+      } catch {
+        // Prospect review is independent from client-conversation operations.
+      }
     } catch (err) {
       console.error('Failed to load operator clients:', err);
     }
   };
 
   useEffect(() => {
+    if (!isVisible) return;
     fetchClientsAndCounts();
     const interval = setInterval(fetchClientsAndCounts, 12000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isVisible]);
 
   return (
     <div className="space-y-6">
       {/* Sub-Navigation Bar */}
       <div className="bg-white dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+          <button onClick={() => setCurrentView('overview')} className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${currentView === 'overview' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}`}><BarChart3 className="w-4 h-4" />Overview</button>
           <button
             onClick={() => setCurrentView('approvals')}
             className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${
@@ -95,6 +127,36 @@ export const OperatorWorkspace: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setCurrentView('prospects')}
+            className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${currentView === 'prospects' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+          >
+            <ClipboardCheck className="w-4 h-4" />
+            Prospect Review
+            {pendingProspectsCount > 0 && <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${currentView === 'prospects' ? 'bg-white text-indigo-700' : 'bg-indigo-500 text-white'}`}>{pendingProspectsCount}</span>}
+          </button>
+
+          <button
+            onClick={() => setCurrentView('replies')}
+            className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${
+              currentView === 'replies'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Clock className="w-4 h-4" />
+            Reply SLA Queue
+            {pendingRepliesCount > 0 && (
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                  currentView === 'replies' ? 'bg-white text-indigo-700' : 'bg-amber-500 text-white'
+                }`}
+              >
+                {pendingRepliesCount}
+              </span>
+            )}
+          </button>
+
+          <button
             onClick={() => setCurrentView('inbox')}
             className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${
               currentView === 'inbox'
@@ -104,6 +166,10 @@ export const OperatorWorkspace: React.FC = () => {
           >
             <MessageSquare className="w-4 h-4" />
             Conversation Inbox
+          </button>
+
+          <button onClick={() => setCurrentView('followups')} className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${currentView === 'followups' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
+            <CalendarClock className="w-4 h-4" /> Manual Follow-ups
           </button>
 
           <button
@@ -164,8 +230,12 @@ export const OperatorWorkspace: React.FC = () => {
 
       {/* Main View Area */}
       <div>
+        {currentView === 'overview' && <OperatorOverview onReplyCountChange={setPendingRepliesCount} />}
         {currentView === 'approvals' && <ApprovalQueue onActionComplete={fetchClientsAndCounts} />}
+        {currentView === 'prospects' && <ProspectReviewQueue onCountChange={setPendingProspectsCount} />}
+        {currentView === 'replies' && <ReplySlaQueue onCountChange={setPendingRepliesCount} />}
         {currentView === 'inbox' && <ConversationInbox initialClientId={selectedClientId || undefined} />}
+        {currentView === 'followups' && <FollowUpQueue />}
         {currentView === 'clients' && (
           <div className="space-y-4">
             <div className="flex items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">

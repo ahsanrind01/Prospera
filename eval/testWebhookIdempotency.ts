@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { whatsappAdapter } from '../lib/channels/whatsappAdapter';
+import { whatsappAdapter } from '../server/services/outreach/channels/whatsappAdapter';
 
 const body = Buffer.from(JSON.stringify({ entry: [] }));
 const signature = `sha256=${createHmac('sha256', 'test-secret').update(body).digest('hex')}`;

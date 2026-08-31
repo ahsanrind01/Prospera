@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { X, Bot, Database, Check, AlertCircle, Cpu, Layers, ShieldCheck, MapPin, RefreshCw, Moon, Sun, Activity } from 'lucide-react';
+import { X, Bot, Database, Check, AlertCircle, Cpu, Layers, ShieldCheck, MapPin, RefreshCw, Moon, Sun, Activity, Terminal, Coins, TrendingUp, Inbox, Scale } from 'lucide-react';
 import { RunRecord } from '../types';
 import {
   apiClient,
   outcomeCalibrationSchema,
-  providerBudgetsSchema,
   providerHealthSchema,
   temporalMonitorStatusSchema,
   benchmarkResultSchema,
 } from '../lib/apiClient';
+import { useDocumentVisibility } from '../lib/useDocumentVisibility';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -19,6 +19,13 @@ interface SettingsModalProps {
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
   runs?: RunRecord[];
+  onOpenConsole?: () => void;
+  onOpenActivity?: () => void;
+  onOpenLogs?: () => void;
+  onOpenBudgets?: () => void;
+  onOpenAnalytics?: () => void;
+  onOpenReviewQueue?: () => void;
+  onOpenScoreChanges?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -30,6 +37,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   theme = 'light',
   onToggleTheme,
   runs = [],
+  onOpenConsole, onOpenActivity, onOpenLogs, onOpenBudgets, onOpenAnalytics, onOpenReviewQueue, onOpenScoreChanges,
 }) => {
   const [calibration, setCalibration] = useState<any>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -40,27 +48,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [benchmarkReference, setBenchmarkReference] = useState('');
   const [benchmarkResult, setBenchmarkResult] = useState<any>(null);
   const [isBenchmarking, setIsBenchmarking] = useState(false);
-  const [providerBudgets, setProviderBudgets] = useState<any[]>([]);
   const [providerHealth, setProviderHealth] = useState<any>(null);
+  const isVisible = useDocumentVisibility();
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !isVisible) return;
     apiClient
       .get<any>('/api/evaluation/outcome-calibration', undefined, outcomeCalibrationSchema)
       .then(setCalibration)
       .catch(() => setCalibration(null));
     apiClient
-      .get<any>('/api/provider-budgets', undefined, providerBudgetsSchema)
-      .then((body) => setProviderBudgets(body?.providers || []))
-      .catch(() => setProviderBudgets([]));
-    apiClient
       .get<any>('/api/providers/health', undefined, providerHealthSchema)
       .then(setProviderHealth)
       .catch(() => setProviderHealth(null));
-  }, [isOpen]);
+  }, [isOpen, isVisible]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !isVisible) return;
     let cancelled = false;
     let wasRunning = false;
     const loadMonitorState = async () => {
@@ -85,7 +89,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isOpen, onRefresh]);
+  }, [isOpen, isVisible, onRefresh]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -102,8 +106,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setFeedback(null);
     try {
       await onRefresh();
-      const budgetResponse = await apiClient.get<any>('/api/provider-budgets', undefined, providerBudgetsSchema);
-      setProviderBudgets(budgetResponse?.providers || []);
       setFeedback('Workspace status refreshed.');
     } catch {
       setFeedback('Could not refresh workspace status.');
@@ -209,13 +211,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
           {feedback && <p className="rounded-xl bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.16)] px-3 py-2 text-[11.5px] text-[#3F5A45] dark:text-[#7ee787]" role="status">{feedback}</p>}
           <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3">
-            <div className="flex items-center gap-2"><Activity className="h-4 w-4 text-[#5C7690]" /><div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Search provider budget</p><p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">Monthly usage tracked by the server. Search fallbacks stop before the cap.</p></div></div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {providerBudgets.map((budget) => <div key={budget.provider} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-3"><div className="flex justify-between gap-2"><span className="font-medium text-[#58524A] dark:text-[#c9d1d9]">{providerLabels[budget.provider] || budget.provider}</span><span className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">{budget.used}/{budget.cap} {budget.unit ? budget.unit : ''}</span></div><div className="mt-2 h-1.5 rounded-full bg-[#E6E0D4] dark:bg-[#30363d] overflow-hidden"><div className="h-full rounded-full bg-[#5C7690]" style={{ width: `${Math.min(100, (budget.used / Math.max(1, budget.cap)) * 100)}%` }} /></div><p className="mt-1 text-[10.5px] text-[#8C8478] dark:text-[#8b949e]">{budget.remaining} remaining · {budget.unit === 'usd' ? 'account-attributed USD budget' : 'monthly provider cap'}</p>{budget.accounts?.length > 0 && <div className="mt-2 space-y-1 border-t border-[#E6E0D4] dark:border-[#30363d] pt-2">{budget.accounts.map((account: any) => <div key={account.account} className="flex items-center justify-between gap-2 text-[10px] text-[#8C8478] dark:text-[#8b949e]"><span className="capitalize">{account.account}</span><span>{account.used.toFixed(2)}/{account.cap.toFixed(2)} · {account.remaining.toFixed(2)} left</span></div>)}{budget.unattributed > 0 && <p className="text-[10px] text-[#A85F4F] dark:text-[#ff7b72]">Unattributed legacy spend: ${budget.unattributed.toFixed(2)}</p>}</div>}</div>)}
+            <div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Workspace tools</p><p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">Open operational views without overcrowding the main navigation.</p></div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <button type="button" onClick={() => { onOpenConsole?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[11px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Activity className="h-3.5 w-3.5 text-[#5C7690]" />Operator console</button>
+              <button type="button" onClick={() => { onOpenActivity?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[11px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Activity className="h-3.5 w-3.5 text-[#5C7690]" />Live activity</button>
+              <button type="button" onClick={() => { onOpenLogs?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[11px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Terminal className="h-3.5 w-3.5 text-[#5C7690]" />Logs &amp; data flow</button>
+              <button type="button" onClick={() => { onOpenBudgets?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[11px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Coins className="h-3.5 w-3.5 text-[#A8763F]" />Provider budgets</button>
+              <button type="button" onClick={() => { onOpenAnalytics?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[11px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><TrendingUp className="h-3.5 w-3.5 text-[#5B7F63]" />Analytics</button>
+              <button type="button" onClick={() => { onOpenReviewQueue?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[11px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Inbox className="h-3.5 w-3.5 text-[#A8763F]" />Review queue</button>
+              <button type="button" onClick={() => { onOpenScoreChanges?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[11px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Scale className="h-3.5 w-3.5 text-[#7A6683]" />Score changes</button>
             </div>
           </div>
           {providerHealth && <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3"><div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Provider health</p><p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">Retries, failures, and circuit-breaker state from recent telemetry.</p></div><div className="grid grid-cols-1 sm:grid-cols-3 gap-2">{Object.entries(providerHealth.reliability || {}).map(([provider, health]: [string, any]) => <div key={provider} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5 text-[11px]"><div className="flex justify-between"><strong>{provider}</strong><span>{health.successRate ?? '—'}%</span></div><p className="text-[#8C8478] mt-1">{health.attempts} attempts · {health.failures} failures</p></div>)}</div>{(providerHealth.circuits || []).length > 0 && <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">Circuits: {providerHealth.circuits.map((c: any) => `${c.provider} ${c.phase}`).join(' · ')}</p>}</div>}
-          {configStatus?.qualityPolicy && <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3"><div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Quality and safety policy</p><p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">Active server-side controls used by qualification and outreach gates. These values are intentionally read-only here.</p></div><div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">{[['Cooldown', `${configStatus.qualityPolicy.outreachCooldownDays} days`], ['Route freshness', `${configStatus.qualityPolicy.routeStalenessDays} days`], ['Visual audit', configStatus.qualityPolicy.visualAuditEnabled ? `enabled · max ${configStatus.qualityPolicy.visualAuditMaxPerRun}/run` : 'disabled'], ['Review refresh', configStatus.qualityPolicy.initialReviewEnabled ? 'enabled' : 'disabled'], ['Live sending', configStatus.qualityPolicy.productionSendingEnabled ? 'enabled' : 'simulation only']].map(([name, value]) => <div key={String(name)} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">{name}</span><strong className="capitalize">{value}</strong></div>)}</div><p className="text-[10.5px] text-[#8C8478]">Change these through server configuration so policy changes remain auditable and cannot be altered accidentally from the browser.</p></div>}
+          {configStatus?.qualityPolicy && <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3"><div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Quality and safety policy</p><p className="text-[11px] text-[#8C8478] dark:text-[#8b949e]">Active server-side controls used by qualification and outreach gates. These values are intentionally read-only here.</p></div><div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">{[['Cooldown', `${configStatus.qualityPolicy.outreachCooldownDays} days`], ['Route freshness', `${configStatus.qualityPolicy.routeStalenessDays} days`], ['Visual audit', configStatus.qualityPolicy.visualAuditEnabled ? `enabled · max ${configStatus.qualityPolicy.visualAuditMaxPerRun}/run` : 'disabled'], ['Review refresh', configStatus.qualityPolicy.initialReviewEnabled ? 'enabled' : 'disabled'], ['Pilot validation', configStatus.qualityPolicy.pilotValidationMode ? 'enabled · soft floors relaxed' : 'off · conservative floors'], ['Live sending', configStatus.qualityPolicy.productionSendingEnabled ? 'enabled' : 'simulation only']].map(([name, value]) => <div key={String(name)} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#8C8478] block">{name}</span><strong className="capitalize">{value}</strong></div>)}</div>{configStatus.qualityPolicy.pilotValidationNote && <p className="text-[10.5px] text-[#8C8478]">{configStatus.qualityPolicy.pilotValidationNote}</p>}<p className="text-[10.5px] text-[#8C8478]">Change these through server configuration so policy changes remain auditable and cannot be altered accidentally from the browser.</p></div>}
           {/* Server-Side Secrets & Security Notice */}
           <div className="bg-[#E9F0E9] border border-[#CDDCC9] p-4 rounded-2xl flex items-start gap-3 text-[#3F5A45]">
             <ShieldCheck className="h-4.5 w-4.5 text-[#5B7F63] shrink-0 mt-0.5" strokeWidth={1.75} />
@@ -348,7 +356,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {onRunTemporalMonitor && <button type="button" onClick={() => void runMonitor()} disabled={isMonitoring || monitorState?.running} className="shrink-0 px-3 py-1.5 rounded-full bg-[#E9F0E9] text-[#3F5A45] text-[11.5px] font-medium hover:bg-[#DCE9DC] disabled:opacity-50">{isMonitoring || monitorState?.running ? 'Checking…' : 'Check now'}</button>}
           </div>
           <div className="bg-[#FAF8F4] dark:bg-[#161b22] border border-[#F0EBE0] dark:border-[#30363d] rounded-xl px-3 py-2.5 text-[11.5px] text-[#58524A] dark:text-[#c9d1d9]" aria-live="polite">
-            {!monitorState ? 'No evidence refresh has been run yet.' : monitorState.running ? 'Evidence refresh is running in the background…' : monitorState.result ? `Last check: ${monitorState.result.checked} checked · ${monitorState.result.skipped} skipped · ${monitorState.result.reviews?.refreshed || 0} P1/P2 review sources refreshed · ${monitorState.result.reviews?.newReviews || 0} new reviews · ${monitorState.result.triggers?.length || 0} changes found${monitorState.result.errors?.length ? ` · ${monitorState.result.errors.length} errors` : ''}.` : monitorState.error ? `Last check failed: ${monitorState.error}` : 'No evidence refresh has been run yet.'}
+            {!monitorState ? 'No evidence refresh has been run yet.' : monitorState.running ? 'Evidence refresh is running in the background…' : monitorState.result ? `Last check: ${monitorState.result.checked} eligible leads checked · ${monitorState.result.skipped} skipped · ${monitorState.result.reviews?.refreshed || 0} bounded review sources refreshed · ${monitorState.result.reviews?.newReviews || 0} new reviews · ${monitorState.result.triggers?.length || 0} changes found${monitorState.result.errors?.length ? ` · ${monitorState.result.errors.length} errors` : ''}.` : monitorState.error ? `Last check failed: ${monitorState.error}` : 'No evidence refresh has been run yet.'}
           </div>
           {monitorState?.result?.candidates?.length > 0 && (
             <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2.5 text-[11px] text-[#58524A] dark:text-[#c9d1d9]">

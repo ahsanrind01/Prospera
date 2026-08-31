@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { validateProofFacts } from '../lib/proof/proofFactValidator';
+import { validateProofFacts } from '../server/services/proof/proofFactValidator';
 import { ProofFact, SignalHarvestOutput } from '../src/types';
 
 const now = new Date().toISOString();

@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { CheckCircle2, XCircle, Clock, AlertTriangle, MessageSquare, ShieldCheck, Sparkles, Send, Edit3 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
 import { MessageRecord } from '../../types';
+import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 
 interface PendingApprovalItem {
   clientId: string;
@@ -25,6 +26,7 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onAction
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editedText, setEditedText] = useState<string>('');
   const [actionInProgress, setActionInProgress] = useState<string | null>(null);
+  const isVisible = useDocumentVisibility();
 
   const fetchPending = async () => {
     setLoading(true);
@@ -70,10 +72,11 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onAction
   };
 
   useEffect(() => {
+    if (!isVisible) return;
     fetchPending();
     const interval = setInterval(fetchPending, 10000);
     return () => clearInterval(interval);
-  }, [clientId]);
+  }, [clientId, isVisible]);
 
   const handleApprove = async (item: PendingApprovalItem, customText?: string) => {
     setActionInProgress(item.message.id);

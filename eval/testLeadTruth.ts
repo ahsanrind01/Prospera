@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { activeTruthClaims, buildLeadTruthClaims } from '../lib/leadTruth';
+import { activeTruthClaims, buildLeadTruthClaims } from '../lib/leadEngine/leadTruth';
 
 const claims = buildLeadTruthClaims(
   'lead_truth_test',

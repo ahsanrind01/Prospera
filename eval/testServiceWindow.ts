@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assertSendAllowed, computeServiceWindowExpiry } from '../lib/channels/serviceWindow';
+import { assertSendAllowed, computeServiceWindowExpiry } from '../server/services/outreach/channels/serviceWindow';
 
 const conversation: any = { lastInboundAt: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString() };
 assert.equal(assertSendAllowed({ conversation, adapter: { platform: 'whatsapp' }, kind: 'freeform' }).allowed, false);

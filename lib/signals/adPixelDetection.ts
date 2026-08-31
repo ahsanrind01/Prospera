@@ -73,7 +73,33 @@ function ecommerceToken(html: string): string | null {
   return null;
 }
 
-export function detectAdPixels(pages: PixelDetectionPage[], enrichment: EnrichmentOutput): HarvestedSignal[] {
+/** Marketplace / Aggregator platform profiles. */
+function aggregatorToken(html: string): string | null {
+  const platforms = [
+    { token: 'booksy.com', name: 'Booksy' },
+    { token: 'zocdoc.com', name: 'Zocdoc' },
+    { token: 'fresha.com', name: 'Fresha' },
+    { token: 'treatwell.', name: 'Treatwell' },
+    { token: 'thumbtack.com', name: 'Thumbtack' },
+    { token: 'angi.com', name: 'Angi' },
+    { token: 'angieslist.com', name: 'Angi' },
+    { token: 'houzz.com', name: 'Houzz' },
+    { token: 'doctolib.', name: 'Doctolib' },
+    { token: 'practo.com', name: 'Practo' },
+    { token: 'marham.pk', name: 'Marham' },
+    { token: 'oladoc.com', name: 'Oladoc' },
+    { token: 'styleseat.com', name: 'StyleSeat' },
+    { token: 'vagaro.com', name: 'Vagaro' },
+    { token: 'mindbodyonline.com', name: 'Mindbody' },
+    { token: 'classpass.com', name: 'ClassPass' },
+  ];
+  for (const { token, name } of platforms) {
+    if (html.includes(token)) return name;
+  }
+  return null;
+}
+
+export function detectAdPixels(pages: PixelDetectionPage[], enrichment: EnrichmentOutput, discoveredUrls: string[] = []): HarvestedSignal[] {
   const observedAt = new Date().toISOString();
   const signals: HarvestedSignal[] = [];
   const safePages = Array.isArray(pages) ? pages : [];
@@ -113,5 +139,53 @@ export function detectAdPixels(pages: PixelDetectionPage[], enrichment: Enrichme
     signals.push({ kind: 'money', type: 'booking_saas', strength: 'medium', weight: 25, detail: `Paid booking software detected${enrichment.bookingProvider ? ` (${enrichment.bookingProvider})` : ''}.`, value: { provider: enrichment.bookingProvider ?? null }, source: 'local_html', sourceUrl: firstUrl, observedAt, corroborated: false });
   }
 
+  // Aggregator / marketplace listing detection
+  const aggregator = scan(safePages, aggregatorToken);
+  const externalAggregator = (Array.isArray(discoveredUrls) ? discoveredUrls : [])
+    .map((url) => ({ url, platform: aggregatorToken(String(url).toLowerCase()) }))
+    .find((entry) => Boolean(entry.platform));
+  if (aggregator.found || externalAggregator) {
+    const platform = aggregator.found ? aggregator.evidence : externalAggregator!.platform!;
+    signals.push({ kind: 'money', type: 'aggregator_listing', strength: 'medium', weight: 20, detail: `Aggregator/marketplace listing detected (${platform}).`, value: { marketplace: platform, detection: aggregator.found ? 'website_html' : 'discovered_link' }, source: 'local_html', sourceUrl: aggregator.url || externalAggregator?.url || null, observedAt, corroborated: false });
+  }
+
   return signals;
+}
+
+export function detectAdsToWeakLanding(signals: HarvestedSignal[], enrichment: EnrichmentOutput, websiteUrl: string | null): HarvestedSignal | null {
+  const observedAt = new Date().toISOString();
+  const acquisitionSignals = signals.filter((s) => s.kind === 'money' && ['meta_active_ads', 'meta_sustained_ads', 'google_ads_pixel', 'meta_pixel', 'tiktok_pixel'].includes(s.type));
+  const hasAds = acquisitionSignals.length > 0;
+  if (!hasAds) return null;
+
+  const pageSpeedScore = enrichment.pageSpeed?.performanceScore;
+  const isMobileDegraded = enrichment.inquiryPathAudit?.mobileStatus === 'degraded' || (typeof pageSpeedScore === 'number' && pageSpeedScore < 50);
+  const isPathBroken = enrichment.inquiryPathAudit?.bookingStatus === 'broken' || enrichment.inquiryPathAudit?.formStatus === 'broken' || enrichment.inquiryPathAudit?.quoteStatus === 'broken';
+  const isPathMissing = enrichment.inquiryPathAudit?.bookingStatus === 'missing' || enrichment.inquiryPathAudit?.formStatus === 'missing' || enrichment.inquiryPathAudit?.quoteStatus === 'missing' || enrichment.inquiryPathAudit?.overallStatus === 'missing';
+  const isSiteMissing = enrichment.hasWebsite === false || enrichment.websiteExistenceStatus === 'none' || enrichment.websiteExistenceStatus === 'inaccessible';
+
+  if (isMobileDegraded || isPathBroken || isPathMissing || isSiteMissing) {
+    const issueReason = isSiteMissing
+      ? 'Paid ads/pixels detected without a verified functional website'
+      : isPathBroken
+      ? 'Acquisition traffic detected against a broken booking/inquiry path'
+      : isPathMissing
+      ? 'Acquisition traffic detected without a booking, quote, or inquiry path'
+      : 'Paid ads running to a degraded mobile/slow landing page';
+
+    return {
+      kind: 'pain',
+      type: 'ads_to_weak_landing',
+      strength: 'strong',
+      weight: 40,
+      detail: `Potential acquisition-to-inquiry loss: ${issueReason}. This is diagnostic evidence, not proof of paid spend or lost lead volume.`,
+      value: { acquisitionSignals: acquisitionSignals.map((signal) => signal.type), isMobileDegraded, isPathBroken, isPathMissing, isSiteMissing, pageSpeedScore },
+      source: 'local_html',
+      sourceUrl: websiteUrl,
+      observedAt,
+      corroborated: true,
+    };
+  }
+
+  return null;
 }

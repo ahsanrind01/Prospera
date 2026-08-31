@@ -16,8 +16,8 @@ import {
 } from '../agents/webSearchFinder';
 import { canPursueLead } from '../agents/eligibility';
 import { runContactStrategyAgent } from '../agents/contactStrategy';
-import { tryReserve, settleReservation } from '../lib/providerBudgetTracker';
-import { normalizeName } from '../lib/dedupe';
+import { tryReserve, settleReservation } from '../lib/budget/providerBudgetTracker';
+import { normalizeName } from '../lib/leadEngine/dedupe';
 import { RawLeadData, EnrichmentOutput, BuyerIntelligenceOutput } from '../src/types';
 
 function pass(msg: string) {

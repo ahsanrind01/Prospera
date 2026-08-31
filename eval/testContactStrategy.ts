@@ -16,7 +16,7 @@ import {
   clearSuppressionStoreForTesting,
   DEFAULT_COOLDOWN_DAYS,
   DEFAULT_STALENESS_DAYS,
-} from '../lib/suppressionAndOutcomeStore';
+} from '../server/services/outreach/suppressionAndOutcomeStore';
 import { RawLeadData, EnrichmentOutput, BuyerIntelligenceOutput, ScoringOutput } from '../src/types';
 
 dotenv.config();

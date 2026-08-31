@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { db } from '../server/db/database';
-import { queueReviewRequest } from '../lib/reviews/reviewRequestEngine';
-import { handleInboundCampaignMessage } from '../lib/campaigns/reactivationCampaigner';
-import { checkSuppression } from '../lib/suppressionAndOutcomeStore';
+import { queueReviewRequest } from '../server/services/reviews/reviewRequestEngine';
+import { handleInboundCampaignMessage } from '../server/services/campaigns/reactivationCampaigner';
+import { checkSuppression } from '../server/services/outreach/suppressionAndOutcomeStore';
 
 export async function testReviewsAndCampaigns() {
   console.log('Testing Reviews Engine & Reactivation Campaigns...');

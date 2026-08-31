@@ -1,4 +1,4 @@
-import { analyzeReviewIntelligence, buildDigitalPainOpportunity } from '../lib/reviewIntelligence';
+import { analyzeReviewIntelligence, buildDigitalPainOpportunity } from '../server/services/reviews/reviewIntelligence';
 import { RawLeadData, ConversionOpportunity } from '../src/types';
 
 const lead: RawLeadData = {

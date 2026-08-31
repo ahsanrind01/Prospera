@@ -3,7 +3,7 @@ import { runScoringAgent, calculateEvidenceConfidence, calculateSalesPriority, c
 import { adjustEvidenceConfidenceAfterArbitration } from '../orchestrator/runOrchestrator';
 import { runArbiterAgent } from '../agents/arbiter';
 import { RawLeadData, EnrichmentOutput, ScoringOutput } from '../src/types';
-import { getIndustryProfile } from '../lib/industryProfiles';
+import { getIndustryProfile } from '../lib/leadEngine/industryProfiles';
 
 dotenv.config();
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { calculateFunnelMetrics, calculateRevenueMetrics } from '../lib/funnelMetrics';
+import { calculateFunnelMetrics, calculateRevenueMetrics } from '../lib/telemetry/funnelMetrics';
 
 const leads = [
   { id: 'won-lead', status: 'won' as const, raw: { commercialEligibility: 'eligible', verificationStatus: 'directory_verified' }, finalScore: 90, priority: 'P1', salesOutcome: { revenueAmount: 5000, revenueCurrency: 'USD' } },

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { clampCalibrationWeight, computeWilsonScoreLowerBound } from '../lib/calibration/recomputeCalibration';
+import { clampCalibrationWeight, computeWilsonScoreLowerBound } from '../server/services/calibration/recomputeCalibration';
 import { scoreSignals } from '../lib/signals/moneyPainGates';
 
 assert.equal(computeWilsonScoreLowerBound(0, 10), 0);

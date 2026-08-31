@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { checkSendPermitted, calculateServiceWindowExpiry, isInsideServiceWindow } from '../lib/channels/serviceWindow';
+import { checkSendPermitted, calculateServiceWindowExpiry, isInsideServiceWindow } from '../server/services/outreach/channels/serviceWindow';
 import { MessageRecord } from '../src/types';
 
 export async function testServiceWindow() {

@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
-import { renderProofAsset } from '../../lib/proof/proofAssetRenderer';
-import { logger } from '../../lib/logger';
+import { renderProofAsset } from '../services/proof/proofAssetRenderer';
+import { logger } from '../../lib/core/logger';
 
 export const proofRouter = Router();
 

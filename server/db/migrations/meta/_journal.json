@@ -71,6 +71,34 @@
       "when": 1786810000000,
       "tag": "0009_usd_service_currency",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1786811000000,
+      "tag": "0010_spec_alignment_phase11",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1786812000000,
+      "tag": "0011_four_dimension_persistence",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1786813000000,
+      "tag": "0012_review_cache",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1786814000000,
+      "tag": "0013_decision_summary",
+      "breakpoints": true
     }
   ]
 }

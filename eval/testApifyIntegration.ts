@@ -6,8 +6,8 @@
 
 import dotenv from 'dotenv';
 import { runFinderAgent } from '../agents/finder';
-import { apifyBudgetTracker } from '../lib/apifyBudgetTracker';
-import { runGoogleMapsActor } from '../lib/apifyClient';
+import { apifyBudgetTracker } from '../lib/budget/apifyBudgetTracker';
+import { runGoogleMapsActor } from '../lib/budget/apifyClient';
 
 dotenv.config();
 
@@ -34,6 +34,9 @@ async function runApifyIntegrationTests() {
   // ---------------------------------------------------------------------------
   console.log('1. Testing Apify Google Maps Scraper discovery path with mocked responses ($0 cost)...');
   process.env.APIFY_USE_MOCKS = 'true';
+  process.env.APIFY_ACCOUNT_MONTHLY_BUDGET_USD = '50';
+  process.env.APIFY_NAME1_MONTHLY_BUDGET_USD = '50';
+  process.env.APIFY_MONTHLY_BUDGET_USD = '100';
   process.env.APIFY_MAX_RESULTS_PER_QUERY = '3';
   process.env.APIFY_MAX_QUERIES_PER_CATEGORY = '2';
 
@@ -79,6 +82,7 @@ async function runApifyIntegrationTests() {
     savedTokens[k] = process.env[k];
     delete process.env[k];
   }
+  delete process.env.APIFY_USE_MOCKS;
   try {
     const fallbackLeads = await runFinderAgent({ category: 'Dentist', city: 'Denver, CO', country: 'United States', limit: 2 });
 

@@ -187,19 +187,19 @@ The repo has 13 files in `agents/`. Below, each gets the full contract. Where th
 
 | Agent | File | Kind | Stage | Authority |
 |---|---|---|---|---|
-| Finder | `agents/finder.ts` | Tool wrapper | S0 | Proposes candidates only |
-| WebSearchFinder | `agents/webSearchFinder.ts` | LLM + search | S1 | Proposes candidates only |
-| SocialFinder | `agents/socialFinder.ts` | Tool wrapper | S1 | Proposes handles only |
-| Eligibility | `agents/eligibility.ts` | Deterministic | S0 | **May reject terminally** |
-| Enrichment | `agents/enrichment.ts` | Browser | S1 | Produces facts, no verdicts |
-| VisualAudit | `agents/visualAudit.ts` | LLM (vision) | S1 | Produces facts, no verdicts |
-| SocialEnrichment | `agents/socialEnrichment.ts` | Tool wrapper | S1 | Produces facts |
-| BuyerIntelligence | `agents/buyerIntelligence.ts` | LLM | S1 | Narrative only, no score |
-| OfferStrategy | `agents/offerStrategy.ts` | LLM | S1 | Recommends door + confidence |
-| ContactStrategy | `agents/contactStrategy.ts` | LLM + tools | S2 | Ranks routes, may not reject |
-| Scoring | `agents/scoring.ts` | Deterministic | S0 | Assigns priority |
-| Arbiter | `agents/arbiter.ts` | LLM, blind | S1 | May flag, may not send |
-| Drafting | `agents/drafting.ts` | LLM | S1 | Proposes copy for approval |
+| Finder | `agents/finder/index.ts` | Tool wrapper | S0 | Proposes candidates only |
+| WebSearchFinder | `agents/webSearchFinder/index.ts` | LLM + search | S1 | Proposes candidates only |
+| SocialFinder | `agents/socialFinder/index.ts` | Tool wrapper | S1 | Proposes handles only |
+| Eligibility | `agents/eligibility/index.ts` | Deterministic | S0 | **May reject terminally** |
+| Enrichment | `agents/enrichment/index.ts` | Browser | S1 | Produces facts, no verdicts |
+| VisualAudit | `agents/visualAudit/index.ts` | LLM (vision) | S1 | Produces facts, no verdicts |
+| SocialEnrichment | `agents/socialEnrichment/index.ts` | Tool wrapper | S1 | Produces facts |
+| BuyerIntelligence | `agents/buyerIntelligence/index.ts` | LLM | S1 | Narrative only, no score |
+| OfferStrategy | `agents/offerStrategy/index.ts` | LLM | S1 | Recommends door + confidence |
+| ContactStrategy | `agents/contactStrategy/index.ts` | LLM + tools | S2 | Ranks routes, may not reject |
+| Scoring | `agents/scoring/index.ts` | Deterministic | S0 | Assigns priority |
+| Arbiter | `agents/arbiter/index.ts` | LLM, blind | S1 | May flag, may not send |
+| Drafting | `agents/drafting/index.ts` | LLM | S1 | Proposes copy for approval |
 
 ### 2.1 Finder — **BUILT**
 
@@ -218,7 +218,7 @@ The repo has 13 files in `agents/`. Below, each gets the full contract. Where th
 
 **Known defects**
 1. `server.ts:150` caps `limit` at `max(10)` in the Zod request schema. This is the real per-run output ceiling and it is not env-tunable. Any volume plan is fiction until this is raised. **Fix: `z.coerce.number().int().min(1).max(Number(process.env.MAX_RUN_LIMIT || 200))`.**
-2. `agents/finder.ts:940` sets `country: item.country || item.countryCode || country || undefined`. When all three are absent, `country` is `undefined`, and downstream `signalHarvester.ts:312` and `metaAdLibrary.ts:185` both default to `'PK'`. For a US/UK campaign this silently queries the wrong country in the Meta Ad Library, returns no ads, and fails the money gate on your best prospects. **Fix: default to `'US'`, and make the default an env var, and log a warning whenever the fallback fires.**
+2. `agents/finder/index.ts:940` sets `country: item.country || item.countryCode || country || undefined`. When all three are absent, `country` is `undefined`, and downstream `signalHarvester.ts:312` and `metaAdLibrary.ts:185` both default to `'PK'`. For a US/UK campaign this silently queries the wrong country in the Meta Ad Library, returns no ads, and fails the money gate on your best prospects. **Fix: default to `'US'`, and make the default an env var, and log a warning whenever the fallback fires.**
 
 **Failure behavior:** on Apify error, the run must fail loudly and write a `cost_ledger` row for any partial usage. It must not silently return an empty array — an empty result and a failed scrape are different facts (Law 2).
 
@@ -299,7 +299,7 @@ The repo has 13 files in `agents/`. Below, each gets the full contract. Where th
 
 **Authority limit:** narrative only. **It never sees or produces a score.** Reason: if the intelligence agent knows the score, its narrative will rationalize the score, and the arbiter's independence (§12) collapses.
 
-**Critical wiring defect.** `lib/reviewIntelligence.ts:6` defines the theme `unanswered_phone` with pattern `/phone|call|voicemail|never answer|no answer|couldn't reach|didn't pick up/i`. This is **the winning pain signal** from the strategy spec — a customer stating in public that nobody answered. It is consumed only here, at `agents/buyerIntelligence.ts:280`, as narrative color. It never becomes a harvested signal row, so it cannot drive a gate, a score, or a send-order.
+**Critical wiring defect.** `lib/reviewIntelligence.ts:6` defines the theme `unanswered_phone` with pattern `/phone|call|voicemail|never answer|no answer|couldn't reach|didn't pick up/i`. This is **the winning pain signal** from the strategy spec — a customer stating in public that nobody answered. It is consumed only here, at `agents/buyerIntelligence/index.ts:280`, as narrative color. It never becomes a harvested signal row, so it cannot drive a gate, a score, or a send-order.
 
 Note also the naming trap: `reviewSignals.ts` emits `unanswered_negative_reviews`, which means *the owner never replied to a review*. That is a different, much weaker fact. Do not confuse them. **Fix: emit `customer_reported_unreachable` as a first-class signal (§9.2) with the quote as evidence.**
 
@@ -332,7 +332,7 @@ Note also the naming trap: `reviewSignals.ts` emits `unanswered_negative_reviews
 
 **Tools, in stage order:** website HTML scrape for `mailto:`/footer addresses (S0, free) → pattern inference (S0) → Snov/Hunter lookup (S2, metered) → ZeroBounce verification (S2) → Veriphone/Twilio phone lookup (S2).
 
-**What it correctly does:** `agents/contactStrategy.ts:226-229` accepts `['syntax_valid','deliverable','official_domain','role_based']`. Role inboxes (`info@`, `office@`, `hello@`) count. This is right — for local SMBs the footer address is usually the address the owner actually reads, and it costs nothing.
+**What it correctly does:** `agents/contactStrategy/index.ts:226-229` accepts `['syntax_valid','deliverable','official_domain','role_based']`. Role inboxes (`info@`, `office@`, `hello@`) count. This is right — for local SMBs the footer address is usually the address the owner actually reads, and it costs nothing.
 
 **The real blocker is downstream.** `lib/progressiveQualification.ts:328-334` — `canDraftLead` requires `contactVerification.email ∈ {provider_verified, operator_verified}`. And only `runOrchestrator.ts:1563` can set `provider_verified`, and only when `contactResearch.emailStatus === 'valid'`. So a perfectly good `info@` address passes ContactStrategy and then fails to reach drafting. `runOrchestrator.ts:2247` repeats the same two-value test.
 
@@ -350,7 +350,7 @@ Covered in full in §12. The one rule to state here: it must be **blind** — it
 
 ### 2.10 Drafting — **PARTIAL**, with a test defending the defect
 
-Covered in full in §14. State summary: produces **3 touches** with `delayDays` hardcoded to `0/4/8` at `agents/drafting.ts:384/390/396` (defaults) and again at `:435/441/447` (finals), discarding the model's proposed cadence. The strategy spec requires **4 touches at 0/3/8/15**. Worse, `eval/testDraftingSequence.ts:93-95` now asserts `0`, `4`, `8`, so the wrong cadence is defended by a passing test. **Fix the test in the same commit as the code, or the fix will be reverted by whoever next runs the suite.**
+Covered in full in §14. State summary: produces **3 touches** with `delayDays` hardcoded to `0/4/8` at `agents/drafting/index.ts:384/390/396` (defaults) and again at `:435/441/447` (finals), discarding the model's proposed cadence. The strategy spec requires **4 touches at 0/3/8/15**. Worse, `eval/testDraftingSequence.ts:93-95` now asserts `0`, `4`, `8`, so the wrong cadence is defended by a passing test. **Fix the test in the same commit as the code, or the fix will be reverted by whoever next runs the suite.**
 
 Artifact injection **does** work — the proof URL is appended into touch 1's body.
 
@@ -428,7 +428,7 @@ Everything about volume planning is a statement about cells: how many exist, how
 
 ### 4.2 Current discovery — **BUILT**
 
-**Source:** Apify `compass/crawler-google-places`, one call per cell, via `agents/finder.ts` → `lib/apifyClient.ts`.
+**Source:** Apify `compass/crawler-google-places`, one call per cell, via `agents/finder/index.ts` → `lib/apifyClient.ts`.
 
 **Cell enumeration:** `lib/geoCoverage.ts` expands a metro into constituent localities. It is not PK-hardcoded and contains US examples, but it currently relies on model-generated locality names, which is the weak link — an LLM listing "suburbs of Austin" produces plausible names, some of which are not real places or not distinct markets. Fix in §4.3(8).
 
@@ -482,7 +482,7 @@ The integration shape is fixed so that adding source #11 costs an adapter and no
   adapters/<source>.ts  ──►  emits RawLeadData[]
        │                      with provenance.provider = '<source>'
        ▼
-  agents/finder.ts registry  ──►  identity spine (§7) merges by key
+  agents/finder/index.ts registry  ──►  identity spine (§7) merges by key
        │
        ▼
   lib/signals/<source>Signals.ts  ──►  emits SignalRow[] with source tag
@@ -927,7 +927,7 @@ Money signals answer one question: *is there evidence this business already spen
 }
 ```
 
-The detector already exists — `lib/reviewIntelligence.ts:6`, theme `unanswered_phone`, pattern `/phone|call|voicemail|never answer|no answer|couldn't reach|didn't pick up/i`. It is currently read only at `agents/buyerIntelligence.ts:280` for narrative. **The work is wiring, not detection.** Weight 45 is a PRIOR justified by three properties: the pain is already felt, the voice is the customer's not ours, and it is provable in five seconds by quoting the review back.
+The detector already exists — `lib/reviewIntelligence.ts:6`, theme `unanswered_phone`, pattern `/phone|call|voicemail|never answer|no answer|couldn't reach|didn't pick up/i`. It is currently read only at `agents/buyerIntelligence/index.ts:280` for narrative. **The work is wiring, not detection.** Weight 45 is a PRIOR justified by three properties: the pain is already felt, the voice is the customer's not ours, and it is provable in five seconds by quoting the review back.
 
 **Three engagement signals deserve a note.** `demo_viewed`, `demo_engaged`, `demo_booking_intent` mean artifact interaction re-enters the scoring loop as evidence. That is the strategy spec's "optimize artifact view rate, not reply rate" implemented in the data model, and it is the most forward-looking thing in the repo. Make sure these survive any scoring refactor.
 
@@ -1028,11 +1028,11 @@ And at 15/60 yield, a 330-send month needs roughly 1,300 discovered — against 
 
 ### 11.0 Correction to §2.8
 
-Scoring is **not** deterministic. `runScoringAgent` (`agents/scoring.ts:174`) is an LLM call that produces seven dimension scores under a `Type.INTEGER` response schema, which are then clamped, ceilinged and capped by deterministic code. That is a legitimate Law 1 pattern — model proposes, rules dispose — and it is better built than I first described. What follows documents it accurately before proposing the change.
+Scoring is **not** deterministic. `runScoringAgent` (`agents/scoring/index.ts:174`) is an LLM call that produces seven dimension scores under a `Type.INTEGER` response schema, which are then clamped, ceilinged and capped by deterministic code. That is a legitimate Law 1 pattern — model proposes, rules dispose — and it is better built than I first described. What follows documents it accurately before proposing the change.
 
 ### 11.1 The current model — **BUILT**
 
-**Seven dimensions, LLM-scored, deterministically clamped** (`agents/scoring.ts:423-429`):
+**Seven dimensions, LLM-scored, deterministically clamped** (`agents/scoring/index.ts:423-429`):
 
 | Dimension | Max | What it measures |
 |---|---|---|
@@ -1045,7 +1045,7 @@ Scoring is **not** deterministic. `runScoringAgent` (`agents/scoring.ts:174`) is
 | `serviceFit` | 5 | Does our product actually solve it |
 | **Total** | **100** | |
 
-**Evidence confidence is separately and genuinely rule-based** (`calculateEvidenceConfidence`, `agents/scoring.ts:68`, explicitly commented "immune to model hallucinations"). It awards up to 25 for a verified website, 20 for a verified *absence* of website, 20 (+5 for a WhatsApp CTA) for a valid phone, and 15–25 for reputation depth, with a deliberate carve-out: `js_rendered_uncertain` and `inaccessible` award **zero** website confidence rather than being treated as absence. That carve-out is Law 2 implemented correctly, by hand, in the right place. Preserve it through any refactor.
+**Evidence confidence is separately and genuinely rule-based** (`calculateEvidenceConfidence`, `agents/scoring/index.ts:68`, explicitly commented "immune to model hallucinations"). It awards up to 25 for a verified website, 20 for a verified *absence* of website, 20 (+5 for a WhatsApp CTA) for a valid phone, and 15–25 for reputation depth, with a deliberate carve-out: `js_rendered_uncertain` and `inaccessible` award **zero** website confidence rather than being treated as absence. That carve-out is Law 2 implemented correctly, by hand, in the right place. Preserve it through any refactor.
 
 **Deterministic guardrails layered on top:** `applyVisualWebsiteQuality` (`scoring.ts:30`) caps the website dimension at 25 and can pull it down for a visibly broken site; `computeEvidenceTier` (`:140`) buckets confidence; `applyEvidenceQualityCeilings` (`arbiter.ts:147`) prevents a dimension from exceeding what the evidence supports; `applyScoreCap` (`lib/scoringGuardrails.ts:123`) caps the total; `computeWeightedTotal` (`lib/scoringMath.ts:19`) applies per-industry weights from `industryProfiles.ts`.
 
@@ -1180,7 +1180,7 @@ Routing: **HOT.** Send this week, top of queue, door #2 ("running ads with nowhe
 
 ### 12.1 What it does — **BUILT and well built**
 
-`agents/arbiter.ts` runs a **structurally blind** second assessment. `runBlindArbiterScoring` (`:35`) scores the same seven dimensions from evidence alone, **without seeing the Scoring agent's output** — the comment at `:35` says so and the code honors it. Then `applyEvidenceQualityCeilings` (`:147`) constrains the blind scores, `computeWeightedTotal` + `applyScoreCap` produce `blindTotal`, and `dimensionComparisons` (`:302-308`) pairs blind against scoring per dimension.
+`agents/arbiter/index.ts` runs a **structurally blind** second assessment. `runBlindArbiterScoring` (`:35`) scores the same seven dimensions from evidence alone, **without seeing the Scoring agent's output** — the comment at `:35` says so and the code honors it. Then `applyEvidenceQualityCeilings` (`:147`) constrains the blind scores, `computeWeightedTotal` + `applyScoreCap` produce `blindTotal`, and `dimensionComparisons` (`:302-308`) pairs blind against scoring per dimension.
 
 **Disagreement detection** (`arbiter.ts:~311`):
 
@@ -1289,7 +1289,7 @@ Every decision the system makes, who owns it, and what happens on unknown input.
 | 3 | 8 | Second angle or a case study | A *different* door, or proof from a similar business. |
 | 4 | 15 | "Should I close your file?" | Highest-reply touch in cold email and the one everyone omits. |
 
-**State: PARTIAL.** `agents/drafting.ts` produces **three** touches with `delayDays` hardcoded to `0/4/8` at `:384/390/396` (defaults) and again at `:435/441/447` (finals). The model's proposed cadence is discarded at both points.
+**State: PARTIAL.** `agents/drafting/index.ts` produces **three** touches with `delayDays` hardcoded to `0/4/8` at `:384/390/396` (defaults) and again at `:435/441/447` (finals). The model's proposed cadence is discarded at both points.
 
 **And the defect is now defended by a test.** `eval/testDraftingSequence.ts:93-95` asserts `delayDays === 0`, `=== 4`, `=== 8`. **Change the code and the test in one commit**, or the next person to run the suite will revert the fix as a regression.
 
@@ -1301,7 +1301,7 @@ Reason 0/3/8/15 beats 0/4/8: US B2B decision-makers read cold email on a weekly 
 
 ### 14.3 The claim validator — **BUILT**, and stronger than expected
 
-`containsUnsupportedClaim` (`agents/drafting.ts:82-97`) returns `true` (inadmissible) when the draft contains:
+`containsUnsupportedClaim` (`agents/drafting/index.ts:82-97`) returns `true` (inadmissible) when the draft contains:
 
 - **Placeholders** — `[...]`, "your name", "company name", "insert", "placeholder".
 - **Any unsupported quantity or hype** — `\d+%`, `\d+x`, `\d+ times`, `$\d+`, plus `guarantee`, `will definitely`, `revenue`, `customers gained/lost`, `competitors`, `most customers`, `many customers`.

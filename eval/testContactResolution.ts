@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { assessContactVerification } from '../lib/contactVerification';
+import { assessContactVerification } from '../agents/enrichment/lib/contactVerification';
 import { runContactStrategyAgent } from '../agents/contactStrategy';
 import { BuyerIntelligenceOutput, EnrichmentOutput, RawLeadData } from '../src/types';
 

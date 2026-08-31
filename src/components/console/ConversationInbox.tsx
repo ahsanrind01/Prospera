@@ -12,6 +12,7 @@ import {
 import { apiClient } from '../../lib/apiClient';
 import { ConversationRecord, ConversationState } from '../../types';
 import { ConversationThread } from './ConversationThread';
+import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 
 interface ConversationInboxProps {
   initialClientId?: string;
@@ -26,6 +27,7 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const isVisible = useDocumentVisibility();
 
   const fetchClientsAndThreads = async () => {
     try {
@@ -59,10 +61,11 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
   };
 
   useEffect(() => {
+    if (!isVisible) return;
     fetchClientsAndThreads();
     const interval = setInterval(fetchClientsAndThreads, 8000);
     return () => clearInterval(interval);
-  }, [selectedClientId]);
+  }, [selectedClientId, isVisible]);
 
   const filteredConversations = conversations.filter((c) => {
     if (statusFilter !== 'all' && c.state !== statusFilter) return false;

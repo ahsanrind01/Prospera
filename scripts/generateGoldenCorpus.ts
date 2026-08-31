@@ -82,16 +82,16 @@ function updateLegacyGoldenLeads() {
     const commercialValue: GoldenLevel = isExcluded
       ? 'low'
       : ['Luxury Clothing', 'Enterprise', 'Corporate'].some((x) => (raw.category || '').includes(x))
-      ? 'high'
-      : humanScore >= 60
-      ? 'high'
-      : 'medium';
+        ? 'high'
+        : humanScore >= 60
+          ? 'high'
+          : 'medium';
     const reachability: GoldenLevel = raw.phone || enrichment.detectedSocials?.length ? 'high' : 'medium';
     const decisionMakerAccess: GoldenLevel = isExcluded
       ? 'low'
       : ['Law', 'Accounting', 'Dental', 'Clinic', 'Bakery', 'HVAC', 'Plumbing'].some((k) => (raw.category || '').includes(k))
-      ? 'high'
-      : 'medium';
+        ? 'high'
+        : 'medium';
 
     raw.isSynthetic = false;
 
@@ -187,7 +187,7 @@ function generateComprehensiveAblations(): GoldenRecord[] {
     const id = `abl_arb_${String(i).padStart(3, '0')}`;
     let name = `Arbiter Test Practice ${i}`;
     let webQ: GoldenWebsiteQuality = 'good';
-    let ssl = 'https';
+    let ssl: EnrichmentOutput['sslStatus'] = 'https';
     let hasBooking = false;
     let score = 55;
     let leadQ: GoldenLeadQuality = 'borderline';
@@ -221,7 +221,7 @@ function generateComprehensiveAblations(): GoldenRecord[] {
         address: `${200 + i} Industrial Blvd, ${city}`,
         city,
         phone: `+1 555 010 ${String(1000 + i).slice(1)}`,
-        website: webQ === 'none' ? null : `https://${name.toLowerCase().replace(/[^a-z0-9]/g, '')}.example`,
+        website: (webQ as GoldenWebsiteQuality) === 'none' ? null : `https://${name.toLowerCase().replace(/[^a-z0-9]/g, '')}.example`,
         rating: 4.6,
         userRatingsTotal: isBorderline ? 8 : 95,
         types: ['service.business'],
@@ -230,7 +230,7 @@ function generateComprehensiveAblations(): GoldenRecord[] {
         discoverySources: ['google_maps'],
       },
       {
-        hasWebsite: webQ !== 'none',
+        hasWebsite: (webQ as GoldenWebsiteQuality) !== 'none',
         websiteQuality: webQ,
         sslStatus: ssl,
         mobileOptimizedHint: webQ === 'good' || webQ === 'excellent',
@@ -669,7 +669,7 @@ function generateComprehensiveAblations(): GoldenRecord[] {
         userRatingsTotal: 75,
         types: ['service.contractor'],
         commercialEligibility: 'eligible',
-        verificationStatus: isExactDup ? 'duplicate_candidate' : 'directory_verified',
+        verificationStatus: isExactDup ? 'needs_review' : 'directory_verified',
         discoverySources: ['web_search'],
       },
       {
@@ -732,119 +732,119 @@ function generateProvisionalCorpus(): GoldenRecord[] {
     baseScore: number;
     commercialValue: GoldenLevel;
   }> = [
-    {
-      category: 'Dental Clinics',
-      types: ['healthcare.dentist', 'healthcare.clinic'],
-      cities: ['Austin, TX', 'Denver, CO', 'Seattle, WA', 'Chicago, IL', 'Lahore, Pakistan', 'London, UK'],
-      nameTemplates: ['Oakmont Family Dental', 'Summit Implant Center', 'Pearl Street Dental Studio', 'Highland Cosmetic Dentistry', 'Metro Smile Care Clinic'],
-      baseScore: 84,
-      commercialValue: 'high',
-    },
-    {
-      category: 'HVAC Specialists',
-      types: ['service.repair', 'service.contractor'],
-      cities: ['Phoenix, AZ', 'Dallas, TX', 'Austin, TX', 'Columbus, OH', 'Toronto, ON'],
-      nameTemplates: ['AirPro Climate Specialists', 'LoneStar Thermal Comfort', 'Desert Breeze Heating & Air', 'Reliable 24/7 HVAC Response', 'Pioneer Air & Energy'],
-      baseScore: 82,
-      commercialValue: 'high',
-    },
-    {
-      category: 'Specialty Cafes & Bakeries',
-      types: ['catering.cafe', 'catering.bakery'],
-      cities: ['Portland, OR', 'Seattle, WA', 'Lahore, Pakistan', 'Karachi, Pakistan', 'Manchester, UK'],
-      nameTemplates: ['Velvet Roast Espresso Lab', 'Crumb & Brioche Bakery', 'Artisan Bean Roasters', 'Rustic Oven Patisserie', 'The Daily Grind Cafe'],
-      baseScore: 78,
-      commercialValue: 'medium',
-    },
-    {
-      category: 'Boutique Law Firms',
-      types: ['office.lawyer', 'legal'],
-      cities: ['New York, NY', 'Seattle, WA', 'Chicago, IL', 'Toronto, ON', 'London, UK'],
-      nameTemplates: ['Vance & Sterling Estate Law', 'Harborview Family Advocates', 'Metropolitan Litigation Partners', 'Beacon Legal Advisory', 'Crestview Commercial Attorneys'],
-      baseScore: 76,
-      commercialValue: 'high',
-    },
-    {
-      category: 'Chartered Accountants',
-      types: ['office.accountant', 'finance'],
-      cities: ['Chicago, IL', 'Toronto, ON', 'London, UK', 'Islamabad, Pakistan', 'Austin, TX'],
-      nameTemplates: ['Oakline Tax & Audit Advisory', 'Summit Business CPAs', 'Pinnacle Financial Advisors', 'Sterling Accounting Solutions', 'Heritage Tax Consultants'],
-      baseScore: 74,
-      commercialValue: 'high',
-    },
-    {
-      category: 'Plumbing & Rooter',
-      types: ['service.plumber', 'service.repair'],
-      cities: ['Austin, TX', 'Dallas, TX', 'Denver, CO', 'Phoenix, AZ', 'Birmingham, UK'],
-      nameTemplates: ['MasterFlow Emergency Plumbing', 'Apex Hydrojetting & Drain', 'BlueStar Water & Pipe Specialists', 'Reliable Rooter Response', 'ProFlow Commercial Plumbing'],
-      baseScore: 80,
-      commercialValue: 'high',
-    },
-    {
-      category: 'Roofing & Construction',
-      types: ['service.contractor', 'roofing'],
-      cities: ['Dallas, TX', 'Austin, TX', 'Columbus, OH', 'Denver, CO', 'Toronto, ON'],
-      nameTemplates: ['LoneStar Pro Roofing & Solar', 'Apex Storm Restoration', 'Timberline Commercial Roofing', 'Heritage Roof & Exterior Works', 'Pinnacle Shield Roofing'],
-      baseScore: 85,
-      commercialValue: 'high',
-    },
-    {
-      category: 'Car Repair & Auto Tuning',
-      types: ['service.auto_repair', 'auto'],
-      cities: ['Chicago, IL', 'Dallas, TX', 'Lahore, Pakistan', 'Phoenix, AZ', 'Manchester, UK'],
-      nameTemplates: ['Precision Transmission & Brake', 'Speedcraft Motor Works', 'Metro Auto Diagnostics', 'Apex European Auto Care', 'Redline Performance Garage'],
-      baseScore: 72,
-      commercialValue: 'medium',
-    },
-    {
-      category: 'Fitness Centers & Gyms',
-      types: ['healthcare.wellness', 'sports.gym'],
-      cities: ['Austin, TX', 'Seattle, WA', 'Denver, CO', 'Lahore, Pakistan', 'London, UK'],
-      nameTemplates: ['CrossFit IronForge', 'Summit Pilates & Movement', 'Apex Performance Gym', 'Urban Core Fitness Studio', 'Elevate Strength & Conditioning'],
-      baseScore: 68,
-      commercialValue: 'medium',
-    },
-    {
-      category: 'Beauty Salons & Spas',
-      types: ['service.beauty', 'spa'],
-      cities: ['Lahore, Pakistan', 'Islamabad, Pakistan', 'New York, NY', 'Austin, TX', 'London, UK'],
-      nameTemplates: ['Glow Aesthetics Lounge', 'Velvet & Silk Day Spa', 'Lumiere Beauty Studio', 'Aura Skincare & Wellness', 'Elite Hair & Spa Atelier'],
-      baseScore: 77,
-      commercialValue: 'medium',
-    },
-    {
-      category: 'Boutique Hotels & Guest Houses',
-      types: ['hospitality.hotel', 'tourism'],
-      cities: ['Islamabad, Pakistan', 'Portland, OR', 'Seattle, WA', 'Manchester, UK', 'Denver, CO'],
-      nameTemplates: ['Pine Crest Boutique Lodge', 'Heritage Haven Guest Suites', 'The Riverfront Manor Inn', 'Summit View Mountain Retreat', 'The Kensington Townhouse Hotel'],
-      baseScore: 81,
-      commercialValue: 'high',
-    },
-    {
-      category: 'Freight Logistics & Transport',
-      types: ['commercial.logistics', 'transport'],
-      cities: ['Columbus, OH', 'Chicago, IL', 'Dallas, TX', 'Toronto, ON', 'Manchester, UK'],
-      nameTemplates: ['Pioneer Freight Lines', 'Midwest Regional Logistics', 'Apex Cargo & Pallet Solutions', 'Titan Heavy Haul Transport', 'SwiftRoute Express Freight'],
-      baseScore: 70,
-      commercialValue: 'high',
-    },
-    {
-      category: 'Architectural & Engineering Services',
-      types: ['office.engineer', 'office.architect'],
-      cities: ['Austin, TX', 'Seattle, WA', 'Boston, MA', 'Denver, CO', 'Toronto, ON'],
-      nameTemplates: ['Vanguard Structural Engineering', 'Crestline Architectural Studio', 'Apex Civil Survey & Design', 'Benchmark Environmental Engineers', 'Matrix Urban Planning & Survey'],
-      baseScore: 79,
-      commercialValue: 'high',
-    },
-    {
-      category: 'Government & Public Utility',
-      types: ['government.office', 'public_institution'],
-      cities: ['Austin, TX', 'Seattle, WA', 'Denver, CO', 'Chicago, IL', 'London, UK'],
-      nameTemplates: ['Municipal Water & Wastewater District', 'County Court Administration', 'Public School Board Headquarters', 'City Transit Authority Operations', 'Regional Health Department Annex'],
-      baseScore: 8,
-      commercialValue: 'low',
-    },
-  ];
+      {
+        category: 'Dental Clinics',
+        types: ['healthcare.dentist', 'healthcare.clinic'],
+        cities: ['Austin, TX', 'Denver, CO', 'Seattle, WA', 'Chicago, IL', 'Lahore, Pakistan', 'London, UK'],
+        nameTemplates: ['Oakmont Family Dental', 'Summit Implant Center', 'Pearl Street Dental Studio', 'Highland Cosmetic Dentistry', 'Metro Smile Care Clinic'],
+        baseScore: 84,
+        commercialValue: 'high',
+      },
+      {
+        category: 'HVAC Specialists',
+        types: ['service.repair', 'service.contractor'],
+        cities: ['Phoenix, AZ', 'Dallas, TX', 'Austin, TX', 'Columbus, OH', 'Toronto, ON'],
+        nameTemplates: ['AirPro Climate Specialists', 'LoneStar Thermal Comfort', 'Desert Breeze Heating & Air', 'Reliable 24/7 HVAC Response', 'Pioneer Air & Energy'],
+        baseScore: 82,
+        commercialValue: 'high',
+      },
+      {
+        category: 'Specialty Cafes & Bakeries',
+        types: ['catering.cafe', 'catering.bakery'],
+        cities: ['Portland, OR', 'Seattle, WA', 'Lahore, Pakistan', 'Karachi, Pakistan', 'Manchester, UK'],
+        nameTemplates: ['Velvet Roast Espresso Lab', 'Crumb & Brioche Bakery', 'Artisan Bean Roasters', 'Rustic Oven Patisserie', 'The Daily Grind Cafe'],
+        baseScore: 78,
+        commercialValue: 'medium',
+      },
+      {
+        category: 'Boutique Law Firms',
+        types: ['office.lawyer', 'legal'],
+        cities: ['New York, NY', 'Seattle, WA', 'Chicago, IL', 'Toronto, ON', 'London, UK'],
+        nameTemplates: ['Vance & Sterling Estate Law', 'Harborview Family Advocates', 'Metropolitan Litigation Partners', 'Beacon Legal Advisory', 'Crestview Commercial Attorneys'],
+        baseScore: 76,
+        commercialValue: 'high',
+      },
+      {
+        category: 'Chartered Accountants',
+        types: ['office.accountant', 'finance'],
+        cities: ['Chicago, IL', 'Toronto, ON', 'London, UK', 'Islamabad, Pakistan', 'Austin, TX'],
+        nameTemplates: ['Oakline Tax & Audit Advisory', 'Summit Business CPAs', 'Pinnacle Financial Advisors', 'Sterling Accounting Solutions', 'Heritage Tax Consultants'],
+        baseScore: 74,
+        commercialValue: 'high',
+      },
+      {
+        category: 'Plumbing & Rooter',
+        types: ['service.plumber', 'service.repair'],
+        cities: ['Austin, TX', 'Dallas, TX', 'Denver, CO', 'Phoenix, AZ', 'Birmingham, UK'],
+        nameTemplates: ['MasterFlow Emergency Plumbing', 'Apex Hydrojetting & Drain', 'BlueStar Water & Pipe Specialists', 'Reliable Rooter Response', 'ProFlow Commercial Plumbing'],
+        baseScore: 80,
+        commercialValue: 'high',
+      },
+      {
+        category: 'Roofing & Construction',
+        types: ['service.contractor', 'roofing'],
+        cities: ['Dallas, TX', 'Austin, TX', 'Columbus, OH', 'Denver, CO', 'Toronto, ON'],
+        nameTemplates: ['LoneStar Pro Roofing & Solar', 'Apex Storm Restoration', 'Timberline Commercial Roofing', 'Heritage Roof & Exterior Works', 'Pinnacle Shield Roofing'],
+        baseScore: 85,
+        commercialValue: 'high',
+      },
+      {
+        category: 'Car Repair & Auto Tuning',
+        types: ['service.auto_repair', 'auto'],
+        cities: ['Chicago, IL', 'Dallas, TX', 'Lahore, Pakistan', 'Phoenix, AZ', 'Manchester, UK'],
+        nameTemplates: ['Precision Transmission & Brake', 'Speedcraft Motor Works', 'Metro Auto Diagnostics', 'Apex European Auto Care', 'Redline Performance Garage'],
+        baseScore: 72,
+        commercialValue: 'medium',
+      },
+      {
+        category: 'Fitness Centers & Gyms',
+        types: ['healthcare.wellness', 'sports.gym'],
+        cities: ['Austin, TX', 'Seattle, WA', 'Denver, CO', 'Lahore, Pakistan', 'London, UK'],
+        nameTemplates: ['CrossFit IronForge', 'Summit Pilates & Movement', 'Apex Performance Gym', 'Urban Core Fitness Studio', 'Elevate Strength & Conditioning'],
+        baseScore: 68,
+        commercialValue: 'medium',
+      },
+      {
+        category: 'Beauty Salons & Spas',
+        types: ['service.beauty', 'spa'],
+        cities: ['Lahore, Pakistan', 'Islamabad, Pakistan', 'New York, NY', 'Austin, TX', 'London, UK'],
+        nameTemplates: ['Glow Aesthetics Lounge', 'Velvet & Silk Day Spa', 'Lumiere Beauty Studio', 'Aura Skincare & Wellness', 'Elite Hair & Spa Atelier'],
+        baseScore: 77,
+        commercialValue: 'medium',
+      },
+      {
+        category: 'Boutique Hotels & Guest Houses',
+        types: ['hospitality.hotel', 'tourism'],
+        cities: ['Islamabad, Pakistan', 'Portland, OR', 'Seattle, WA', 'Manchester, UK', 'Denver, CO'],
+        nameTemplates: ['Pine Crest Boutique Lodge', 'Heritage Haven Guest Suites', 'The Riverfront Manor Inn', 'Summit View Mountain Retreat', 'The Kensington Townhouse Hotel'],
+        baseScore: 81,
+        commercialValue: 'high',
+      },
+      {
+        category: 'Freight Logistics & Transport',
+        types: ['commercial.logistics', 'transport'],
+        cities: ['Columbus, OH', 'Chicago, IL', 'Dallas, TX', 'Toronto, ON', 'Manchester, UK'],
+        nameTemplates: ['Pioneer Freight Lines', 'Midwest Regional Logistics', 'Apex Cargo & Pallet Solutions', 'Titan Heavy Haul Transport', 'SwiftRoute Express Freight'],
+        baseScore: 70,
+        commercialValue: 'high',
+      },
+      {
+        category: 'Architectural & Engineering Services',
+        types: ['office.engineer', 'office.architect'],
+        cities: ['Austin, TX', 'Seattle, WA', 'Boston, MA', 'Denver, CO', 'Toronto, ON'],
+        nameTemplates: ['Vanguard Structural Engineering', 'Crestline Architectural Studio', 'Apex Civil Survey & Design', 'Benchmark Environmental Engineers', 'Matrix Urban Planning & Survey'],
+        baseScore: 79,
+        commercialValue: 'high',
+      },
+      {
+        category: 'Government & Public Utility',
+        types: ['government.office', 'public_institution'],
+        cities: ['Austin, TX', 'Seattle, WA', 'Denver, CO', 'Chicago, IL', 'London, UK'],
+        nameTemplates: ['Municipal Water & Wastewater District', 'County Court Administration', 'Public School Board Headquarters', 'City Transit Authority Operations', 'Regional Health Department Annex'],
+        baseScore: 8,
+        commercialValue: 'low',
+      },
+    ];
 
   let counter = 1;
 
@@ -865,7 +865,7 @@ function generateProvisionalCorpus(): GoldenRecord[] {
 
         let hasSite = true;
         let webQ: GoldenWebsiteQuality = 'good';
-        let sslStatus = 'https';
+        let sslStatus: EnrichmentOutput['sslStatus'] = 'https';
         let mobileHint = true;
         let hasBooking = false;
         let score = v.baseScore;

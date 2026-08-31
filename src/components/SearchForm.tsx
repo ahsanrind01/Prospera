@@ -24,7 +24,7 @@ interface SearchFormProps {
 // Research-backed high-converting B2B niches ranked by cold email reply rates & deal size
 const HIGH_CONVERTING_INDUSTRIES = [
   {
-    group: 'Common local business searches',
+    group: 'Common Local Business Searches',
     items: [
       { name: 'Clinics', tag: 'Healthcare', avgDeal: 'Local service' },
       { name: 'Dentists', tag: 'Healthcare', avgDeal: 'High LTV' },
@@ -39,41 +39,48 @@ const HIGH_CONVERTING_INDUSTRIES = [
     ],
   },
   {
-    group: 'High-Ticket Home & Commercial Services (Highest Reply Rates)',
+    group: '1. Staffing & Recruiting Agencies',
     items: [
-      { name: 'Roofing & Solar Contractors', tag: 'High Ticket · 18-24% Reply Rate', avgDeal: '$15k-$35k' },
-      { name: 'HVAC & Climate Control Specialists', tag: 'High Urgency · 16-22% Reply Rate', avgDeal: '$8k-$20k' },
-      { name: 'Plumbing & Emergency Rooter', tag: 'Mobile-Critical · 15-20% Reply Rate', avgDeal: '$3k-$12k' },
-      { name: 'Interior Architecture & High-End Remodeling', tag: 'Visual Portfolio · 14-19% Reply Rate', avgDeal: '$25k-$80k' },
-      { name: 'Commercial Landscaping & Tree Care', tag: 'B2B Contracts · 12-18% Reply Rate', avgDeal: '$5k-$25k' },
-      { name: 'Water Damage Restoration & Remediation', tag: 'Emergency Need · 17-23% Reply Rate', avgDeal: '$10k-$30k' },
+      { name: 'Staffing & Recruiting Agencies', tag: 'High Volume · 15-22% Reply Rate', avgDeal: '$5k-$25k' },
+      { name: 'Healthcare Staffing Agencies', tag: 'High Margin · 18-24% Reply Rate', avgDeal: '$10k-$40k' },
+      { name: 'IT Staffing & Tech Recruiters', tag: 'High Ticket · 14-20% Reply Rate', avgDeal: '$15k-$50k' },
+      { name: 'Construction & Trade Labor Staffing', tag: 'B2B Placement · 16-21% Reply Rate', avgDeal: '$8k-$30k' },
+      { name: 'Executive Search Firms', tag: 'Retained C-Suite · 12-18% Reply Rate', avgDeal: '$20k-$60k' },
     ],
   },
   {
-    group: 'Medical, Dental & Aesthetic Clinics (High Customer LTV)',
+    group: '2. Non-Medical Home Care Agencies',
     items: [
-      { name: 'Cosmetic Dentistry & Implant Clinics', tag: 'High LTV · 15-21% Reply Rate', avgDeal: '$5k-$40k' },
-      { name: 'Medical Spas & Aesthetic Dermatology', tag: 'Booking-Dependent · 16-22% Reply Rate', avgDeal: '$3k-$15k' },
-      { name: 'Physical Therapy & Sports Rehabilitation', tag: 'Patient Funnel · 13-18% Reply Rate', avgDeal: '$2k-$10k' },
-      { name: 'Chiropractic & Wellness Centers', tag: 'Local SEO Need · 12-17% Reply Rate', avgDeal: '$2k-$8k' },
-      { name: 'Veterinary Specialty & Emergency Hospitals', tag: '24/7 Demand · 14-19% Reply Rate', avgDeal: '$3k-$15k' },
+      { name: 'Non-Medical Home Care Agencies', tag: 'Private Duty · 17-23% Reply Rate', avgDeal: '$8k-$35k' },
+      { name: 'In-Home Senior & Companion Care', tag: 'Direct Pay · 16-22% Reply Rate', avgDeal: '$6k-$25k' },
     ],
   },
   {
-    group: 'Professional B2B Advisory & Legal',
+    group: '3. Freight Brokerages & Logistics',
     items: [
-      { name: 'Boutique Law Firms & Corporate Litigation', tag: 'High Retainer · 11-16% Reply Rate', avgDeal: '$10k-$50k' },
-      { name: 'Chartered Accountants & CPA Tax Consultants', tag: 'Security-Sensitive · 14-19% Reply Rate', avgDeal: '$4k-$20k' },
-      { name: 'Wealth Advisory & Private Wealth Management', tag: 'Credibility Gap · 10-15% Reply Rate', avgDeal: '$15k-$60k' },
+      { name: 'Freight Brokerages', tag: 'High Volume · 14-19% Reply Rate', avgDeal: '$10k-$50k' },
+      { name: '3PL Logistics Companies', tag: 'Supply Chain · 13-18% Reply Rate', avgDeal: '$15k-$60k' },
     ],
   },
   {
-    group: 'Hospitality, Luxury & Specialty Automotive',
+    group: '4. Property Management Companies',
     items: [
-      { name: 'Boutique Hotels & Luxury Guest Houses', tag: 'Save 18% OTA Fees · 15-20% Reply Rate', avgDeal: '$20k-$100k' },
-      { name: 'High-Ticket Wedding Catering & Event Planners', tag: 'Portfolio Driven · 14-18% Reply Rate', avgDeal: '$10k-$50k' },
-      { name: 'Luxury Auto Detailing & Ceramic Coating', tag: 'Visual Showcase · 13-17% Reply Rate', avgDeal: '$2k-$8k' },
-      { name: 'Specialty Artisan Cafes & Bakeries', tag: 'Direct Order Menu · 12-16% Reply Rate', avgDeal: '$2k-$10k' },
+      { name: 'Property Management Companies', tag: 'Long Retainers · 16-22% Reply Rate', avgDeal: '$12k-$45k' },
+    ],
+  },
+  {
+    group: '5. Niche Law Practices',
+    items: [
+      { name: 'Immigration Attorneys', tag: 'High Demand · 15-20% Reply Rate', avgDeal: '$5k-$25k' },
+      { name: 'Workers\' Compensation Attorneys', tag: 'High Case Value · 14-19% Reply Rate', avgDeal: '$8k-$40k' },
+      { name: 'Probate & Estate Planning Lawyers', tag: 'High Ticket · 13-18% Reply Rate', avgDeal: '$6k-$30k' },
+    ],
+  },
+  {
+    group: '6. Mortgage & Commercial Storage',
+    items: [
+      { name: 'Mortgage Brokers', tag: 'High Commission · 12-17% Reply Rate', avgDeal: '$5k-$20k' },
+      { name: 'Self-Storage Facilities', tag: 'Unit Occupancy · 11-16% Reply Rate', avgDeal: '$4k-$15k' },
     ],
   },
 ];
@@ -86,21 +93,15 @@ const COUNTRIES_AND_CITIES: Record<
     flag: '🇺🇸',
     countryCode: 'US',
     cities: [
-      'Austin, TX',
-      'Seattle, WA',
-      'Chicago, IL',
-      'Houston, TX',
       'Miami, FL',
-      'Dallas, TX',
+      'Austin, TX',
+      'Raleigh, NC',
+      'Washington, DC',
       'Denver, CO',
-      'Los Angeles, CA',
-      'New York, NY',
-      'Phoenix, AZ',
       'Atlanta, GA',
-      'Boston, MA',
-      'San Diego, CA',
-      'Nashville, TN',
-      'San Francisco, CA',
+      'Huntsville, AL',
+      'Oklahoma City, OK',
+      'Colorado Springs, CO',
     ],
   },
   'United Kingdom': {
@@ -117,48 +118,6 @@ const COUNTRIES_AND_CITIES: Record<
       'Liverpool',
       'Sheffield',
     ],
-  },
-  'Canada': {
-    flag: '🇨🇦',
-    countryCode: 'CA',
-    cities: [
-      'Toronto, ON',
-      'Vancouver, BC',
-      'Montreal, QC',
-      'Calgary, AB',
-      'Ottawa, ON',
-      'Edmonton, AB',
-    ],
-  },
-  'Pakistan': {
-    flag: '🇵🇰',
-    countryCode: 'PK',
-    cities: [
-      'Lahore',
-      'Karachi',
-      'Islamabad',
-      'Rawalpindi',
-      'Faisalabad',
-      'Multan',
-      'Peshawar',
-      'Sialkot',
-      'Gujranwala',
-    ],
-  },
-  'United Arab Emirates': {
-    flag: '🇦🇪',
-    countryCode: 'AE',
-    cities: ['Dubai', 'Abu Dhabi', 'Sharjah'],
-  },
-  'Australia': {
-    flag: '🇦🇺',
-    countryCode: 'AU',
-    cities: ['Sydney, NSW', 'Melbourne, VIC', 'Brisbane, QLD', 'Perth, WA', 'Adelaide, SA'],
-  },
-  'Germany': {
-    flag: '🇩🇪',
-    countryCode: 'DE',
-    cities: ['Berlin', 'Munich', 'Frankfurt', 'Hamburg', 'Cologne', 'Düsseldorf'],
   },
 };
 
@@ -401,11 +360,21 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
         </div>
 
         {/* Informative High-Converting Target Banner */}
-        <div className="bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] rounded-xl p-2.5 flex items-start gap-2 text-[11.5px] text-[#58524A] dark:text-[#c9d1d9] leading-normal">
-          <TrendingUp className="h-3.5 w-3.5 text-[#5B7F63] dark:text-[#7ee787] shrink-0 mt-0.5" />
-          <span className="break-words">
-            Searching for <strong>{isCustomIndustry ? customIndustry || 'a custom category' : selectedIndustry}</strong> in <strong>{isCustomCity ? customCity || 'a custom city' : selectedCity}</strong>
-          </span>
+        <div className="bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] rounded-xl p-2.5 space-y-1.5 text-[11.5px] text-[#58524A] dark:text-[#c9d1d9] leading-normal">
+          <div className="flex items-start gap-2">
+            <TrendingUp className="h-3.5 w-3.5 text-[#5B7F63] dark:text-[#7ee787] shrink-0 mt-0.5" />
+            <span className="break-words">
+              Searching for <strong>{isCustomIndustry ? customIndustry || 'a custom category' : selectedIndustry}</strong> in <strong>{isCustomCity ? customCity || 'a custom city' : selectedCity}</strong>
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200/60 dark:border-slate-800">
+            <span className="flex items-center gap-1">
+              <ShieldCheck className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+              <span>Discovery Cell Guard (§8): 14d cooldown &amp; 90d cap (250 leads)</span>
+            </span>
+            <span className="font-semibold text-emerald-600 dark:text-emerald-400">Reviews Mode Default</span>
+          </div>
         </div>
         {isLoading && progressMessage && (
           <div className="flex items-start gap-2 rounded-xl border border-[#CAD8E2] dark:border-[#30363d] bg-[#F2F6F8] dark:bg-[#21262d] px-3 py-2 text-[11.5px] text-[#5C7690] dark:text-[#79c0ff]" aria-live="polite">

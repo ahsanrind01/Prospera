@@ -1,14 +1,17 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo } from 'react';
 import { Header } from './components/Header';
 import { SearchForm } from './components/SearchForm';
 import { LiveTraceFeed } from './components/LiveTraceFeed';
 import { DisagreementShowcase } from './components/DisagreementShowcase';
 import { LeadBoard } from './components/LeadBoard';
-import { LeadDetailModal } from './components/LeadDetailModal';
-import { SalesDashboardModal } from './components/SalesDashboardModal';
-import { SettingsModal } from './components/SettingsModal';
 import { BulkPreflightDialog, BulkResultReportDialog, BulkResultItem } from './components/BulkActionModals';
-import { OperatorWorkspace } from './components/console/OperatorWorkspace';
+import { LeadDetailErrorBoundary } from './components/LeadDetailErrorBoundary';
+const LeadDetailModal = lazy(() => import('./components/LeadDetailModal').then((module) => ({ default: module.LeadDetailModal })));
+const SalesDashboardModal = lazy(() => import('./components/SalesDashboardModal').then((module) => ({ default: module.SalesDashboardModal })));
+const PipelineDataFlowModal = lazy(() => import('./components/PipelineDataFlowModal').then((module) => ({ default: module.PipelineDataFlowModal })));
+const BudgetDashboardModal = lazy(() => import('./components/BudgetDashboardModal').then((module) => ({ default: module.BudgetDashboardModal })));
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })));
+const OperatorWorkspace = lazy(() => import('./components/console/OperatorWorkspace').then((module) => ({ default: module.OperatorWorkspace })));
 import { LeadRecord, LeadStatus, RunRecord, TraceEvent, SalesOutcomeStatus } from './types';
 import { ShieldAlert, Search, Scale, Activity, X, Square, Sliders } from 'lucide-react';
 import { z } from 'zod';
@@ -25,6 +28,7 @@ import {
   authSessionSchema,
   runDetailsSchema,
 } from './lib/apiClient';
+import { useDocumentVisibility } from './lib/useDocumentVisibility';
 
 export default function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -37,6 +41,7 @@ export default function App() {
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+  const isDocumentVisible = useDocumentVisibility();
 
   // Bulk action preflight & results state
   const [bulkPreflight, setBulkPreflight] = useState<{
@@ -75,6 +80,7 @@ export default function App() {
 
   // Left sidebar tab selection: 'find' | 'second_opinion' | 'operator_console'
   const [sidebarTab, setSidebarTab] = useState<'find' | 'second_opinion' | 'operator_console'>('find');
+  const [operatorConsoleInitialView, setOperatorConsoleInitialView] = useState<'replies' | 'prospects'>('replies');
   const [searchFormKey, setSearchFormKey] = useState(0);
 
   // Agent Activity right slide-over drawer state
@@ -113,6 +119,16 @@ export default function App() {
 
   // Sales Analytics Dashboard Modal
   const [isDashboardOpen, setIsDashboardOpen] = useState(false);
+
+  // Raw Pipeline Data Flow & Logs Modal
+  const [isDataFlowModalOpen, setIsDataFlowModalOpen] = useState(false);
+  const [isBudgetDashboardOpen, setIsBudgetDashboardOpen] = useState(false);
+  const [selectedLogsRunId, setSelectedLogsRunId] = useState<string | null>(null);
+
+  const handleOpenLogs = useCallback((runId?: string) => {
+    setSelectedLogsRunId(runId || (workspaceRunId !== 'all' ? workspaceRunId : (activeRunId || 'all')));
+    setIsDataFlowModalOpen(true);
+  }, [workspaceRunId, activeRunId]);
 
   // Settings modal
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -168,10 +184,6 @@ export default function App() {
         all.push(...(items as unknown as LeadRecord[]));
         if (Array.isArray(payload) || !payload?.hasMore || items.length === 0) break;
       } catch (err: any) {
-        if (err?.isAuthError || err?.status === 401) {
-          setAuthRequired(true);
-          throw new Error('Authentication required');
-        }
         throw err;
       }
     }
@@ -181,15 +193,9 @@ export default function App() {
   const fetchAllData = useCallback(async () => {
     try {
       const [runsData, leadsRes, eventsRes, configData] = await Promise.all([
-        apiClient.get<any>('/api/runs', undefined, runListSchema).catch((err) => {
-          if (err?.isAuthError) setAuthRequired(true);
-          return null;
-        }),
-        fetchAllLeads().catch((err) => {
-          if (err?.message === 'Authentication required') setAuthRequired(true);
-          return [];
-        }),
-        apiClient.get('/api/trace-events', undefined, traceEventsSchema).catch(() => []),
+        apiClient.get<any>('/api/runs', undefined, runListSchema).catch(() => null),
+        fetchAllLeads().catch(() => []),
+        apiClient.get('/api/trace-events?limit=100', undefined, traceEventsSchema).catch(() => []),
         apiClient.get<any>('/api/config-status', undefined, configStatusSchema).catch(() => null),
       ]);
 
@@ -211,7 +217,7 @@ export default function App() {
       setLeads(leadsRes);
       setBoardLeads(leadsRes);
 
-      const nextEvents = Array.isArray(eventsRes) ? eventsRes.slice(-150) : [];
+      const nextEvents = Array.isArray(eventsRes) ? eventsRes : [];
       setEvents(nextEvents);
       setBoardEvents(nextEvents);
 
@@ -227,6 +233,20 @@ export default function App() {
   useEffect(() => {
     fetchAllData();
   }, [fetchAllData]);
+
+  // Historical raw logs are loaded only when the operator opens the Logs
+  // screen. This keeps the normal workspace light without reducing pipeline
+  // execution or the live SSE activity stream.
+  useEffect(() => {
+    if (!isDataFlowModalOpen) return;
+    let cancelled = false;
+    apiClient.get('/api/trace-events?limit=5000', undefined, traceEventsSchema)
+      .then((loadedEvents) => {
+        if (!cancelled && Array.isArray(loadedEvents)) setEvents(loadedEvents);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [isDataFlowModalOpen]);
 
   // The board/activity workspace uses the scoped run endpoint when a run is
   // selected. Analytics and the detail modal continue using the full store.
@@ -246,7 +266,7 @@ export default function App() {
       .then((data) => {
         if (cancelled) return;
         setBoardLeads(Array.isArray(data.leads) ? data.leads : []);
-        setBoardEvents(Array.isArray(data.events) ? data.events.slice(-500) : []);
+        setBoardEvents(Array.isArray(data.events) ? data.events : []);
       })
       .catch(() => {
         if (!cancelled) {
@@ -257,14 +277,72 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [workspaceRunId, leads, events]);
+  }, [workspaceRunId, leads]);
 
   // ----------------------------------------------------
-  // SSE Streaming for Real-Time Trace Events
+  // SSE Streaming for Real-Time Trace Events (Lightweight Micro-Batched)
   // ----------------------------------------------------
   useEffect(() => {
     let eventSource: EventSource | null = null;
     let reconnectTimeout: any = null;
+    let eventBatchBuffer: TraceEvent[] = [];
+    let flushTimer: any = null;
+    let leadRefreshTimer: any = null;
+
+    const flushEventBatch = () => {
+      if (eventBatchBuffer.length === 0) return;
+      const batch = eventBatchBuffer;
+      eventBatchBuffer = [];
+
+      setEvents((prev) => {
+        const existingIds = new Set(batch.map((e) => e.id));
+        const filtered = prev.filter((e) => !existingIds.has(e.id));
+        return [...filtered, ...batch].slice(-1000);
+      });
+
+      // The activity drawer renders the selected-run projection rather than
+      // the historical global event store. Keep that projection in sync with
+      // SSE as events arrive; previously it only changed when the run selector
+      // changed, so live activity was invisible until a later refresh.
+      setBoardEvents((prev) => {
+        const relevant = workspaceRunId === 'all'
+          ? batch
+          : batch.filter((event) => event.runId === workspaceRunId);
+        if (relevant.length === 0) return prev;
+        const byId = new Map(prev.map((event) => [event.id, event]));
+        for (const event of relevant) byId.set(event.id, event);
+        return Array.from(byId.values()).slice(-1000);
+      });
+    };
+
+    const scheduleDebouncedRefresh = (targetRunId?: string) => {
+      if (leadRefreshTimer) return; // Already scheduled
+      leadRefreshTimer = setTimeout(() => {
+        leadRefreshTimer = null;
+        fetchAllLeads()
+          .then((updatedLeads) => {
+            setLeads(updatedLeads);
+            if (workspaceRunId === 'all') setBoardLeads(updatedLeads);
+          })
+          .catch((err) => console.warn('Could not refresh leads:', err));
+
+        apiClient.get<any>('/api/runs', undefined, runListSchema)
+          .then((updatedRuns) => {
+            const runsList = Array.isArray(updatedRuns) ? updatedRuns : updatedRuns.runs || [];
+            setRuns(runsList);
+            if (targetRunId) {
+              const current = runsList.find((r: RunRecord) => r.id === targetRunId);
+              if (current) {
+                setActiveRun(current);
+                if (current.status !== 'running') {
+                  setIsLoading(false);
+                }
+              }
+            }
+          })
+          .catch((err) => console.warn('Could not refresh runs:', err));
+      }, 1200);
+    };
 
     const connectSSE = () => {
       eventSource = new EventSource('/api/orchestrator/stream');
@@ -279,34 +357,24 @@ export default function App() {
           if (parsed.type === 'connected') return;
 
           const traceEvt = parsed as TraceEvent;
-          setEvents((prev) => {
-            const withoutDuplicate = prev.filter((event) => event.id !== traceEvt.id);
-            return [...withoutDuplicate, traceEvt].slice(-150);
-          });
+          eventBatchBuffer.push(traceEvt);
 
-          // Refresh leads & runs on state changes
+          // Flush events in 200ms lightweight batches
+          if (!flushTimer) {
+            flushTimer = setTimeout(() => {
+              flushTimer = null;
+              flushEventBatch();
+            }, 200);
+          }
+
+          // Debounced lead/run refresh on milestone changes
           if (
             traceEvt.status === 'completed' ||
             traceEvt.status === 'failed' ||
-            traceEvt.agent === 'human_gate'
+            traceEvt.agent === 'human_gate' ||
+            traceEvt.runId === 'temporal-monitor'
           ) {
-            fetchAllLeads()
-              .then((updatedLeads) => setLeads(updatedLeads))
-              .catch((err) => console.warn('Could not refresh leads:', err));
-
-            apiClient.get<any>('/api/runs', undefined, runListSchema)
-              .then((updatedRuns) => {
-                const runsList = Array.isArray(updatedRuns) ? updatedRuns : updatedRuns.runs || [];
-                setRuns(runsList);
-                const current = runsList.find((r: RunRecord) => r.id === traceEvt.runId);
-                if (current) {
-                  setActiveRun(current);
-                  if (current.status !== 'running') {
-                    setIsLoading(false);
-                  }
-                }
-              })
-              .catch((err) => console.warn('Could not refresh runs:', err));
+            scheduleDebouncedRefresh(traceEvt.runId);
           }
         } catch (err) {
           console.error('[SSE] Parse error:', err);
@@ -317,7 +385,6 @@ export default function App() {
         setSseConnected(false);
         setUiError('Live activity disconnected. Reconnecting…');
         eventSource?.close();
-        // Reconnect after 3 seconds
         reconnectTimeout = setTimeout(connectSSE, 3000);
       };
     };
@@ -325,10 +392,59 @@ export default function App() {
     connectSSE();
 
     return () => {
-      if (eventSource) eventSource.close();
+      if (flushTimer) clearTimeout(flushTimer);
+      if (leadRefreshTimer) clearTimeout(leadRefreshTimer);
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
+      eventSource?.close();
     };
-  }, [authRequired]);
+  }, [fetchAllLeads, workspaceRunId]);
+
+  // SSE is the low-latency path, but persisted polling is the recovery path
+  // for browser reconnects and events emitted during an SSE race. Scope this
+  // to the active run and fetch only its compact run payload, rather than
+  // polling every lead and every historical event in the workspace.
+  useEffect(() => {
+    if (!activeRunId || !isLoading) return;
+    let cancelled = false;
+
+    const refreshActiveRun = async () => {
+      try {
+        const details = await apiClient.get<any>(
+          `/api/runs/${encodeURIComponent(activeRunId)}?eventsLimit=500`,
+          undefined,
+          runDetailsSchema
+        );
+        if (cancelled) return;
+        const nextLeads = Array.isArray(details.leads) ? details.leads : [];
+        const nextEvents = Array.isArray(details.events) ? details.events : [];
+        setBoardLeads(nextLeads);
+        setBoardEvents(nextEvents);
+        if (nextLeads.length > 0) {
+          setLeads((previous) => {
+            const byId = new Map(previous.map((lead) => [lead.id, lead]));
+            for (const lead of nextLeads) byId.set(lead.id, lead);
+            return Array.from(byId.values());
+          });
+        }
+        if (details.run) {
+          setActiveRun(details.run);
+          if (details.run.status !== 'running') setIsLoading(false);
+        }
+      } catch {
+        // SSE remains the primary live path; a transient polling failure is
+        // intentionally silent and will be retried on the next tick.
+      }
+    };
+
+    if (isDocumentVisible) void refreshActiveRun();
+    const timer = window.setInterval(() => {
+      if (isDocumentVisible) void refreshActiveRun();
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeRunId, isLoading, isDocumentVisible]);
 
   // ----------------------------------------------------
   // Actions with Safety Gate & Undo Buffering
@@ -352,6 +468,26 @@ export default function App() {
       setActiveRunId(newRun.id);
       setWorkspaceRunId(newRun.id);
       setRuns((prev) => [newRun, ...prev]);
+
+      // Hydrate the accepted run immediately instead of waiting for the next
+      // SSE poll/milestone. This makes the activity drawer useful from the
+      // first provider action and also captures the initial trace events if
+      // the SSE connection was still reconnecting when the run started.
+      void apiClient.get<any>(
+        `/api/runs/${encodeURIComponent(newRun.id)}`,
+        undefined,
+        runDetailsSchema
+      ).then((details) => {
+        setEvents((previous) => {
+          const incoming = Array.isArray(details.events) ? details.events : [];
+          const byId = new Map(previous.map((event) => [event.id, event]));
+          for (const event of incoming) byId.set(event.id, event);
+          return Array.from(byId.values()).slice(-1000);
+        });
+        setBoardEvents(Array.isArray(details.events) ? details.events : []);
+      }).catch((error) => {
+        console.warn('[App] Could not hydrate accepted run activity:', error?.message || error);
+      });
     } catch (err: any) {
       console.error('[App] Start run failed:', err);
       setUiError(err?.name === 'AbortError' ? 'The server did not respond within 15 seconds. Check the server terminal and try again.' : err?.message || 'Could not start the search.');
@@ -395,6 +531,27 @@ export default function App() {
   const handleSelectLead = (leadId: string) => {
     setSelectedLeadId(leadId);
     setIsDetailOpen(true);
+
+    // The board may contain a compact or just-updated lead projection. Fetch
+    // the canonical record before the modal renders all optional enrichment,
+    // scoring, and provenance sections.
+    void apiClient.get<LeadRecord>(
+      `/api/leads/${encodeURIComponent(leadId)}`,
+      undefined,
+      leadSchema as unknown as z.ZodType<LeadRecord>
+    ).then((fullLead) => {
+      setLeads((previous) => previous.map((lead) => lead.id === leadId ? fullLead : lead));
+      setBoardLeads((previous) => previous.map((lead) => lead.id === leadId ? fullLead : lead));
+    }).catch((error) => {
+      console.warn('[App] Could not hydrate selected lead:', error?.message || error);
+    });
+  };
+
+  const handleCloseLeadDetail = () => {
+    // Clear both pieces of state so the detail tree cannot remain mounted
+    // against a stale selected lead after the modal is closed.
+    setIsDetailOpen(false);
+    setSelectedLeadId(null);
   };
 
   const handleApproveLead = async (leadId: string, reviewId?: string) => {
@@ -432,6 +589,22 @@ export default function App() {
       timeoutId: 0,
       undo: () => setPendingToast(null),
     });
+    return updated;
+  };
+
+  const handleQueueLeadForReview = async (leadId: string) => {
+    const updated = await apiClient.post<LeadRecord>(
+      `/api/leads/${leadId}/queue-review`,
+      undefined,
+      { headers: { 'Idempotency-Key': `queue-review:${leadId}` } },
+      leadSchema as unknown as z.ZodType<LeadRecord>
+    );
+    setLeads((prev) => prev.map((lead) => lead.id === leadId ? updated : lead));
+    setBoardLeads((prev) => prev.map((lead) => lead.id === leadId ? updated : lead));
+    setOperatorConsoleInitialView('prospects');
+    setSidebarTab('operator_console');
+    setIsDetailOpen(false);
+    setSelectedLeadId(null);
     return updated;
   };
 
@@ -714,10 +887,6 @@ export default function App() {
 
   const disagreedLeadsCount = leads.filter((l) => l.arbiter && !l.arbiter.agrees).length;
 
-  if (authRequired) {
-    return <div className="min-h-screen bg-[#FAF8F4] flex items-center justify-center p-6"><form onSubmit={authenticate} className="w-full max-w-md rounded-3xl bg-white border border-[#E6E0D4] p-7 shadow-xl space-y-4"><h1 className="text-2xl font-serif font-semibold">Sign in to Prospera</h1><p className="text-sm text-[#58524A]">Credentials are exchanged for secure server cookies and are not stored in this browser.</p>{authError && <p className="rounded-xl bg-[#FFF4F1] p-3 text-sm text-[#A85F4F]">{authError}</p>}<input required type="password" value={appToken} onChange={(e) => setAppToken(e.target.value)} placeholder="Application access token" className="w-full rounded-xl border border-[#E6E0D4] px-3 py-2" /><input type="password" value={adminToken} onChange={(e) => setAdminToken(e.target.value)} placeholder="Admin token" className="w-full rounded-xl border border-[#E6E0D4] px-3 py-2" /><button disabled={authBusy} className="w-full rounded-xl bg-[#5B7F63] px-4 py-2 text-white disabled:opacity-50">{authBusy ? 'Signing in…' : 'Sign in'}</button></form></div>;
-  }
-
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#2C2924] flex flex-col font-sans relative" id="prospera-app-root">
       {/* Top Header */}
@@ -729,17 +898,8 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenSettings={() => setIsSettingsOpen(true)}
-        onOpenDashboard={() => setIsDashboardOpen(true)}
-        onOpenActivityDrawer={() => setIsActivityDrawerOpen(true)}
-        onOpenOperatorConsole={() => setSidebarTab('operator_console')}
-        onOpenReviewQueue={() => {
-          setSidebarTab('find');
-          window.requestAnimationFrame(() => document.getElementById('leads-board-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
-        }}
-        onOpenScoreChanges={() => {
-          setSidebarTab('second_opinion');
-          window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
-        }}
+        onOpenDashboard={undefined}
+        onOpenLogs={undefined}
         onCancelRun={handleCancelRun}
         onNewSearch={() => {
           setSidebarTab('find');
@@ -894,7 +1054,7 @@ export default function App() {
         <section className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-6">
           {sidebarTab === 'operator_console' ? (
             /* 1. Operator Console Workspace */
-            <OperatorWorkspace />
+            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading operator console…</div>}><OperatorWorkspace initialView={operatorConsoleInitialView} /></Suspense>
           ) : sidebarTab === 'find' ? (
             /* 2. Sales Intelligence Cockpit Board */
             <LeadBoard
@@ -911,6 +1071,7 @@ export default function App() {
               onFilteredLeadsChange={setActiveFilteredLeads}
               selectedRunId={workspaceRunId}
               onSelectedRunIdChange={setWorkspaceRunId}
+              onOpenLogs={handleOpenLogs}
             />
           ) : (
             /* 3. Leads with score changes */
@@ -1010,38 +1171,64 @@ export default function App() {
       )}
 
       {/* Lead Detail & Agent Audit Trail Modal with Queue Navigation */}
-      <LeadDetailModal
-        lead={selectedLead}
-        isOpen={isDetailOpen}
-        onClose={() => setIsDetailOpen(false)}
-        onApprove={handleApproveLead}
-        onRejectLead={handleRejectLead}
-        onOverrideScore={handleOverrideScore}
-        onSaveDraft={handleSaveDraft}
-        onSend={handleSendLead}
-        onUpdateOutcome={handleUpdateOutcome}
-        leadsQueue={activeFilteredLeads}
-        onNavigateLead={handleSelectLead}
-      />
+      <Suspense fallback={null}>
+        <div key={selectedLeadId || 'no-lead'}>
+        <LeadDetailErrorBoundary onClose={handleCloseLeadDetail}>
+          <LeadDetailModal
+            lead={selectedLead}
+            isOpen={isDetailOpen}
+            onClose={handleCloseLeadDetail}
+            onApprove={handleApproveLead}
+            onRejectLead={handleRejectLead}
+            onQueueForReview={handleQueueLeadForReview}
+            onOverrideScore={handleOverrideScore}
+            onSaveDraft={handleSaveDraft}
+            onSend={handleSendLead}
+            onUpdateOutcome={handleUpdateOutcome}
+            leadsQueue={activeFilteredLeads}
+            onNavigateLead={handleSelectLead}
+          />
+        </LeadDetailErrorBoundary>
+        </div>
 
       {/* Sales Analytics Dashboard Modal */}
-      <SalesDashboardModal
-        isOpen={isDashboardOpen}
-        onClose={() => setIsDashboardOpen(false)}
-        leads={leads}
-      />
+        <SalesDashboardModal
+          isOpen={isDashboardOpen}
+          onClose={() => setIsDashboardOpen(false)}
+          leads={leads}
+        />
+
+      {/* Raw Pipeline Data Flow & Execution Logs Modal */}
+        <PipelineDataFlowModal
+          isOpen={isDataFlowModalOpen}
+          onClose={() => setIsDataFlowModalOpen(false)}
+          runs={runs}
+          leads={leads}
+          events={events}
+          activeRunId={selectedLogsRunId || (workspaceRunId !== 'all' ? workspaceRunId : (activeRunId || 'all'))}
+          sseConnected={sseConnected}
+        />
 
       {/* Settings Modal */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        configStatus={configStatus}
-        onRunTemporalMonitor={handleRunTemporalMonitor}
-        onRefresh={fetchAllData}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        runs={runs}
-      />
+        <BudgetDashboardModal isOpen={isBudgetDashboardOpen} onClose={() => setIsBudgetDashboardOpen(false)} />
+        <SettingsModal
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+          configStatus={configStatus}
+          onRunTemporalMonitor={handleRunTemporalMonitor}
+          onRefresh={fetchAllData}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          runs={runs}
+          onOpenConsole={() => setSidebarTab('operator_console')}
+          onOpenActivity={() => setIsActivityDrawerOpen(true)}
+          onOpenLogs={() => handleOpenLogs()}
+          onOpenBudgets={() => setIsBudgetDashboardOpen(true)}
+          onOpenAnalytics={() => setIsDashboardOpen(true)}
+          onOpenReviewQueue={() => { setSidebarTab('find'); window.requestAnimationFrame(() => document.getElementById('leads-board-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}
+          onOpenScoreChanges={() => { setSidebarTab('second_opinion'); window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' })); }}
+        />
+      </Suspense>
 
       {/* Bulk Action Preflight Confirmation Dialog */}
       {bulkPreflight && (

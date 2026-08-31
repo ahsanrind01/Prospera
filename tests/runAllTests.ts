@@ -2,6 +2,7 @@
 process.env.CHANNEL_CRED_KEY =
   process.env.CHANNEL_CRED_KEY || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 process.env.NODE_ENV = 'test';
+process.env.USE_MEMORY_DB = 'true';
 
 import { testSecretBox } from './secretBox.test';
 import { testServiceWindow } from './serviceWindow.test';
@@ -13,6 +14,11 @@ import { testProofAndDemo } from './proofAndDemo.test';
 import { testReviewsAndCampaigns } from './reviewsAndCampaigns.test';
 import { testCalibration } from './calibration.test';
 import { testSpecCompliance } from './specCompliance.test';
+import { testMetaAdsBudgetSystem } from './metaAdsBudgetSystem.test';
+import { testComprehensiveSpecPhases } from './comprehensiveSpecPhases.test';
+import { testInquiryPathAudit } from './inquiryPathAudit.test';
+import { testMissedInquiryEvidence } from './missedInquiryEvidence.test';
+import { testStructuralInquiryLoss } from './structuralInquiryLoss.test';
 import { db } from '../server/db/database';
 
 async function runAllTests() {
@@ -37,6 +43,11 @@ async function runAllTests() {
     { name: 'Reviews Engine & Reactivation Campaigns (Bilingual Opt-Out)', fn: testReviewsAndCampaigns },
     { name: 'Calibration Loop, Wilson CI & Operator Approval Gate', fn: testCalibration },
     { name: 'Locked System Specification Compliance', fn: testSpecCompliance },
+    { name: 'Budget-Safe Apify Meta Ads Acquisition System', fn: testMetaAdsBudgetSystem },
+    { name: 'Comprehensive System & Technical Spec Implementation (Phases 1-11)', fn: testComprehensiveSpecPhases },
+    { name: 'Functional Inquiry Path Audit', fn: testInquiryPathAudit },
+    { name: 'Missed-Inquiry Evidence Gates', fn: testMissedInquiryEvidence },
+    { name: 'Structural Inquiry-Loss Pain Signals', fn: testStructuralInquiryLoss },
   ];
 
   for (const suite of testSuites) {

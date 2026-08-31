@@ -1,4 +1,4 @@
-import { analyzeReviewIntelligence } from '../lib/reviewIntelligence';
+import { analyzeReviewIntelligence } from '../server/services/reviews/reviewIntelligence';
 import { RawLeadData } from '../src/types';
 
 const lead: RawLeadData = {

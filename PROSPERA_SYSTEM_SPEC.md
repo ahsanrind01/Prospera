@@ -58,7 +58,7 @@ It exists to acquire clients for a one-person service business.
 
 - Pricing moves from PKR to USD (§6.3). `lib/leadGenModes.ts:17` currently declares `monthlyFeeTarget: number; // PKR`.
 - `lib/channelPriors.ts` has a South-Asia/MENA regex branch (`\+92|\+91|\+971`) that routes to WhatsApp-first, and **no US/UK branch**. US/UK leads therefore fall through to email-first, which is correct — leave it, but understand why it works.
-- The Roman-Urdu drafting path in `agents/drafting.ts` (triggered by an `isPakistan` regex, and only when channel is WhatsApp) is dormant for this market. Do not delete it; it is the PK/Gulf adapter for later.
+- The Roman-Urdu drafting path in `agents/drafting/index.ts` (triggered by an `isPakistan` regex, and only when channel is WhatsApp) is dormant for this market. Do not delete it; it is the PK/Gulf adapter for later.
 
 ### 2.2 Channel: cold email only — LOCKED
 
@@ -193,7 +193,7 @@ Six reasons, and they compound:
 1. **Already felt.** The owner read that review. It stung. They may have replied to it publicly.
 2. **Not your opinion — this is the decisive property.** Every other door is *you* asserting something about *their* business, which triggers the "who are you to tell me" reflex instantly. This one is their own paying customer saying it, in public, in writing. There is no available defence except agreeing. **Third-party voice is the most underused lever in cold email**, and for an unknown solo operator it substitutes for the trust you cannot borrow.
 3. **Provable in five seconds.** You quote them. They click their own reviews and confirm.
-4. **Converts to money as arithmetic, not a claim.** "One missed inquiry costs more than a month of this" is a calculation, not a promise. It also sidesteps `containsUnsupportedClaim` in `agents/drafting.ts`, which strips `\d+%`, `\d+x`, `$\d+`, "guarantee" and "revenue" — that guard is currently fighting your copy, and this framing does not need any of them.
+4. **Converts to money as arithmetic, not a claim.** "One missed inquiry costs more than a month of this" is a calculation, not a promise. It also sidesteps `containsUnsupportedClaim` in `agents/drafting/index.ts`, which strips `\d+%`, `\d+x`, `$\d+`, "guarantee" and "revenue" — that guard is currently fighting your copy, and this framing does not need any of them.
 5. **Free to detect.** Already in the Google Places payload you pay for. Stage 0, no metered spend. **Your highest-yield signal is also your cheapest** — which almost never happens.
 6. **It aims at the product.** The complaint is "nobody answered." The fix is the concierge. Door, artifact and deliverable are the same object.
 
@@ -351,7 +351,7 @@ At $700/month:
 
 ## 7. Contactability is a ladder, not a boolean — LOCKED
 
-`hasEmail()` in `agents/contactStrategy.ts` currently means "a verifier said this address is valid." Everything else is discarded. That is the −50% leak in §5.1.
+`hasEmail()` in `agents/contactStrategy/index.ts` currently means "a verifier said this address is valid." Everything else is discarded. That is the −50% leak in §5.1.
 
 | Grade | Route | Action |
 |---|---|---|
@@ -484,11 +484,11 @@ The good lane alone produces **+52% more closes on 18% of the volume.** The volu
 
 **Total window 21–30 days, 4 touches.** Stop instantly on reply, bounce, or unsubscribe.
 
-**Why 0/3/8/15 instead of the hardcoded 0/4/8:** `agents/drafting.ts:425/431/437` re-hardcodes Day 0/4/8 and **discards the model's `delayDays`**. 0/4/8 compresses a US/UK B2B decision into eight days and reads as pressure. And the fourth touch is the one most operators omit and is frequently the highest-reply message in the sequence, because it is the only one that costs the recipient nothing to answer.
+**Why 0/3/8/15 instead of the hardcoded 0/4/8:** `agents/drafting/index.ts:425/431/437` re-hardcodes Day 0/4/8 and **discards the model's `delayDays`**. 0/4/8 compresses a US/UK B2B decision into eight days and reads as pressure. And the fourth touch is the one most operators omit and is frequently the highest-reply message in the sequence, because it is the only one that costs the recipient nothing to answer.
 
 ### 10.3 Copy constraints — LOCKED, imposed by the code
 
-`containsUnsupportedClaim` in `agents/drafting.ts` rejects any draft containing `\d+%`, `\d+x`, `$\d+`, the word "guarantee", or the word "revenue".
+`containsUnsupportedClaim` in `agents/drafting/index.ts` rejects any draft containing `\d+%`, `\d+x`, `$\d+`, the word "guarantee", or the word "revenue".
 
 **Do not weaken this guard. Write copy that does not need those tokens.** The constraint is a gift: it forces every email to be observation + arithmetic rather than claim + promise, which is exactly what survives a skeptical read. State *their* numbers, not your results.
 
@@ -573,7 +573,7 @@ Do them in this order. The order is chosen so that every step makes the *next* m
 |---|---|---|
 | 1 | Add `'email'` to `allowedChannels` in `server.ts:938` (`/api/leads/:id/manual-outreach`) | **Highest value-per-character in the repo.** Its absence severs outcome logging for the primary channel — you cannot learn from sends you cannot record. |
 | 2 | Build the send adapter and **invert** the flag at `server.ts:984`; add the bounce webhook and `List-Unsubscribe` headers | Unblocks everything |
-| 3 | Follow-up scheduler that honours the model's `delayDays` (remove the hardcoded 0/4/8 at `agents/drafting.ts:425/431/437`) | Enables the §10.2 sequence |
+| 3 | Follow-up scheduler that honours the model's `delayDays` (remove the hardcoded 0/4/8 at `agents/drafting/index.ts:425/431/437`) | Enables the §10.2 sequence |
 | 4 | Resolve PKR vs USD in a single commit (`leadGenModes.ts:17`, `industryProfiles.ts` `baseDealValue`, the `× 3` floor) | Silent filter corruption either way; see §6.3 |
 | 5 | Implement the four dispositions (§5.3) and the contactability ladder (§7) | The 3.8× yield gain, for $0 |
 | 6 | **Wire or delete** `harvestSignals()` and `runOfferStrategyAgent()` | Both are orphaned — `harvestSignals()` has zero callers, `runOfferStrategyAgent()` is referenced only by its own definition. Tuning weights inside dead code is the worst possible use of time. |

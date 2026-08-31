@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { validateConversationGrounding } from '../lib/conversation/groundingValidator';
+import { validateConversationGrounding } from '../server/services/conversation/groundingValidator';
 import { db } from '../server/db/database';
 import { GroundedFact } from '../src/types';
 

@@ -79,7 +79,7 @@ export interface SalesOutcome {
   updatedAt: string;
 }
 
-export type AgentRole = 'finder' | 'enrichment' | 'buyer_intelligence' | 'contact_strategy' | 'scoring' | 'arbiter' | 'drafting' | 'human_gate' | 'signal_harvest' | 'offer_strategy';
+export type AgentRole = 'finder' | 'enrichment' | 'buyer_intelligence' | 'contact_strategy' | 'scoring' | 'arbiter' | 'drafting' | 'human_gate' | 'signal_harvest' | 'offer_strategy' | 'email_search';
 
 export type AgentTelemetryOutcome = 'success' | 'failure';
 export type AgentFailureType = 'malformed_output' | 'timeout' | 'rate_limit' | 'provider_error' | 'validation' | 'unknown';
@@ -133,6 +133,34 @@ export interface HumanReviewRecord {
 
 export type WebsiteQuality = 'none' | 'poor' | 'decent' | 'good' | 'excellent';
 
+export type InquiryPathStatus = 'working' | 'broken' | 'missing' | 'uncertain' | 'not_applicable';
+
+export interface InquiryPathCheck {
+  kind: 'booking' | 'inquiry_form' | 'quote_form' | 'phone' | 'whatsapp' | 'contact_page';
+  status: InquiryPathStatus;
+  url?: string | null;
+  httpStatus?: number | null;
+  evidence: string[];
+  checkedAt: string;
+  mobileStatus?: 'usable' | 'likely_usable' | 'uncertain' | 'blocked' | 'degraded';
+}
+
+export interface InquiryPathAudit {
+  overallStatus: 'working' | 'partial' | 'broken' | 'missing' | 'uncertain';
+  checkedAt: string;
+  checksAttempted: number;
+  checks: InquiryPathCheck[];
+  bookingStatus: InquiryPathStatus;
+  formStatus: InquiryPathStatus;
+  quoteStatus: InquiryPathStatus;
+  phoneStatus: InquiryPathStatus;
+  whatsappStatus: InquiryPathStatus;
+  mobileStatus: 'usable' | 'degraded' | 'uncertain';
+  failureReasons: string[];
+  evidence: string[];
+  safeToClaimFailure: boolean;
+}
+
 export type OutreachChannel = 'whatsapp' | 'email';
 
 export type OutreachConsentStatus = 'unknown' | 'opted_in' | 'opted_out';
@@ -160,7 +188,7 @@ export interface ContactDiscoveryEvidence {
   value: string;
   kind: 'email' | 'phone' | 'contact_page' | 'contact_form' | 'whatsapp';
   sourceUrl: string;
-  source: 'official_site' | 'directory' | 'social_bio' | 'link_hub' | 'json_ld' | 'web_search' | 'search';
+  source: 'official_site' | 'directory' | 'social_bio' | 'link_hub' | 'json_ld' | 'web_search' | 'search' | 'prospera_inference' | 'prospera_deep_crawl' | 'prospera_social_bio';
   observedAt: string;
   match: 'official_domain' | 'business_page' | 'unverified';
   viaWhatsApp?: boolean;
@@ -540,6 +568,13 @@ export interface RawLeadData {
   fieldAvailability?: {
     phone: 'observed' | 'empty' | 'unknown';
     website: 'observed' | 'empty' | 'unknown';
+    /**
+     * Whether the discovery provider itself returned a usable business email.
+     * 'observed' means the directory published one (highest-trust source);
+     * 'unknown' means the provider did not expose the field at all, which is
+     * NOT the same as the business having no email.
+     */
+    email?: 'observed' | 'empty' | 'unknown';
   };
   /** Optional page evidence captured during web discovery and reusable by enrichment. */
   discoveryWebsiteEvidence?: {
@@ -576,6 +611,7 @@ export interface RawLeadData {
   contactDiscovery?: EnrichmentOutput['contactDiscovery'];
   contactVerification?: ContactVerification;
   publicReviewSnippets?: PublicReviewSnippet[];
+  adMonitoring?: AdMonitoringState;
   reviewMonitoring?: ReviewMonitoringState;
   competitiveContext?: CompetitiveContext;
   decisionMakerResearch?: {
@@ -631,6 +667,7 @@ export interface EnrichmentOutput {
   sslVerified?: boolean;
   mobileDetectionStatus?: 'responsive' | 'not_detected' | 'uncertain';
   bookingDetectionStatus?: 'present' | 'not_detected' | 'uncertain';
+  inquiryPathAudit?: InquiryPathAudit;
   bookingProvider?: string | null;
   emailEvidence?: string[];
   contactDiscovery?: {
@@ -638,6 +675,7 @@ export interface EnrichmentOutput {
     phones: ContactDiscoveryEvidence[];
     contactPages: string[];
     contactForms: string[];
+    bookingLinks?: string[];
     whatsappLinks: string[];
     researchedAt: string;
   };
@@ -647,7 +685,7 @@ export interface EnrichmentOutput {
   jsonLdData?: JsonLdBusinessData;
   linkHubWebsite?: string | null;
   contactResearch?: {
-    provider: 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone';
+    provider: 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | 'tavily' | 'firecrawl';
     status: 'completed' | 'skipped' | 'failed';
     email?: string | null;
     emailStatus?: 'unknown' | 'valid' | 'invalid' | 'catch_all' | 'disposable' | null;
@@ -663,6 +701,8 @@ export interface EnrichmentOutput {
 
   // New Deep Sales-Oriented Website Audit Fields
   websiteExistenceStatus?: WebsiteExistenceStatus;
+  /** Result of the first-party probe when a secondary crawler later confirmed pages. */
+  directWebsiteExistenceStatus?: WebsiteExistenceStatus;
   websiteAudit?: WebsiteAuditScore;
   websiteQualityEvidence?: string[];
   websiteQualityStatus?: 'measured' | 'provisional';
@@ -680,6 +720,15 @@ export interface EnrichmentOutput {
   detectedFeatures?: EnrichmentFeatureDetections;
   evidence?: EnrichmentEvidence[];
   truthClaimIds?: string[];
+  /** Feature-flagged corroboration sources; absent when no adapter is admitted. */
+  externalSources?: {
+    yelp?: unknown | null;
+    companiesHouse?: unknown | null;
+    wayback?: unknown | null;
+    censusCbp?: unknown | null;
+    license?: unknown | null;
+    sourcesEvaluated: string[];
+  };
 
   // Commercial Intent & Budget Signals
   detectedAdSpend?: boolean;
@@ -777,8 +826,30 @@ export interface PublicReviewSnippet {
   source?: 'apify_google_maps' | 'website' | 'search' | 'operator';
 }
 
+export interface AdMonitoringState {
+  status: 'active' | 'no_active_ads' | 'skipped' | 'unknown' | 'failed';
+  matched: boolean;
+  matchConfidence: number;
+  activeAdCount: number;
+  earliestActiveStart?: string | null;
+  sustainedDays?: number | null;
+  landingUrls: string[];
+  adTexts: string[];
+  snapshotUrls: string[];
+  source: 'apify_ad_library' | 'meta_ad_library_api';
+  observedAt: string;
+  countryQueried?: string | null;
+  skipReason?: string | null;
+  nextReviewAt?: string | null;
+  bucketUsed?: string | null;
+  actualCostUsd?: number | null;
+  providerRunId?: string | null;
+  actorId?: string | null;
+}
+
 export interface ReviewMonitoringState {
   status: 'active' | 'paused' | 'not_configured' | 'skipped' | 'failed';
+  acquisitionTier?: 'metadata' | 'sample' | 'deep' | 'cached' | 'skipped_budget';
   priority?: 'P1' | 'P2' | 'P3' | 'P4' | 'REJECT' | null;
   provider: 'apify' | null;
   lastCheckedAt?: string | null;
@@ -795,12 +866,36 @@ export interface ReviewMonitoringState {
   error?: string | null;
 }
 
+/** Durable, place-level review evidence shared across runs and lead records. */
+export interface ReviewCacheRecord {
+  cacheKey: string;
+  placeId?: string | null;
+  placeUrl: string;
+  reviews: PublicReviewSnippet[];
+  rating?: number | null;
+  reviewCount?: number | null;
+  latestReviewAt?: string | null;
+  fetchedAt: string;
+  expiresAt: string;
+  lastRunId?: string | null;
+  provider: 'apify_google_maps';
+}
+
+export interface ReviewQuoteEvidence {
+  reviewId?: string | null;
+  reviewUrl?: string | null;
+  quotedText: string;
+  observedAt: string;
+  rating?: number;
+}
+
 export interface ReviewTheme {
-  theme: 'booking_friction' | 'unanswered_phone' | 'outdated_website' | 'online_ordering' | 'pricing_clarity' | 'wait_time' | 'customer_service' | 'availability' | 'other';
+  theme: 'booking_friction' | 'unanswered_phone' | 'customer_reported_unreachable' | 'outdated_website' | 'online_ordering' | 'pricing_clarity' | 'wait_time' | 'customer_service' | 'availability' | 'other';
   count: number;
   confidence: number;
   examples: string[];
   evidenceUrls: string[];
+  quotes?: ReviewQuoteEvidence[];
   linkedOpportunityTypes: ConversionOpportunityType[];
 }
 
@@ -814,6 +909,13 @@ export interface ReviewIntelligence {
   source: 'apify_google_maps' | 'website' | 'search' | 'operator' | 'google_reviews';
   languageCoverage: 'english' | 'mixed' | 'non_english_or_unknown';
   coverageConfidence: number;
+  /** Share of the public review corpus represented in the analyzed evidence. */
+  coverageRate?: number;
+  /** Minimum current-review sample required before complaint conclusions are actionable. */
+  minimumReviewsForConclusion?: number;
+  /** Evidence grade; thin samples can guide collection but cannot create a sales claim. */
+  coverageStatus?: 'thin' | 'directional' | 'sufficient';
+  recentReviewCount?: number;
   negativeReviewCount?: number;
   ownerResponseCoverage?: number | null;
   unansweredNegativeReviewCount?: number;
@@ -1136,6 +1238,13 @@ export interface ScoringOutput {
   evidenceConfidence: number;// Evidence-strength index (0-100), not a calibrated probability
   evidenceTier?: EvidenceTier;
   confidenceSemantics?: 'evidence_strength_uncalibrated' | 'calibrated_probability';
+  // Four-dimension conservative routing fields (derived deterministically)
+  identityConfidence?: number;        // 0-100
+  commercialFit?: number;             // 0-100
+  painEvidence?: number;              // 0-100
+  contactability?: ContactabilityRung;// C0-C5
+  nurtureReason?: string | null;
+  recheckAfter?: string | null;       // ISO date
   priority: SalesPriority;   // P1 | P2 | P3 | P4 | REJECT
   reasoning: string;
   industryProfile?: string;  // e.g. "roof" | "dental" | "cafe" | "law" | "hotel"
@@ -1212,12 +1321,23 @@ export interface OutreachBundle {
 
 export type ConversionTier = 'S' | 'A' | 'B' | 'C';
 
+export interface DecisionSummary {
+  door: string;
+  doorQuote: string;
+  moneyProof: string;
+  painEvidence: string;
+  contactabilityRung: string;
+  whyNow: string;
+  oneExtraCustomerMath: string;
+}
+
 export interface LeadRecord {
   id: string;
   runId: string;
   mode?: LeadGenMode;
   moneyScore?: number;
   painScore?: number;
+  changeScore?: number;
   signalHarvest?: SignalHarvestOutput;
   offerAssessment?: OfferAssessment;
   placeId?: string | null;
@@ -1225,8 +1345,16 @@ export interface LeadRecord {
   disposition?: LeadDisposition;
   contactabilityGrade?: ContactabilityGrade;
   contactRoutes?: ContactRoute[];
+  // Four-dimension conservative routing model
+  identityConfidence?: number;
+  commercialFit?: number;
+  painEvidence?: number;
+  contactability?: ContactabilityRung;
+  nurtureReason?: string | null;
+  recheckAfter?: string | null;
   nextReviewAt?: string | null;
   currentTrigger?: string | null;
+  decisionSummary?: DecisionSummary;
   raw: RawLeadData;
   isSynthetic?: boolean;
   possibleDuplicateUnresolved?: boolean;
@@ -1268,6 +1396,7 @@ export interface LeadRecord {
 export interface TemporalSnapshot {
   id: string;
   leadId: string;
+  identityId?: string | null;
   capturedAt: string;
   source: 'website_monitor' | 'social_monitor' | 'directory_monitor' | 'combined_monitor';
   facts: Record<string, unknown>;
@@ -1276,6 +1405,7 @@ export interface TemporalSnapshot {
 export interface TemporalTrigger {
   id: string;
   leadId: string;
+  identityId?: string | null;
   type: string;
   previousValue: unknown;
   currentValue: unknown;
@@ -1328,6 +1458,62 @@ export interface TraceEvent {
   timestamp: string;
 }
 
+export type ReplyCategory =
+  | 'interested'
+  | 'question'
+  | 'referral'
+  | 'not_now'
+  | 'not_interested'
+  | 'unsubscribe'
+  | 'hostile'
+  | 'auto_reply'
+  | 'bounce_notification'
+  | 'wrong_person';
+
+export interface InboundReply {
+  id: string;
+  leadId?: string | null;
+  runId?: string | null;
+  messageText: string;
+  channel: string;
+  senderContact?: string | null;
+  category: ReplyCategory;
+  confidence: number;
+  sentiment: 'positive' | 'neutral' | 'negative';
+  extractedIntent?: string | null;
+  requiresHumanReview: boolean;
+  slaTargetAt?: string | null;
+  status: 'pending' | 'in_progress' | 'resolved' | 'suppressed' | 'auto_handled';
+  handledBy?: string | null;
+  handledAt?: string | null;
+  actionTaken?: string | null;
+  notes?: string | null;
+  urgency?: 'now' | 'today' | 'this_week' | null;
+  extractedFacts?: Record<string, unknown> | null;
+  receivedAt?: string;
+  respondedAt?: string | null;
+  createdAt: string;
+}
+
+export interface DiscoveryCell {
+  id: string;
+  category: string;
+  city: string;
+  country: string;
+  estimatedSupply: number;
+  exhausted: boolean;
+  lastRunAt?: string | null;
+  nextEligibleAt?: string | null;
+  totalLeadsDiscovered: number;
+  totalContacted: number;
+  walkCount?: number;
+  outreach90d?: number;
+  cooldownDays: number;
+  marketCap90d: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface RunRecord {
   id: string;
   category: string;
@@ -1374,35 +1560,60 @@ export interface OrchestratorRunRequest {
 
 export type LeadGenMode = 'website' | 'ai_agent' | 'instagram' | 'facebook' | 'reviews';
 
+export type ContactabilityRung = 'C0' | 'C1' | 'C2' | 'C3' | 'C4' | 'C5';
+
+export type ChangeSignalType =
+  | 'rating_declined'
+  | 'review_count_rose'
+  | 'new_review_complaint_theme'
+  | 'meta_ad_campaign_started'
+  | 'meta_ad_campaign_stopped'
+  | 'website_became_unreachable'
+  | 'booking_system_removed'
+  | 'website_redesigned'
+  | 'website_recently_disappeared' | 'website_recently_launched' | 'website_quality_declined'
+  | 'review_volume_increased' | 'new_negative_review' | 'review_complaint_theme_increased'
+  | 'booking_path_became_broken' | 'booking_path_recovered' | 'inquiry_form_became_broken' | 'inquiry_form_recovered' | 'inquiry_path_mobile_degraded'
+  | 'ads_appeared' | 'ad_activity_increased' | 'business_status_changed' | 'address_changed' | 'hours_changed'
+  | 'temporal_change_detected';
+
 export type MoneySignalType =
   | 'meta_sustained_ads' | 'meta_active_ads' | 'google_ads_pixel' | 'meta_pixel'
   | 'tiktok_pixel' | 'booking_saas' | 'ecommerce_platform' | 'aggregator_listing'
   | 'multi_branch' | 'hiring_signal' | 'review_velocity_positive'
-  | 'boosted_social_posts' | 'follower_scale' | 'analytics_only';
+  | 'boosted_social_posts' | 'follower_scale' | 'analytics_only' | 'high_review_volume';
 
 export type PainSignalType =
   | 'unanswered_price_comments' | 'ads_to_weak_landing' | 'recent_negative_trend'
-  | 'unanswered_negative_reviews' | 'unanswered_phone' | 'dm_to_order_language' | 'no_booking_capability'
+  | 'unanswered_negative_reviews' | 'unanswered_phone' | 'customer_reported_unreachable'
+  | 'dm_to_order_language' | 'no_booking_capability'
   | 'rating_below_threshold' | 'low_review_volume_vs_cohort' | 'stalled_review_velocity'
   | 'wa_link_in_bio' | 'no_website_or_dead' | 'missing_response_badge'
+  | 'inquiry_path_missing' | 'booking_path_broken' | 'inquiry_form_broken' | 'inquiry_path_mobile_failure'
+  | 'no_online_booking_appointment_trade' | 'closed_evenings_evening_demand' | 'phone_only_no_digital_capture'
   | 'demo_viewed' | 'demo_engaged' | 'demo_booking_intent';
 
 export type SignalStrength = 'strong' | 'medium' | 'weak';
 
 export interface HarvestedSignal {
-  kind: 'money' | 'pain';
-  type: MoneySignalType | PainSignalType;
+  kind: 'money' | 'pain' | 'engagement' | 'change';
+  type: MoneySignalType | PainSignalType | ChangeSignalType | string;
   strength: SignalStrength;
   weight: number;              // contribution to moneyScore/painScore
   detail: string;              // human-readable, shown to operator
   value?: unknown;             // structured payload (e.g. { activeAdCount: 4 })
   source: 'local_html' | 'apify_ad_library' | 'meta_ad_library_api' | 'places_api'
         | 'psi_api' | 'apify_maps' | 'apify_instagram' | 'apify_facebook'
-        | 'instaloader' | 'cohort' | 'operator';
+        | 'instaloader' | 'cohort' | 'operator' | 'temporal_change';
   sourceUrl?: string | null;
   observedAt: string;          // ISO
   corroborated: boolean;       // true when ≥2 independent sources agree
   truthClaimIds?: string[];
+  triggerId?: string;
+  previousValue?: unknown;
+  currentValue?: unknown;
+  expiresAt?: string;
+  freshness?: number;          // 0.2 to 1.0
 }
 
 export interface SignalHarvestOutput {
@@ -1410,6 +1621,11 @@ export interface SignalHarvestOutput {
   signals: HarvestedSignal[];
   moneyScore: number;          // 0-100
   painScore: number;           // 0-100
+  /** Decaying score for events; never folded into painScore. */
+  changeScore?: number;
+  /** Interpretation of commercial-activity evidence; never an estimate of spend. */
+  moneyEvidenceQuality?: 'none' | 'weak' | 'setup_observed' | 'active_ads' | 'sustained_ads';
+  moneyEvidenceSummary?: string;
   stagesCompleted: Array<'stage0_local' | 'stage1_free_external' | 'stage2_metered'>;
   skipped: Array<{ harvester: string; reason: string }>;
   /** Count of each emitted signal type before/after deduplication is observable. */

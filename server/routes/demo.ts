@@ -1,11 +1,11 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
-import { buildDemoAgent } from '../../lib/proof/demoAgentBuilder';
-import { recordDemoEngagement } from '../../lib/proof/demoEngagementSignals';
-import { LLMClient } from '../../lib/llmClient';
-import { retrieveRelevantKnowledge } from '../../lib/knowledge/retriever';
-import { safePromptData } from '../../lib/untrustedContent';
-import { logger } from '../../lib/logger';
+import { buildDemoAgent } from '../services/proof/demoAgentBuilder';
+import { recordDemoEngagement } from '../services/proof/demoEngagementSignals';
+import { LLMClient } from '../../lib/core/llmClient';
+import { retrieveRelevantKnowledge } from '../services/knowledge/retriever';
+import { safePromptData } from '../../agents/enrichment';
+import { logger } from '../../lib/core/logger';
 
 export const demoRouter = Router();
 

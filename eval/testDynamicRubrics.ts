@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
-import { getIndustryProfile, INDUSTRY_PROFILES } from '../lib/industryProfiles';
-import { computeWeightedTotal, ScoringDimensions } from '../lib/scoringMath';
+import { getIndustryProfile, INDUSTRY_PROFILES } from '../lib/leadEngine/industryProfiles';
+import { computeWeightedTotal, ScoringDimensions } from '../agents/scoring/lib/scoringMath';
 import { computeTier } from '../orchestrator/runOrchestrator';
 import { runScoringAgent } from '../agents/scoring';
 import { runArbiterAgent } from '../agents/arbiter';

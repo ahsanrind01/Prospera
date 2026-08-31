@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
 import { MessageRecord, ConversationRecord } from '../../types';
+import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 
 interface ConversationThreadProps {
   clientId: string;
@@ -31,6 +32,7 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
 }) => {
   const [conversation, setConversation] = useState<ConversationRecord | null>(null);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
+  const isVisible = useDocumentVisibility();
   const [loading, setLoading] = useState(true);
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
@@ -53,10 +55,11 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
   };
 
   useEffect(() => {
+    if (!isVisible) return;
     fetchThread();
     const interval = setInterval(fetchThread, 5000);
     return () => clearInterval(interval);
-  }, [clientId, conversationId]);
+  }, [clientId, conversationId, isVisible]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });

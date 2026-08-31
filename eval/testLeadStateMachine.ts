@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { allowedLeadTransitions, canTransitionLead, isTerminalLeadStatus } from '../lib/leadStateMachine';
+import { allowedLeadTransitions, canTransitionLead, isTerminalLeadStatus } from '../lib/leadEngine/leadStateMachine';
 
 assert.equal(canTransitionLead('found', 'won'), false);
 assert.equal(canTransitionLead('found', 'proposal_sent'), false);
