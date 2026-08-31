@@ -2546,7 +2546,7 @@ class DatabaseService {
       return review;
     }
     const result = await this.pool.query(
-      `UPDATE human_reviews SET completed_at=$2, duration_ms=GREATEST(0, EXTRACT(EPOCH FROM ($2::timestamptz - started_at::timestamptz))*1000)::INT, action=$3, reason=$4, before_state=$5, after_state=$6 WHERE id=$1 AND completed_at IS NULL RETURNING id, lead_id AS "leadId", run_id AS "runId", reviewer_id AS "reviewerId", started_at AS "startedAt", completed_at AS "completedAt", duration_ms AS "durationMs", action, reason, before_state AS "beforeState", after_state AS "afterState"`,
+      `UPDATE human_reviews SET completed_at=$2::text, duration_ms=GREATEST(0, EXTRACT(EPOCH FROM ($2::timestamptz - started_at::timestamptz))*1000)::INT, action=$3, reason=$4, before_state=$5, after_state=$6 WHERE id=$1 AND completed_at IS NULL RETURNING id, lead_id AS "leadId", run_id AS "runId", reviewer_id AS "reviewerId", started_at AS "startedAt", completed_at AS "completedAt", duration_ms AS "durationMs", action, reason, before_state AS "beforeState", after_state AS "afterState"`,
       [reviewId, completedAt, action || null, reason || null, beforeState || null, afterState || null]
     );
     return result.rows[0] || null;
@@ -6552,7 +6552,10 @@ class DatabaseService {
       clientId,
       kind: data.kind || 'reactivation',
       status: data.status || 'draft',
-      templateLanguage: data.templateLanguage || 'ur',
+      // English is the safe fallback for campaigns created without an
+      // explicit client locale. Regional language selection happens in the
+      // campaign service when client context is available.
+      templateLanguage: data.templateLanguage || 'en_US',
       recipientCount: data.recipientCount || 0,
       dailySendCap: data.dailySendCap || 100,
       createdAt: now,

@@ -540,8 +540,12 @@ export default function App() {
       undefined,
       leadSchema as unknown as z.ZodType<LeadRecord>
     ).then((fullLead) => {
-      setLeads((previous) => previous.map((lead) => lead.id === leadId ? fullLead : lead));
-      setBoardLeads((previous) => previous.map((lead) => lead.id === leadId ? fullLead : lead));
+      setLeads((previous) => previous.some((lead) => lead.id === leadId)
+        ? previous.map((lead) => lead.id === leadId ? fullLead : lead)
+        : [...previous, fullLead]);
+      setBoardLeads((previous) => previous.some((lead) => lead.id === leadId)
+        ? previous.map((lead) => lead.id === leadId ? fullLead : lead)
+        : [...previous, fullLead]);
     }).catch((error) => {
       console.warn('[App] Could not hydrate selected lead:', error?.message || error);
     });
@@ -1054,7 +1058,7 @@ export default function App() {
         <section className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-6">
           {sidebarTab === 'operator_console' ? (
             /* 1. Operator Console Workspace */
-            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading operator console…</div>}><OperatorWorkspace initialView={operatorConsoleInitialView} /></Suspense>
+            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading operator console…</div>}><OperatorWorkspace initialView={operatorConsoleInitialView} onOpenLead={handleSelectLead} /></Suspense>
           ) : sidebarTab === 'find' ? (
             /* 2. Sales Intelligence Cockpit Board */
             <LeadBoard

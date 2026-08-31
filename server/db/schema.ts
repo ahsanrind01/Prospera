@@ -730,7 +730,7 @@ export const campaigns = pgTable('campaigns', {
   kind: text('kind').$type<'reactivation' | 'promo' | 'winback'>().notNull().default('reactivation'),
   status: text('status').$type<CampaignStatus>().notNull().default('draft'),
   templateName: text('template_name').notNull(),
-  templateLanguage: text('template_language').notNull().default('ur'),
+  templateLanguage: text('template_language').notNull().default('en_US'),
   templateVariables: jsonb('template_variables').$type<Record<string, unknown>>(),
   segmentDefinition: jsonb('segment_definition').$type<Record<string, unknown>>(),
   recipientCount: integer('recipient_count').notNull().default(0),

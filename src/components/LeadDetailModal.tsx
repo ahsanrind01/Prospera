@@ -516,13 +516,15 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
     lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.bookingStatus) ||
     lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.formStatus) ||
     lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.quoteStatus) ||
+    lead.enrichment?.inquiryPathAudit?.formCaptureRisk?.level === 'broken' ||
+    lead.enrichment?.inquiryPathAudit?.mobileFormAudit?.status === 'degraded' ||
     lead.enrichment?.digitalPainOpportunity?.corroborated === true ||
     lead.enrichment?.reviewIntelligence?.coverageStatus === 'sufficient' && lead.enrichment.reviewIntelligence.themes.length > 0
   );
   const identityEvidenceUnresolved = Boolean(
     lead.raw?.categoryUnverified ||
     ['unverified', 'web_unverified', 'social_unverified', 'needs_review'].includes(lead.raw?.verificationStatus || '') ||
-    ['uncertain', 'unverified', 'outside_area', 'outside_requested_area'].includes(lead.raw?.geographyStatus || '')
+    ['uncertain', 'unverified'].includes(lead.raw?.geographyStatus || '')
   );
   const evidenceLimited = identityEvidenceUnresolved || !hasDecisionGradeCommercialEvidence || evidenceTier === 'unknown';
   const locationLabel = lead.raw?.city || lead.raw?.address || (lead.raw?.searchCityContext ? `Search area: ${lead.raw.searchCityContext}` : 'Location unknown');
@@ -956,9 +958,46 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       <span className="block mt-0.5 text-[#58524A] dark:text-[#c9d1d9]">{lead.signalHarvest.moneyEvidenceSummary || 'Commercial activity evidence has not been classified. This is not a spend estimate.'}</span>
                     </div>
 
+                    {/* Pain cause clusters (R4/W5): pain is scored by underlying
+                        cause — max within a cause, summed across causes — so
+                        correlated evidence about one problem no longer inflates
+                        the score. */}
+                    {(lead.signalHarvest.painClusters?.length ?? 0) > 0 && (
+                      <div className="rounded-xl border border-rose-200 dark:border-rose-900/40 bg-rose-50/60 dark:bg-rose-950/20 px-3 py-2.5 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-rose-700 dark:text-rose-300">Pain by root cause</span>
+                          <span className="text-[10px] text-rose-500 dark:text-rose-400">painScore {lead.signalHarvest.painScore}/100</span>
+                        </div>
+                        <p className="text-[10px] text-rose-500/80 dark:text-rose-400/80 -mt-1">Strongest evidence per cause (correlated signals about one problem are not double-counted).</p>
+                        <div className="space-y-1.5">
+                          {(lead.signalHarvest.painClusters || []).map((cluster, ci) => (
+                            <div key={ci} className="flex items-center gap-2">
+                              <div className="flex-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="font-medium text-rose-800 dark:text-rose-200 capitalize">{cluster.label}</span>
+                                  <span className="text-rose-600 dark:text-rose-300 font-mono">+{cluster.contribution}</span>
+                                </div>
+                                <div className="mt-0.5 h-1.5 rounded-full bg-rose-100 dark:bg-rose-900/40 overflow-hidden">
+                                  <div className="h-full bg-rose-500 dark:bg-rose-400 rounded-full" style={{ width: `${Math.min(100, cluster.contribution)}%` }} />
+                                </div>
+                                <div className="mt-0.5 text-[9.5px] text-rose-500/70 dark:text-rose-400/70 font-mono">
+                                  {cluster.signalTypes.join(', ')}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="space-y-2">
                       {(lead.signalHarvest.signals || []).map((sig, idx) => {
                         const isFresh = sig.freshness == null || sig.freshness >= 0.7;
+                        const sigValue = (sig.value ?? {}) as Record<string, unknown>;
+                        const isDirectional = sig.type === 'directional_review_pain' || sig.type === 'form_capture_at_risk' || sigValue.directional === true || sigValue.capped === true;
+                        const isCaptureTest = sig.type === 'measured_capture_failure';
+                        const isProxy = sig.type === 'slow_response_badge' || sig.type === 'missing_response_badge' || sig.type === 'unanswered_public_questions';
+                        const isFormFailure = ['form_action_broken', 'form_capture_at_risk', 'embedded_widget_broken', 'inquiry_form_mobile_broken', 'inquiry_form_broken', 'booking_path_broken'].includes(sig.type);
                         return (
                           <div
                             key={idx}
@@ -976,6 +1015,26 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                                 <strong className="text-slate-900 dark:text-white font-mono text-[11px]">
                                   {sig.type}
                                 </strong>
+                                {isCaptureTest && (
+                                  <span className="px-1.5 py-0.5 rounded-full text-[8.5px] font-bold uppercase bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300" title="Confirmed by a live, non-destructive inquiry-path probe (no message was submitted)">
+                                    ✦ Capture test
+                                  </span>
+                                )}
+                                {isProxy && (
+                                  <span className="px-1.5 py-0.5 rounded-full text-[8.5px] font-bold uppercase bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300" title="Observable proxy of capture failure (responsiveness / unanswered public questions)">
+                                    proxy
+                                  </span>
+                                )}
+                                {isDirectional && (
+                                  <span className="px-1.5 py-0.5 rounded-full text-[8.5px] font-bold uppercase bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" title="Directional / capped evidence — informs prioritization but cannot alone clear a hard gate">
+                                    directional
+                                  </span>
+                                )}
+                                {isFormFailure && (
+                                  <span className="px-1.5 py-0.5 rounded-full text-[8.5px] font-bold uppercase bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300" title="Form or booking widget delivery failure / broken action endpoint">
+                                    form failure
+                                  </span>
+                                )}
                               </div>
 
                               <div className="flex items-center gap-2">

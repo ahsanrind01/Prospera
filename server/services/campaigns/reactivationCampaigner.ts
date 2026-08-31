@@ -7,13 +7,16 @@ import { sendMessage } from '../conversation/outboundSender';
 export const OPT_OUT_PATTERNS = [
   /\bstop\b/i,
   /\bunsubscribe\b/i,
-  /band\s*karo/i,
-  /mat\s*bhejo/i,
   /no\s*more/i,
-  /rok\s*do/i,
   /remove\s*me/i,
   /do\s*not\s*message/i,
 ];
+
+function defaultCampaignLanguage(client: { country?: string | null; city?: string | null }): string {
+  const market = `${client.country || ''} ${client.city || ''}`.toLowerCase();
+  if (/united kingdom|uk|england|scotland|wales|great britain/.test(market)) return 'en_GB';
+  return 'en_US';
+}
 
 export interface CreateCampaignInput {
   clientId: string;
@@ -32,7 +35,7 @@ export interface CreateCampaignInput {
 
 export interface DryRunResult {
   recipientCount: number;
-  estimatedCost: number; // In PKR or cents
+  estimatedCost: number; // In cents
   sampleRendered: string;
   sampleRecipients: Array<{ customerPhone: string; customerName?: string | null }>;
 }
@@ -47,7 +50,7 @@ export async function createCampaignSegment(input: CreateCampaignInput): Promise
     name,
     kind = 'reactivation',
     templateName,
-    templateLanguage = 'ur',
+    templateLanguage,
     templateVariables = {},
     segmentDefinition = {},
     dailySendCap = 100,
@@ -57,6 +60,7 @@ export async function createCampaignSegment(input: CreateCampaignInput): Promise
   if (!client) {
     throw new Error(`Client ${clientId} not found.`);
   }
+  const resolvedTemplateLanguage = templateLanguage || defaultCampaignLanguage(client);
 
   // Find candidate past customer bookings
   let candidateRecipients: Array<{ customerPhone: string; customerName?: string }> = [];
@@ -95,14 +99,14 @@ export async function createCampaignSegment(input: CreateCampaignInput): Promise
 
   const requiredVariables = { ...templateVariables, opt_out_instruction: templateVariables.opt_out_instruction || 'Reply STOP to opt out.' };
   if (!String(requiredVariables.opt_out_instruction).trim()) throw new Error('Every campaign template requires an opt-out instruction.');
-  const estimatedCost = eligibleRecipients.length * 15; // 15 PKR per WhatsApp utility template
+  const estimatedCost = eligibleRecipients.length * 2; // ~2 cents per WhatsApp template
 
   const campaign = await db.createCampaign(clientId, {
     name,
     kind,
     status: 'draft',
     templateName,
-    templateLanguage,
+    templateLanguage: resolvedTemplateLanguage,
     templateVariables: requiredVariables,
     segmentDefinition,
     recipientCount: eligibleRecipients.length,

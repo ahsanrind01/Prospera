@@ -254,6 +254,8 @@ type ApifyCancellationOptions = {
 // A Prospera run can execute more than one Apify query. Keep the provider run
 // IDs so the operator's Cancel action can stop every query belonging to it.
 const activeApifyRuns = new Map<string, Set<{ runId: string; token: string }>>();
+let mapsAccountCursor = 0;
+const mapsRunAccountStarts = new Map<string, number>();
 
 const APIFY_ACCOUNT_NAMES = Array.from({ length: 20 }, (_, index) => 'name' + (index + 1)) as string[];
 
@@ -262,15 +264,21 @@ function usableApifyToken(value: string | undefined): value is string {
 }
 
 /**
- * Per-tenant disable switch for OPTION A enrichment flags. When an
- * operator wants to keep the legacy single-flag behaviour, set
- * `APIFY_DISABLE_CONTACT_ENRICHMENT=true`. The function returns an empty
- * object so the `start()` call shape is preserved in both branches and the
- * caller doesn't need a conditional spread.
+ * Maps contact extraction is deliberately opt-in. Discovery should return
+ * places quickly; the contact-research stage performs the expensive final
+ * email/phone verification. Enable this only when published Maps contacts
+ * are specifically needed for a run.
  */
 function googleMapsEnrichmentSkipOptional(): Record<string, unknown> {
-  const disable = /^true$/i.test(process.env.APIFY_DISABLE_CONTACT_ENRICHMENT || '');
-  return disable ? { includeContacts: false, includeContactInfo: false, scrapeContacts: false, scrapeCompanyContacts: false } : {};
+  const enabled = /^true$/i.test(process.env.APIFY_ENABLE_CONTACT_ENRICHMENT || '') &&
+    !/^true$/i.test(process.env.APIFY_DISABLE_CONTACT_ENRICHMENT || '');
+  return {
+    includeContacts: enabled,
+    includeContactInfo: enabled,
+    scrapeContacts: enabled,
+    scrapeCompanyContacts: enabled,
+    ...(enabled ? { scrapePlaceDetailPageFields: ['contact', 'emails', 'social', 'about'], contactExtractMode: 'all' } : {}),
+  };
 }
 
 /**
@@ -587,12 +595,6 @@ async function runGoogleMapsActorWithToken(
         // let the actor reject what it does not understand. Each accepted
         // flag is logged in the run-time observability record so operators
         // can see which flag the live actor version honours.
-        includeContacts: true,
-        includeContactInfo: true,
-        scrapeContacts: true,
-        scrapeCompanyContacts: true,
-        scrapePlaceDetailPageFields: ['contact','emails','social','about'],
-        contactExtractMode: 'all',
         ...googleMapsEnrichmentSkipOptional(),
       }
     ), 'actor start', onProgress, options?.shouldCancel);
@@ -617,8 +619,18 @@ async function runGoogleMapsActorWithToken(
           await cancelApifyRuns(options.localRunId || '');
           throw new ApifyRunError(`Apify actor run ${run.id} cancelled by operator`);
         }
-        if (Date.now() - startedAt > 150000) {
-          throw new ApifyRunError(`Apify actor run exceeded the 150 second polling limit (run ${run.id})`);
+        // A failed actor should not block the rest of a discovery run for
+        // multiple minutes. Keep a one-minute default for healthy runs while
+        // allowing operators to raise it for a slow but healthy actor through
+        // the environment. Finder opens its circuit after this failure and
+        // moves to web/social discovery instead of retrying every variant.
+        const configuredPollingLimitMs = Number(process.env.APIFY_MAPS_POLL_TIMEOUT_MS || 60_000);
+        const pollingLimitMs = Math.max(
+          60_000,
+          Math.min(180_000, Number.isFinite(configuredPollingLimitMs) ? configuredPollingLimitMs : 60_000),
+        );
+        if (Date.now() - startedAt > pollingLimitMs) {
+          throw new ApifyRunError(`Apify actor run exceeded the ${Math.round(pollingLimitMs / 1000)} second polling limit (run ${run.id})`);
         }
         await new Promise((resolve) => setTimeout(resolve, 5000));
         finishedRun = await retryTransientApify(() => client.run(run.id).get(), 'run status poll', onProgress, options?.shouldCancel);
@@ -689,9 +701,10 @@ async function runGoogleMapsActorWithToken(
     const emailCoveragePct = allItems.length > 0
       ? Math.round((emailFieldStats.totalRowsWithEmail / allItems.length) * 100)
       : 0;
-    const enrichmentFlagState = /^true$/i.test(process.env.APIFY_DISABLE_CONTACT_ENRICHMENT || '')
-      ? 'disabled'
-      : 'enabled';
+    const enrichmentFlagState = /^true$/i.test(process.env.APIFY_ENABLE_CONTACT_ENRICHMENT || '') &&
+      !/^true$/i.test(process.env.APIFY_DISABLE_CONTACT_ENRICHMENT || '')
+      ? 'enabled'
+      : 'disabled';
     logger.info(
       { ...emailFieldStats, emailCoveragePct, enrichmentFlagState, runId: finishedRun.id, actorId },
       '[Apify] Contact-extraction flag observability'
@@ -749,8 +762,24 @@ export async function runGoogleMapsActor(
   }
 
   const estimatedCost = apifyBudgetTracker.estimateActorCost('maps', maxResults);
+  // Rotate the preferred starting account between runs. Budget checks still
+  // skip exhausted accounts, and the normal failover chain remains available
+  // if the selected account cannot start or complete the actor.
+  const rotationKey = options?.localRunId;
+  let startIndex: number;
+  if (rotationKey && mapsRunAccountStarts.has(rotationKey)) {
+    startIndex = mapsRunAccountStarts.get(rotationKey)! % accounts.length;
+  } else {
+    startIndex = mapsAccountCursor % accounts.length;
+    mapsAccountCursor = (mapsAccountCursor + 1) % accounts.length;
+    if (rotationKey) {
+      mapsRunAccountStarts.set(rotationKey, startIndex);
+      if (mapsRunAccountStarts.size > 1000) mapsRunAccountStarts.delete(mapsRunAccountStarts.keys().next().value as string);
+    }
+  }
+  const orderedAccounts = [...accounts.slice(startIndex), ...accounts.slice(0, startIndex)];
   let lastError: unknown;
-  for (const [index, account] of accounts.entries()) {
+  for (const [index, account] of orderedAccounts.entries()) {
     const reservation = apifyBudgetTracker.tryReserve(account.name, estimatedCost, 'maps_discovery');
     if (!reservation) {
       onProgress?.(`Skipping Apify account ${account.name}: its local monthly budget or maps_discovery bucket is exhausted.`, { provider: 'apify_google_maps', account: account.name, status: 'budget_exhausted' });
@@ -768,8 +797,8 @@ export async function runGoogleMapsActor(
     } catch (err) {
       apifyBudgetTracker.settleReservation(reservation, estimatedCost);
       lastError = err;
-      if (!canFailoverApifyError(err) || index === accounts.length - 1) throw err;
-      logger.warn({ account: account.name, nextAccount: accounts[index + 1]?.name, err: (err as any)?.message || String(err) }, '[Apify] Account failed; trying next named account');
+      if (!canFailoverApifyError(err) || index === orderedAccounts.length - 1) throw err;
+      logger.warn({ account: account.name, nextAccount: orderedAccounts[index + 1]?.name, err: (err as any)?.message || String(err) }, '[Apify] Account failed; trying next named account');
     }
   }
   throw lastError instanceof Error ? lastError : new ApifyRunError('All configured Apify accounts failed');

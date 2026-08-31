@@ -1,6 +1,7 @@
 import { CohortBenchmark, EnrichmentOutput, HarvestedSignal, PublicReviewSnippet } from '../../src/types';
 import { PlaceVerification } from './types';
-import { hasSufficientReviewEvidence } from '../../server/services/reviews/reviewIntelligence';
+import { hasActionableDirectionalReviewEvidence, hasSufficientReviewEvidence } from '../../server/services/reviews/reviewIntelligence';
+import { ageDaysFromTimestamp, freshnessForAgeDays } from './recency';
 
 /**
  * Stage 0 — free. Powers `reviews` mode. Consumes the existing
@@ -81,6 +82,20 @@ export function detectReviewSignals(input: ReviewSignalInput): HarvestedSignal[]
   const reviewCount = resolveReviewCount(input);
   const reviewIntel = input.enrichment.reviewIntelligence;
 
+  // R7/W9 — recency. Review-derived pain decays with the age of the newest
+  // supporting review so a fresh complaint outranks a two-year-old one. Uses a
+  // longer grace window because reputation problems persist.
+  const daysSinceNewest = deriveDaysSinceLastReview(input);
+  const reviewFreshness = freshnessForAgeDays(daysSinceNewest, { graceDays: 120, decayDays: 540 });
+  // Freshness for a theme keyed off its newest quote when available.
+  const themeFreshness = (quotes?: Array<{ observedAt?: string; rating?: number }>, snippets?: PublicReviewSnippet[]): number => {
+    const ages = (snippets || [])
+      .map((snippet) => ageDaysFromTimestamp(snippet.publishedAt))
+      .filter((value): value is number => value !== null);
+    if (ages.length === 0) return reviewFreshness;
+    return freshnessForAgeDays(Math.min(...ages), { graceDays: 120, decayDays: 540 });
+  };
+
   // recent_negative_trend — most urgent. avg(last 5) − overallAvg ≤ −0.5.
   const recentRatings = sortedSnippetsNewestFirst(input.reviewSnippets || [])
     .map((snippet) => snippet.rating)
@@ -90,14 +105,14 @@ export function detectReviewSignals(input: ReviewSignalInput): HarvestedSignal[]
     const last5Avg = recentRatings.reduce((sum, value) => sum + value, 0) / recentRatings.length;
     const delta = last5Avg - rating;
     if (delta <= -0.5) {
-      signals.push({ kind: 'pain', type: 'recent_negative_trend', strength: 'strong', weight: 40, detail: `Recent reviews are trending sharply down: last-5 average ${last5Avg.toFixed(2)} vs overall ${rating.toFixed(2)}.`, value: { last5Avg: Math.round(last5Avg * 100) / 100, overallAvg: rating, delta: Math.round(delta * 100) / 100, crisis: true }, source: 'apify_maps', sourceUrl, observedAt, corroborated: false });
+      signals.push({ kind: 'pain', type: 'recent_negative_trend', strength: 'strong', weight: 40, detail: `Recent reviews are trending sharply down: last-5 average ${last5Avg.toFixed(2)} vs overall ${rating.toFixed(2)}.`, value: { last5Avg: Math.round(last5Avg * 100) / 100, overallAvg: rating, delta: Math.round(delta * 100) / 100, crisis: true }, source: 'apify_maps', sourceUrl, observedAt, corroborated: false, freshness: reviewFreshness });
     }
   }
 
   // unanswered_negative_reviews
   const unansweredNegative = reviewIntel?.unansweredNegativeReviewCount ?? 0;
   if (hasSufficientReviewEvidence(reviewIntel) && unansweredNegative >= 3) {
-    signals.push({ kind: 'pain', type: 'unanswered_negative_reviews', strength: 'strong', weight: 30, detail: `${unansweredNegative} negative reviews have no owner response.`, value: { unansweredNegativeReviewCount: unansweredNegative }, source: 'apify_maps', sourceUrl, observedAt, corroborated: false });
+    signals.push({ kind: 'pain', type: 'unanswered_negative_reviews', strength: 'strong', weight: 30, detail: `${unansweredNegative} negative reviews have no owner response.`, value: { unansweredNegativeReviewCount: unansweredNegative }, source: 'apify_maps', sourceUrl, observedAt, corroborated: false, freshness: reviewFreshness });
   }
 
   // customer_reported_unreachable (first-class signal with quote-level evidence)
@@ -126,6 +141,7 @@ export function detectReviewSignals(input: ReviewSignalInput): HarvestedSignal[]
       sourceUrl: quotes[0]?.reviewUrl || sourceUrl,
       observedAt,
       corroborated: false,
+      freshness: themeFreshness(quotes, input.reviewSnippets),
     });
     signals.push({
       kind: 'pain',
@@ -138,12 +154,44 @@ export function detectReviewSignals(input: ReviewSignalInput): HarvestedSignal[]
       sourceUrl,
       observedAt,
       corroborated: false,
+      freshness: themeFreshness(quotes, input.reviewSnippets),
     });
+  }
+
+  // R6/W3/W7 — Directional capped pain. When review coverage is only
+  // directional (not sufficient for a broad conclusion) but there is actionable
+  // digital-friction evidence, emit a low-weight, clearly-flagged directional
+  // signal instead of nothing. This lets thin-data leads enter nurture rather
+  // than vanish, while its small capped weight keeps precision on the gate.
+  const sufficient = hasSufficientReviewEvidence(reviewIntel);
+  if (!sufficient && hasActionableDirectionalReviewEvidence(reviewIntel)) {
+    const directionalThemes = (reviewIntel?.themes || []).filter((theme) =>
+      ['booking_friction', 'customer_reported_unreachable', 'unanswered_phone', 'outdated_website', 'customer_service', 'availability'].includes(theme.theme)
+    );
+    const topTheme = directionalThemes.sort((a, b) => b.count - a.count)[0];
+    if (topTheme) {
+      const topQuote = topTheme.quotes?.[0]?.quotedText || topTheme.examples?.[0] || '';
+      signals.push({
+        kind: 'pain',
+        type: 'directional_review_pain',
+        strength: 'weak',
+        // Capped low weight; directional evidence should inform nurture priority,
+        // not clear a full pain gate on its own.
+        weight: 15,
+        detail: `Directional (thin-coverage) review evidence of a "${topTheme.theme.replace(/_/g, ' ')}" problem${topQuote ? `: "${topQuote.slice(0, 90)}${topQuote.length > 90 ? '...' : ''}"` : ''}. Broader review coverage is still recommended before a firm conclusion.`,
+        value: { theme: topTheme.theme, count: topTheme.count, coverageStatus: reviewIntel?.coverageStatus, directional: true, capped: true },
+        source: 'apify_maps',
+        sourceUrl: topTheme.evidenceUrls?.[0] || sourceUrl,
+        observedAt,
+        corroborated: false,
+        freshness: reviewFreshness,
+      });
+    }
   }
 
   // rating_below_threshold
   if (rating !== null && rating < 4.0 && reviewCount >= 10) {
-    signals.push({ kind: 'pain', type: 'rating_below_threshold', strength: 'strong', weight: 30, detail: `Public rating ${rating.toFixed(2)} across ${reviewCount} reviews is below 4.0.`, value: { rating, reviewCount }, source: input.place ? 'places_api' : 'apify_maps', sourceUrl, observedAt, corroborated: false });
+    signals.push({ kind: 'pain', type: 'rating_below_threshold', strength: 'strong', weight: 30, detail: `Public rating ${rating.toFixed(2)} across ${reviewCount} reviews is below 4.0.`, value: { rating, reviewCount }, source: input.place ? 'places_api' : 'apify_maps', sourceUrl, observedAt, corroborated: false, freshness: reviewFreshness });
   }
 
   // low_review_volume_vs_cohort

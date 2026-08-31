@@ -113,8 +113,7 @@ export function evidenceFinding(enrichment: EnrichmentOutput, touch: number): st
 
 export function evidenceBoundFallback(lead: RawLeadData, enrichment: EnrichmentOutput, channel: OutreachChannel, touch: number): string {
   const finding = evidenceFinding(enrichment, touch);
-  const isSouthAsianMarket = /\b(PK|Pakistan|India|Bangladesh|UAE|Saudi|Qatar)\b/i.test(`${lead.country || ''} ${lead.city || ''}`);
-  const prefix = channel === 'whatsapp' && isSouthAsianMarket ? 'Salam' : 'Hi';
+  const prefix = 'Hi';
   const verifiedDefect = hasVerifiedInquiryDefect(enrichment);
   if (touch === 1) {
     return verifiedDefect

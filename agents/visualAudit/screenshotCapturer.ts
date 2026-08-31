@@ -2,35 +2,14 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { existsSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { chromium, Browser } from 'playwright';
+import { Browser } from 'playwright';
 import { logger } from '../../lib/core/logger';
+import { closeSharedBrowser, getSharedBrowser } from '../enrichment/crawler';
 
 export const DEFAULT_SCREENSHOT_DIR = path.resolve(process.cwd(), 'data', 'visual-audits');
 
-let sharedBrowserPromise: Promise<Browser> | null = null;
-
-async function getSharedBrowser(): Promise<Browser> {
-  if (!sharedBrowserPromise) {
-    sharedBrowserPromise = chromium.launch({
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-    }).catch((error) => {
-      sharedBrowserPromise = null;
-      throw error;
-    });
-  }
-  const browser = await sharedBrowserPromise;
-  if (!browser.isConnected()) {
-    sharedBrowserPromise = null;
-    return getSharedBrowser();
-  }
-  return browser;
-}
-
 export async function closeSharedScreenshotBrowser(): Promise<void> {
-  const browserPromise = sharedBrowserPromise;
-  sharedBrowserPromise = null;
-  if (browserPromise) await browserPromise.then((browser) => browser.close()).catch(() => {});
+  await closeSharedBrowser();
 }
 
 export function ensureDirectory(dirPath: string): void {

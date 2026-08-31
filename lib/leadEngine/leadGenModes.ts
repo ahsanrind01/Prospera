@@ -36,7 +36,7 @@ export const LEAD_GEN_MODES: Record<LeadGenMode, ModeDefinition> = Object.freeze
     },
     painGate: {
       minPainScore: 25,
-      anyOf: ['no_website_or_dead', 'no_booking_capability', 'ads_to_weak_landing', 'no_online_booking_appointment_trade', 'closed_evenings_evening_demand', 'phone_only_no_digital_capture'],
+      anyOf: ['no_website_or_dead', 'no_booking_capability', 'ads_to_weak_landing', 'no_online_booking_appointment_trade', 'closed_evenings_evening_demand', 'phone_only_no_digital_capture', 'measured_capture_failure', 'unanswered_public_questions', 'form_action_broken', 'form_capture_at_risk', 'embedded_widget_broken', 'inquiry_form_mobile_broken', 'inquiry_form_broken', 'booking_path_broken'],
     },
     monthlyFeeTarget: 700,
     dealValueFloorMultiple: 0,
@@ -55,7 +55,7 @@ export const LEAD_GEN_MODES: Record<LeadGenMode, ModeDefinition> = Object.freeze
     },
     painGate: {
       minPainScore: 30,
-      anyOf: ['unanswered_price_comments', 'unanswered_negative_reviews', 'customer_reported_unreachable', 'unanswered_phone', 'no_booking_capability', 'dm_to_order_language', 'ads_to_weak_landing', 'no_online_booking_appointment_trade', 'closed_evenings_evening_demand', 'phone_only_no_digital_capture'],
+      anyOf: ['unanswered_price_comments', 'unanswered_negative_reviews', 'customer_reported_unreachable', 'unanswered_phone', 'no_booking_capability', 'dm_to_order_language', 'ads_to_weak_landing', 'no_online_booking_appointment_trade', 'closed_evenings_evening_demand', 'phone_only_no_digital_capture', 'measured_capture_failure', 'slow_response_badge', 'unanswered_public_questions', 'form_action_broken', 'form_capture_at_risk', 'embedded_widget_broken', 'inquiry_form_mobile_broken', 'inquiry_form_broken'],
     },
     monthlyFeeTarget: 700,
     dealValueFloorMultiple: 0,
@@ -93,7 +93,7 @@ export const LEAD_GEN_MODES: Record<LeadGenMode, ModeDefinition> = Object.freeze
     },
     painGate: {
       minPainScore: 25,
-      anyOf: ['missing_response_badge', 'unanswered_price_comments', 'no_booking_capability', 'dm_to_order_language'],
+      anyOf: ['missing_response_badge', 'slow_response_badge', 'unanswered_price_comments', 'no_booking_capability', 'dm_to_order_language'],
     },
     monthlyFeeTarget: 700,
     dealValueFloorMultiple: 0,
@@ -112,7 +112,7 @@ export const LEAD_GEN_MODES: Record<LeadGenMode, ModeDefinition> = Object.freeze
     },
     painGate: {
       minPainScore: 30,
-      anyOf: ['recent_negative_trend', 'unanswered_negative_reviews', 'customer_reported_unreachable', 'unanswered_phone', 'rating_below_threshold', 'low_review_volume_vs_cohort', 'stalled_review_velocity', 'no_online_booking_appointment_trade', 'closed_evenings_evening_demand', 'phone_only_no_digital_capture'],
+      anyOf: ['recent_negative_trend', 'unanswered_negative_reviews', 'customer_reported_unreachable', 'unanswered_phone', 'rating_below_threshold', 'low_review_volume_vs_cohort', 'stalled_review_velocity', 'no_online_booking_appointment_trade', 'closed_evenings_evening_demand', 'phone_only_no_digital_capture', 'directional_review_pain', 'unanswered_public_questions', 'measured_capture_failure'],
     },
     monthlyFeeTarget: 700,
     dealValueFloorMultiple: 0,

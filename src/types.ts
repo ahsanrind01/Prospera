@@ -145,6 +145,38 @@ export interface InquiryPathCheck {
   mobileStatus?: 'usable' | 'likely_usable' | 'uncertain' | 'blocked' | 'degraded';
 }
 
+/**
+ * A `<form action>` endpoint extracted from the rendered HTML (Fix 1). Captures
+ * exactly how a form would deliver a submission so its health can be judged
+ * without ever submitting it.
+ */
+export interface FormEndpoint {
+  /** Absolute action URL, or the raw action value for mailto:/relative cases. */
+  action: string | null;
+  method: 'get' | 'post' | 'unknown';
+  /** Classification of the delivery mechanism. */
+  actionKind: 'http_same_origin' | 'http_cross_origin' | 'mailto' | 'relative' | 'none' | 'javascript';
+  /** True when the form has recognizable inquiry inputs (email/message/name). */
+  looksLikeInquiryForm: boolean;
+  /** Page the form was observed on. */
+  sourceUrl: string | null;
+}
+
+/** A third-party embedded form/booking widget (Fix 4). */
+export interface EmbeddedFormWidget {
+  provider: string;               // e.g. 'typeform', 'jotform', 'google_forms', 'hubspot', 'calendly'
+  kind: 'form' | 'booking';
+  url: string;                    // the embed src (probeable)
+  sourceUrl: string | null;       // page it was embedded on
+}
+
+export interface InquiryPathCheckMobile {
+  status: 'usable' | 'degraded' | 'uncertain' | 'blocked';
+  horizontalOverflow?: boolean;
+  submitReachable?: boolean;
+  evidence?: string[];
+}
+
 export interface InquiryPathAudit {
   overallStatus: 'working' | 'partial' | 'broken' | 'missing' | 'uncertain';
   checkedAt: string;
@@ -159,6 +191,21 @@ export interface InquiryPathAudit {
   failureReasons: string[];
   evidence: string[];
   safeToClaimFailure: boolean;
+  /**
+   * Fix 3/7 — capture-risk assessment for forms that are REACHABLE (HTTP 200)
+   * but structurally unable to deliver a submission reliably: no action,
+   * mailto-only, dead/cross-origin action endpoint, or a form that never
+   * rendered under headless. This is the "form present but not working" case
+   * that a plain GET cannot see.
+   */
+  formCaptureRisk?: {
+    level: 'none' | 'at_risk' | 'broken';
+    reasons: string[];
+    /** Endpoints inspected and how each was judged. */
+    endpointFindings: Array<{ action: string | null; actionKind: FormEndpoint['actionKind']; verdict: 'ok' | 'unverified' | 'broken'; note: string }>;
+  };
+  /** Fix 5 — real mobile-viewport render findings for the primary inquiry path. */
+  mobileFormAudit?: InquiryPathCheckMobile;
 }
 
 export type OutreachChannel = 'whatsapp' | 'email';
@@ -507,6 +554,8 @@ export interface RawLeadData {
   city?: string;
   /** Search context is not an observed street address. */
   searchCityContext?: string;
+  /** Campaign scope used when interpreting an out-of-area discovery result. */
+  geographyScope?: 'local' | 'national';
   /** Requested search term; only promote category after entity-level matching. */
   requestedCategory?: string;
   candidateState?: 'discovered' | 'identity_pending' | 'manual_review' | 'verified' | 'rejected';
@@ -677,6 +726,19 @@ export interface EnrichmentOutput {
     contactForms: string[];
     bookingLinks?: string[];
     whatsappLinks: string[];
+    /**
+     * Extracted `<form action>` endpoints (Fix 1). Each describes how a form on
+     * the page actually delivers a submission so its endpoint can be probed and
+     * risky-capture patterns (mailto-only, no action, cross-origin dead handler)
+     * can be flagged.
+     */
+    formEndpoints?: FormEndpoint[];
+    /**
+     * Embedded third-party form/booking widget URLs (Fix 4): Typeform, JotForm,
+     * Google Forms, Wufoo, HubSpot forms, Calendly, etc. Extracted from iframe
+     * src / script src so a broken or removed embed becomes probeable.
+     */
+    embeddedFormWidgets?: EmbeddedFormWidget[];
     researchedAt: string;
   };
   bestContactRoute?: BestContactRoute;
@@ -897,6 +959,12 @@ export interface ReviewTheme {
   evidenceUrls: string[];
   quotes?: ReviewQuoteEvidence[];
   linkedOpportunityTypes: ConversionOpportunityType[];
+  /**
+   * R2/W2/W8 — number of matches for this theme that came only from the fuzzy
+   * paraphrase matcher (not an exact regex rule). Fuzzy-only themes are
+   * directional and must not alone clear a hard gate.
+   */
+  fuzzyMatchCount?: number;
 }
 
 export interface ReviewIntelligence {
@@ -1591,6 +1659,8 @@ export type PainSignalType =
   | 'wa_link_in_bio' | 'no_website_or_dead' | 'missing_response_badge'
   | 'inquiry_path_missing' | 'booking_path_broken' | 'inquiry_form_broken' | 'inquiry_path_mobile_failure'
   | 'no_online_booking_appointment_trade' | 'closed_evenings_evening_demand' | 'phone_only_no_digital_capture'
+  | 'directional_review_pain' | 'slow_response_badge' | 'measured_capture_failure' | 'unanswered_public_questions'
+  | 'form_action_broken' | 'form_delivery_unverified' | 'form_capture_at_risk' | 'embedded_widget_broken' | 'inquiry_form_mobile_broken'
   | 'demo_viewed' | 'demo_engaged' | 'demo_booking_intent';
 
 export type SignalStrength = 'strong' | 'medium' | 'weak';
@@ -1616,6 +1686,23 @@ export interface HarvestedSignal {
   freshness?: number;          // 0.2 to 1.0
 }
 
+/** R4/W5 — a single underlying pain cause and its clustered contribution. */
+export type PainCause =
+  | 'no_digital_capture'
+  | 'unresponsive'
+  | 'reputation_decline'
+  | 'broken_path'
+  | 'ad_leak'
+  | 'low_demand_footprint';
+
+export interface PainClusterBreakdown {
+  cause: PainCause | string;
+  label: string;
+  contribution: number;
+  signalTypes: string[];
+  dominantType: string;
+}
+
 export interface SignalHarvestOutput {
   mode: LeadGenMode;
   signals: HarvestedSignal[];
@@ -1623,6 +1710,11 @@ export interface SignalHarvestOutput {
   painScore: number;           // 0-100
   /** Decaying score for events; never folded into painScore. */
   changeScore?: number;
+  /**
+   * R4/W5 — per-cause pain breakdown. painScore is the sum of these
+   * contributions (max within each cause cluster), not a raw weight sum.
+   */
+  painClusters?: PainClusterBreakdown[];
   /** Interpretation of commercial-activity evidence; never an estimate of spend. */
   moneyEvidenceQuality?: 'none' | 'weak' | 'setup_observed' | 'active_ads' | 'sustained_ads';
   moneyEvidenceSummary?: string;

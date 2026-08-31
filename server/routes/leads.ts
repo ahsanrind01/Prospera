@@ -178,8 +178,34 @@ leadsRouter.get('/leads/:id/truth', async (req: Request, res: Response) => {
 leadsRouter.get('/leads/:id/visual-screenshot/:viewport', requireAdminAuth, async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
-  const viewport = req.params.viewport === 'mobile' ? 'mobile' : req.params.viewport === 'desktop' ? 'desktop' : null;
-  const referenced = viewport ? (lead.raw.visualAudit?.screenshotPaths?.[viewport] || (lead as any).visualAudit?.screenshotPaths?.[viewport]) : null;
+  const visual = lead.raw.visualAudit || (lead as any).visualAudit;
+  const viewport = req.params.viewport;
+  let referenced: string | null | undefined = null;
+
+  if (viewport === 'mobile' || viewport === 'desktop') {
+    referenced = visual?.screenshotPaths?.[viewport];
+  } else if (/^\d+$/.test(viewport)) {
+    const idx = parseInt(viewport, 10);
+    referenced = visual?.screenshotPaths?.additional?.[idx]?.desktop;
+  }
+
+  if (!referenced) return res.status(404).json({ error: 'Screenshot unavailable' });
+  const screenshotRoots = [path.resolve(process.cwd(), 'data', 'visual-audits'), path.resolve(process.cwd(), '.cache', 'screenshots')];
+  const resolved = path.resolve(String(referenced));
+  if (!screenshotRoots.some((root) => resolved.startsWith(`${root}${path.sep}`)) || !fs.existsSync(resolved)) return res.status(404).json({ error: 'Screenshot unavailable' });
+  res.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
+  res.setHeader('X-Screenshot-Storage', 'local_artifact_storage');
+  res.sendFile(resolved);
+});
+
+leadsRouter.get('/leads/:id/visual-screenshot/additional/:index', requireAdminAuth, async (req: Request, res: Response) => {
+  const lead = await db.getLead(req.params.id);
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const visual = lead.raw.visualAudit || (lead as any).visualAudit;
+  const idx = parseInt(req.params.index, 10);
+  if (isNaN(idx)) return res.status(400).json({ error: 'Invalid index parameter' });
+  const additional = visual?.screenshotPaths?.additional || [];
+  const referenced = additional[idx]?.desktop || additional[idx]?.mobile;
   if (!referenced) return res.status(404).json({ error: 'Screenshot unavailable' });
   const screenshotRoots = [path.resolve(process.cwd(), 'data', 'visual-audits'), path.resolve(process.cwd(), '.cache', 'screenshots')];
   const resolved = path.resolve(String(referenced));
@@ -192,12 +218,21 @@ leadsRouter.get('/leads/:id/visual-screenshot/:viewport', requireAdminAuth, asyn
 leadsRouter.get('/leads/:id/visual-screenshot-meta/:viewport', requireAdminAuth, async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
-  const viewport = req.params.viewport === 'mobile' ? 'mobile' : req.params.viewport === 'desktop' ? 'desktop' : null;
-  if (!viewport) return res.status(400).json({ error: 'Invalid viewport parameter' });
   const visual = lead.raw.visualAudit || (lead as any).visualAudit;
-  const meta = visual?.screenshotMetadata?.[viewport];
+  const viewport = req.params.viewport;
+  let meta: any = null;
+  let referenced: string | null | undefined = null;
+
+  if (viewport === 'mobile' || viewport === 'desktop') {
+    meta = visual?.screenshotMetadata?.[viewport];
+    referenced = visual?.screenshotPaths?.[viewport];
+  } else if (/^\d+$/.test(viewport)) {
+    const idx = parseInt(viewport, 10);
+    meta = visual?.screenshotMetadata?.additional?.[idx];
+    referenced = visual?.screenshotPaths?.additional?.[idx]?.desktop;
+  }
+
   if (meta) return res.json(meta);
-  const referenced = visual?.screenshotPaths?.[viewport];
   if (!referenced) return res.status(404).json({ error: 'Screenshot unavailable' });
   const resolved = path.resolve(String(referenced));
   const screenshotRoots = [path.resolve(process.cwd(), 'data', 'visual-audits'), path.resolve(process.cwd(), '.cache', 'screenshots')];

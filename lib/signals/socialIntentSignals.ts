@@ -4,6 +4,7 @@ import { apifyBudgetTracker } from '../budget/apifyBudgetTracker';
 import { safePromptData } from '../../agents/enrichment/lib/untrustedContent';
 import { logger } from '../core/logger';
 import { EnrichmentOutput, HarvestedSignal, LeadGenMode, RawLeadData } from '../../src/types';
+import { gradeResponsiveness } from './captureFailureSignals';
 
 /**
  * Stage 2 — metered (Apify credits). Invoked ONLY for `instagram` / `facebook`
@@ -48,6 +49,8 @@ interface SocialData {
   posts: SocialPost[];
   /** Facebook "typically replies" responsiveness badge; null when unknown. */
   hasResponsivenessBadge: boolean | null;
+  /** Raw responsiveness descriptor (string/number) for grading slow replies. */
+  responsivenessRaw?: unknown;
   sourceUrl: string | null;
 }
 
@@ -189,6 +192,7 @@ async function fetchSocialData(mode: LeadGenMode, handle: string): Promise<Socia
       externalUrl: asString(page.website ?? page.externalUrl) || null,
       posts: parsePosts(items).slice(0, RECENT_POSTS_WINDOW),
       hasResponsivenessBadge: responsiveness === undefined || responsiveness === null ? false : Boolean(responsiveness),
+      responsivenessRaw: responsiveness ?? null,
       sourceUrl: `https://www.facebook.com/${handle.replace(/^@/, '')}`,
     };
   }
@@ -258,6 +262,16 @@ export async function harvestSocialIntentSignals(input: {
   // missing_response_badge — Facebook page lacks a "typically replies" badge.
   if (input.mode === 'facebook' && data.hasResponsivenessBadge === false) {
     signals.push({ kind: 'pain', type: 'missing_response_badge', strength: 'weak', weight: 15, detail: 'Facebook page shows no "typically replies" responsiveness badge.', value: {}, source, sourceUrl, observedAt, corroborated: false });
+  }
+
+  // R1/W1 — slow_response_badge: the page self-declares a slow reply time
+  // (e.g. "typically replies in a day"). This is a stronger, first-class
+  // capture-failure proxy than a merely-absent badge.
+  if (input.mode === 'facebook') {
+    const grade = gradeResponsiveness(data.responsivenessRaw, data.hasResponsivenessBadge);
+    if (grade === 'slow') {
+      signals.push({ kind: 'pain', type: 'slow_response_badge', strength: 'medium', weight: 25, detail: 'Facebook page publicly indicates it typically replies only after a day or more — inbound messages are not handled promptly.', value: { responsiveness: data.responsivenessRaw, grade }, source, sourceUrl, observedAt, corroborated: false });
+    }
   }
 
   return signals;

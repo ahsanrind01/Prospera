@@ -14,6 +14,7 @@ import {
 import { emitTrace } from './telemetryEvents';
 import { collectInitialReviewEvidence, attachCompetitiveContext } from './helpers';
 import { checkCellEligibility } from '../lib/leadEngine/cellScheduler';
+import { isNationalGeographyScope } from '../agents/finder/geography';
 
 export interface CandidateDiscoveryResult {
   freshCandidates: RawLeadData[];
@@ -237,7 +238,11 @@ export async function discoverAndQualifyCandidates(
   // Backfill is part of normal recall recovery. Operators can disable it
   // explicitly when running under a strict Apify budget.
   const allowPaidBackfill = process.env.APIFY_ALLOW_BACKFILL !== 'false';
-  if (allowPaidBackfill && freshCandidates.length < run.limit && !rawLeads.some((l) => l.isSynthetic)) {
+  // "All usable leads" already performs the complete bounded discovery pass.
+  // Re-running the identical Finder plan when the first pass returns fewer
+  // than the UI target only repeats slow provider failures and burns credits.
+  // Targeted runs may still use one bounded backfill pass.
+  if (allowPaidBackfill && !run.processAll && freshCandidates.length < run.limit && !rawLeads.some((l) => l.isSynthetic)) {
     emitTrace({
       runId,
       agent: 'finder',
@@ -342,6 +347,7 @@ export async function discoverAndQualifyCandidates(
   const evaluatedCandidates: RawLeadData[] = [];
   const suppressedCandidates: RawLeadData[] = [];
   for (const lead of candidatesWithContext) {
+    lead.geographyScope = isNationalGeographyScope() ? 'national' : 'local';
     const yieldAssessment = evaluateCandidateYield(lead, { category: request.category, city: request.city });
     lead.yieldAssessment = yieldAssessment;
     if (yieldAssessment.yieldBand === 'unviable') {

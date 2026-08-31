@@ -68,8 +68,18 @@ export function prequalifyCandidate(lead: RawLeadData, minimumScore: number = ge
   if (lead.address && lead.address.trim().length > 8) score += 5;
   if (lead.priceLevel) score += 3;
 
-  const accepted = score >= minimumScore;
-  if (!accepted) reasons.push(`Prequalification score ${score} is below minimum ${minimumScore}`);
+  // Organic search results often lack a directory-supplied OPERATIONAL flag,
+  // but an official website plus a grounded address is enough to justify the
+  // normal enrichment identity/category checks. Do not discard these leads at
+  // discovery; the downstream evidence gates still decide whether they are
+  // safe and relevant.
+  const webEvidenceCandidate = lead.discoverySource === 'web_search' &&
+    hasWebsite &&
+    Boolean(lead.address && lead.address.trim().length > 8) &&
+    lead.commercialEligibility !== 'excluded';
+  const effectiveMinimum = webEvidenceCandidate ? Math.min(minimumScore, 25) : minimumScore;
+  const accepted = score >= effectiveMinimum;
+  if (!accepted) reasons.push(`Prequalification score ${score} is below minimum ${effectiveMinimum}`);
   return { accepted, score, reasons };
 }
 

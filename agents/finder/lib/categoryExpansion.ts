@@ -41,6 +41,10 @@ Return JSON only matching the schema.`;
 
     const res = await LLMClient.generate<{ queries: string[] }>('finder', prompt, schema, {
       temperature: 0.1,
+      // Category expansion is optional enrichment. If the model is slow or
+      // rate-limited, fall back quickly to the exact query instead of holding
+      // the entire Finder behind a 45-second LLM timeout.
+      timeoutMs: Math.max(3000, Math.min(15000, Number(process.env.FINDER_CATEGORY_EXPANSION_TIMEOUT_MS || 8000))),
       systemInstruction: 'You expand business categories into Google Maps search queries. Return JSON only.',
     });
 

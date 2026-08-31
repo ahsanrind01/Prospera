@@ -3,6 +3,7 @@ import { db } from '../db/database';
 import { logger } from '../../lib/core/logger';
 import { LLMClient } from '../../lib/core/llmClient';
 import { getApifyAccountTokens } from '../../lib/budget/apifyClient';
+import { getBrowserlessAccounts } from '../../lib/budget/browserlessClient';
 import { summarizeAgentTelemetry } from '../../lib/telemetry/agentTelemetry';
 import { getUnifiedBudgetSnapshot } from '../../lib/budget/budgetManager';
 import { getBudgetSnapshot as getApifyBudgetSnapshot } from '../../lib/budget/apifyBudgetTracker';
@@ -83,6 +84,9 @@ systemRouter.get('/config-status', async (req: Request, res: Response) => {
     hasSerpApiKey: configured(process.env.SERPAPI_KEY),
     hasFirecrawlKey: configured(process.env.FIRECRAWL_API_KEY),
     hasTavilyKey: configured(process.env.TAVILY_API_KEY),
+    hasBrowserlessKey: getBrowserlessAccounts().length > 0,
+    browserlessAccountCount: getBrowserlessAccounts().length,
+    screenshotProvider: process.env.SCREENSHOT_PROVIDER || 'browserless',
     instaloaderEnabled: process.env.INSTALOADER_ENABLED === 'true',
     apifySocialEnrichmentEnabled: process.env.APIFY_SOCIAL_ENRICHMENT_ENABLED === 'true',
     llmProvider: LLMClient.getProvider(),

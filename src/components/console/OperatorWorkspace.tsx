@@ -38,7 +38,7 @@ export type OperatorView =
   | 'proofs'
   | 'calibration';
 
-export const OperatorWorkspace: React.FC<{ initialView?: OperatorView }> = ({ initialView = 'replies' }) => {
+export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLead?: (leadId: string) => void }> = ({ initialView = 'replies', onOpenLead }) => {
   // The SLA queue is the operator home because it is the shortest path from
   // attention to revenue. The measured overview remains one click away.
   const [currentView, setCurrentView] = useState<OperatorView>(initialView);
@@ -232,7 +232,7 @@ export const OperatorWorkspace: React.FC<{ initialView?: OperatorView }> = ({ in
       <div>
         {currentView === 'overview' && <OperatorOverview onReplyCountChange={setPendingRepliesCount} />}
         {currentView === 'approvals' && <ApprovalQueue onActionComplete={fetchClientsAndCounts} />}
-        {currentView === 'prospects' && <ProspectReviewQueue onCountChange={setPendingProspectsCount} />}
+        {currentView === 'prospects' && <ProspectReviewQueue onCountChange={setPendingProspectsCount} onOpenLead={onOpenLead} />}
         {currentView === 'replies' && <ReplySlaQueue onCountChange={setPendingRepliesCount} />}
         {currentView === 'inbox' && <ConversationInbox initialClientId={selectedClientId || undefined} />}
         {currentView === 'followups' && <FollowUpQueue />}

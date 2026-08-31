@@ -8,7 +8,7 @@ import { discoverWebSearchLeads } from '../webSearchFinder';
 import { isDuplicateLead, getLeadBlockingKeys } from '../../lib/leadEngine/dedupe';
 import { db } from '../../server/db/database';
 import { FinderInput, FinderLeadList, FinderFailureState } from './types';
-import { classifyAddressGeography } from './geography';
+import { classifyAddressGeography, isNationalGeographyScope } from './geography';
 import { validateCategoryRelevance, isExpandedTermAllowedForNiche } from './category';
 import { annotatePrequalification, calculateCandidateRank } from './prequalification';
 import { mapApifyResultToRawLead, mergeDiscoveryCandidates, prepareWebFallbackLeads } from './mapping';
@@ -27,8 +27,10 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
     throw new Error('Finder requires an explicit country to disambiguate same-name cities');
   }
   const outputLimit = input.outputLimit || input.limit || 4;
-  const candidatePoolSize = Math.max(input.candidatePoolSize || 40, outputLimit * 8);
-  const verificationPoolSize = Math.max(input.verificationPoolSize || candidatePoolSize * 2, outputLimit * 12);
+  // Keep a healthy quality buffer without forcing every small run through the
+  // full neighborhood/synonym plan. Explicit caller values still win.
+  const candidatePoolSize = input.candidatePoolSize || Math.max(20, outputLimit * 5);
+  const verificationPoolSize = input.verificationPoolSize || Math.max(candidatePoolSize * 2, outputLimit * 10);
   const nearMissLimit = input.nearMissLimit || 5;
 
   const apifyAccounts = getApifyAccountTokens();
@@ -74,9 +76,13 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
   }
 
   // Deduplicate near-identical query strings
+  const configuredQueryLimit = Number(process.env.FINDER_MAX_QUERY_VARIANTS || 6);
+  const maxQueryVariants = Number.isFinite(configuredQueryLimit)
+    ? Math.max(1, Math.min(10, Math.floor(configuredQueryLimit)))
+    : 6;
   const uniqueQueryPlan = Array.from(
     new Map(queryPlan.map((q) => [`${q.term.toLowerCase()}|${q.area.toLowerCase()}`, q])).values()
-  );
+  ).slice(0, maxQueryVariants);
 
   logger.info({
     category,
@@ -91,6 +97,7 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
   let verificationAttempts = 0;
   let apifyRowsWithEmail = 0;
   let apifyRowsTotal = 0;
+  let apifyProviderDegraded = false;
 
   const ensureNotCancelled = async () => {
     if (input.shouldCancel && await input.shouldCancel()) {
@@ -107,6 +114,13 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
       });
 
       for (const { term, area, queryType } of uniqueQueryPlan) {
+        if (apifyProviderDegraded) {
+          input.onProgress?.('Apify actor is repeatedly failing; stopping remaining variants and continuing with web/social discovery.', {
+            provider: 'apify_google_maps',
+            status: 'circuit_open',
+          });
+          break;
+        }
         if (rawCandidatePool.length >= candidatePoolSize) {
           input.onProgress?.(`Discovery candidate buffer reached (${rawCandidatePool.length}); skipping remaining query variants.`, {
             provider: 'apify_google_maps',
@@ -145,6 +159,7 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
               rawProviderPayload: item,
             });
             const rawLead = mapApifyResultToRawLead(item, city, category, provenance, country);
+            rawLead.geographyScope = isNationalGeographyScope() ? 'national' : 'local';
             rawLead.discoveryQuery = `${term} in ${area}`;
             apifyRowsTotal += 1;
             if (rawLead.email) apifyRowsWithEmail += 1;
@@ -154,12 +169,15 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
               .filter((value): value is string => Boolean(value))
               .join(', ');
             const geoCheck = classifyAddressGeography(itemAddress, city, country, rawLead.lat, rawLead.lon);
-            if (geoCheck.status === 'outside_area') {
+            if (geoCheck.status === 'outside_area' && !isNationalGeographyScope()) {
               input.onProgress?.(`Candidate rejected at geography gate: ${rawLead.name}.`, { stage: 'selection', action: 'rejected', gate: 'geography', candidate: rawLead, rawProviderPayload: item, reason: geoCheck.reason });
               logger.info({ name: rawLead.name, address: itemAddress, reason: geoCheck.reason }, '[Finder] Rejected candidate outside area');
               continue;
             }
             rawLead.geographyStatus = geoCheck.status;
+            if (geoCheck.status === 'outside_area') {
+              input.onProgress?.(`Retaining strong out-of-area candidate for national campaign: ${rawLead.name}.`, { stage: 'selection', action: 'retained', gate: 'geography', candidate: rawLead, reason: geoCheck.reason });
+            }
 
             // Gate 2: Category Validation Check
             const providerCategories = Array.isArray(item.categories)
@@ -226,6 +244,7 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
           if (input.shouldCancel && await input.shouldCancel()) throw queryErr;
           const code = queryErr instanceof ApifyRunError ? queryErr.failureCode : 'execution_failed';
           failures.push({ query: `${term} in ${area}`, code, message: queryErr?.message || String(queryErr) });
+          if (code === 'execution_failed' || code === 'timeout') apifyProviderDegraded = true;
           input.onProgress?.(`Apify query failed (${code}) for "${term} in ${area}"; continuing the plan.`, {
             provider: 'apify_google_maps', status: 'failed', failureCode: code, query: `${term} in ${area}`,
           });
@@ -350,7 +369,10 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
         apifyEmailCoveragePct: apifyRowsTotal > 0 ? Math.round((apifyRowsWithEmail / apifyRowsTotal) * 100) : 0,
         category,
         city,
-        enrichmentFlag: process.env.APIFY_DISABLE_CONTACT_ENRICHMENT === 'true' ? 'disabled' : 'enabled',
+        enrichmentFlag: /^true$/i.test(process.env.APIFY_ENABLE_CONTACT_ENRICHMENT || '') &&
+          !/^true$/i.test(process.env.APIFY_DISABLE_CONTACT_ENRICHMENT || '')
+          ? 'enabled'
+          : 'disabled',
       },
     });
   } catch { /* emitTrace is best-effort observability; never block lead output */ }

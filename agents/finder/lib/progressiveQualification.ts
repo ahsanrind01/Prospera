@@ -1,4 +1,5 @@
 import { canPursueLead } from '../../eligibility/lib/eligibilityPolicy';
+import { isNationalGeographyScope } from '../geography';
 import { isGovOrEnterprise } from '../../scoring/lib/scoringGuardrails';
 import {
   RawLeadData,
@@ -56,6 +57,10 @@ export function evaluateCandidateYield(
     candidate.geographyStatus === 'outside_area' ||
     candidate.geographyStatus === 'outside_requested_area'
   ) {
+    if (isNationalGeographyScope()) {
+      score += 5;
+      reasons.push('Outside searched geography, but retained for national prospecting');
+    } else {
     return {
       yieldScore: 0,
       yieldBand: 'unviable',
@@ -68,6 +73,7 @@ export function evaluateCandidateYield(
       priorityRank: 0,
       disqualificationReason: 'Candidate is outside requested geographic area',
     };
+    }
   }
 
   if (

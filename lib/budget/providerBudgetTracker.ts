@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { logger } from '../core/logger';
 
-export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | 'lobstr' | 'places' | 'pagespeed' | 'whoisxml';
+export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | 'lobstr' | 'places' | 'pagespeed' | 'whoisxml' | 'browserless';
 
 type BudgetFile = Record<string, Partial<Record<MeteredProvider, number>>>;
 
@@ -19,6 +19,7 @@ function cap(provider: MeteredProvider): number {
     tavily: 1000,
     firecrawl: 1000,
     serpapi: 250,
+    browserless: 1000,
     // These are optional final-mile providers. A key is still required, and
     // the lead score gate in contactResearch.ts prevents broad usage.
     hunter: 100,
@@ -62,7 +63,17 @@ function isUsableToken(value: string | undefined): boolean {
 }
 
 export function isProviderConfigured(provider: MeteredProvider): boolean {
-  const envMap: Record<MeteredProvider, string[]> = {
+  if (provider === 'browserless') {
+    const keys = [
+      'BROWSERLESS_API_KEY',
+      'BROWSERLESS_API_TOKEN',
+      ...Array.from({ length: 20 }, (_, i) => `BROWSERLESS_NAME${i + 1}_API_TOKEN`),
+      ...Array.from({ length: 20 }, (_, i) => `BROWSERLESS_API_KEY_${i + 1}`),
+    ];
+    return keys.some((k) => isUsableToken(process.env[k]));
+  }
+
+  const envMap: Record<Exclude<MeteredProvider, 'browserless'>, string[]> = {
     tavily: ['TAVILY_API_KEY'],
     firecrawl: ['FIRECRAWL_API_KEY'],
     serpapi: ['SERPAPI_API_KEY'],
@@ -77,8 +88,8 @@ export function isProviderConfigured(provider: MeteredProvider): boolean {
     whoisxml: ['WHOISXML_API_KEY'],
   };
 
-  const keys = envMap[provider] || [];
-  return keys.some((k) => isUsableToken(process.env[k]));
+  const keys = (envMap as any)[provider] || [];
+  return keys.some((k: string) => isUsableToken(process.env[k]));
 }
 
 export function getProviderUsage(provider: MeteredProvider): number {
@@ -90,6 +101,7 @@ export function getProviderBudgetSnapshot(includeAll = false) {
     'tavily',
     'firecrawl',
     'serpapi',
+    'browserless',
     'pagespeed',
     'hunter',
     'snov',

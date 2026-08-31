@@ -5,6 +5,8 @@ import {
   JsonLdBusinessData,
   BestContactRoute,
   InquiryPathAudit,
+  FormEndpoint,
+  EmbeddedFormWidget,
 } from '../../src/types';
 
 export interface ScrapedSignals {
@@ -30,6 +32,9 @@ export interface ScrapedSignals {
     phones: ContactDiscoveryEvidence[];
     contactPages: string[];
     contactForms: string[];
+    bookingLinks?: string[];
+    formEndpoints?: FormEndpoint[];
+    embeddedFormWidgets?: EmbeddedFormWidget[];
     whatsappLinks: string[];
     researchedAt: string;
   };

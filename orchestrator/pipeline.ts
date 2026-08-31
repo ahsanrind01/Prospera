@@ -221,12 +221,11 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         ? Math.min(100, Math.max(0, request.minQualifyingScore))
         : undefined;
 
-    const configuredLeadConcurrency = Number(process.env.PIPELINE_LEAD_CONCURRENCY || 1);
-    const requestedLeadConcurrency = Math.min(4, Math.max(1, Number.isFinite(configuredLeadConcurrency) ? Math.floor(configuredLeadConcurrency) : 1));
-    const leadConcurrency = requestedLeadConcurrency > 1 && targetQualified >= freshCandidates.length ? requestedLeadConcurrency : 1;
-    if (requestedLeadConcurrency > 1 && leadConcurrency === 1) {
-      emitTrace({ runId, agent: 'human_gate', status: 'info', message: 'Keeping lead processing sequential because the qualification target is smaller than the candidate pool; this prevents parallel workers from overshooting the target.' });
-    } else if (leadConcurrency > 1) {
+    const configuredLeadConcurrency = Number(process.env.PIPELINE_LEAD_CONCURRENCY || 8);
+    const requestedLeadConcurrency = Math.min(10, Math.max(1, Number.isFinite(configuredLeadConcurrency) ? Math.floor(configuredLeadConcurrency) : 8));
+    const leadConcurrency = requestedLeadConcurrency;
+
+    if (leadConcurrency > 1) {
       emitTrace({ runId, agent: 'human_gate', status: 'info', message: `Lead worker pool enabled with concurrency ${leadConcurrency}; provider rate and budget guards remain shared.` });
     }
 

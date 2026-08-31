@@ -6,6 +6,7 @@ import * as providerBudget from '../budget/providerBudgetTracker';
 import { detectAdPixels, detectAdsToWeakLanding, PixelDetectionPage } from './adPixelDetection';
 import { detectReviewSignals } from './reviewSignals';
 import { detectStructuralInquiryLoss } from './structuralInquiryLoss';
+import { detectCaptureFailureSignals } from './captureFailureSignals';
 import { triggersToSignals } from './changeSignals';
 import { lookupAdsForBusiness, adSignalsFromLookup } from './metaAdLibrary';
 import { verifyPlaceStatus } from './placeStatus';
@@ -43,7 +44,7 @@ import { PlaceVerification } from './types';
 const HOMEPAGE_FETCH_TIMEOUT_MS = 8000;
 const REVIEW_SIGNAL_TYPES = new Set([
   'recent_negative_trend', 'unanswered_negative_reviews', 'rating_below_threshold',
-  'unanswered_phone', 'customer_reported_unreachable',
+  'unanswered_phone', 'customer_reported_unreachable', 'directional_review_pain',
   'low_review_volume_vs_cohort', 'stalled_review_velocity', 'review_velocity_positive', 'high_review_volume',
 ]);
 
@@ -314,7 +315,29 @@ function detectStructuralPain(enrichment: EnrichmentOutput, raw: RawLeadData): H
   if (inquiry?.formStatus === 'broken' || inquiry?.quoteStatus === 'broken') {
     signals.push({ kind: 'pain', type: 'inquiry_form_broken', strength: 'strong', weight: 45, detail: `A detected inquiry or quote form is unreachable or returned an error. ${inquiry.failureReasons.slice(0, 2).join(' ')}`, value: inquiry, source: 'local_html', sourceUrl, observedAt, corroborated: false });
   }
-  if (inquiry?.mobileStatus === 'degraded' && ['working', 'partial', 'broken'].includes(inquiry.overallStatus)) {
+
+  // Fix 3/7 — form present but structurally unable to deliver a submission.
+  const captureRisk = inquiry?.formCaptureRisk;
+  if (captureRisk?.level === 'broken') {
+    // A confirmed dead action endpoint / no-form-rendered case.
+    signals.push({ kind: 'pain', type: 'form_action_broken', strength: 'strong', weight: 45, detail: `A form is present but its submission cannot be delivered: ${captureRisk.reasons.slice(0, 2).join(' ')}`, value: { reasons: captureRisk.reasons, endpointFindings: captureRisk.endpointFindings }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
+  } else if (captureRisk?.level === 'at_risk') {
+    // Risky-but-unconfirmed patterns (mailto-only, no action, JS-only). Capped
+    // directional weight so it informs priority without a false hard pass.
+    signals.push({ kind: 'pain', type: 'form_capture_at_risk', strength: 'medium', weight: 25, detail: `A form is present but its capture path is at risk of silently losing inquiries: ${captureRisk.reasons.slice(0, 2).join(' ')}`, value: { reasons: captureRisk.reasons, endpointFindings: captureRisk.endpointFindings, directional: true, capped: true }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
+  }
+
+  // Fix 4 — a broken embedded form/booking widget.
+  const brokenWidget = (inquiry?.checks || []).find((c) => (c.kind === 'inquiry_form' || c.kind === 'booking') && c.status === 'broken' && (c.evidence || []).some((e) => /embedded .* widget is unreachable/i.test(e)));
+  if (brokenWidget) {
+    signals.push({ kind: 'pain', type: 'embedded_widget_broken', strength: 'strong', weight: 40, detail: brokenWidget.evidence[0] || 'An embedded form/booking widget is unreachable.', value: { url: brokenWidget.url, httpStatus: brokenWidget.httpStatus }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
+  }
+
+  // Fix 5 — the inquiry form is confirmed broken specifically on mobile.
+  const mobileFormAudit = inquiry?.mobileFormAudit;
+  if (mobileFormAudit?.status === 'degraded') {
+    signals.push({ kind: 'pain', type: 'inquiry_form_mobile_broken', strength: 'medium', weight: 30, detail: `A live mobile-viewport render found the inquiry form hard or impossible to use on a phone: ${(mobileFormAudit.evidence || []).slice(0, 2).join(' ')}`, value: mobileFormAudit, source: 'local_html', sourceUrl, observedAt, corroborated: false });
+  } else if (inquiry?.mobileStatus === 'degraded' && ['working', 'partial', 'broken'].includes(inquiry.overallStatus)) {
     signals.push({ kind: 'pain', type: 'inquiry_path_mobile_failure', strength: 'strong', weight: 35, detail: 'The inquiry path is not verified as usable on mobile and the site shows degraded mobile behavior.', value: inquiry, source: 'local_html', sourceUrl, observedAt, corroborated: false });
   }
 
@@ -394,6 +417,10 @@ export async function harvestSignals(input: {
       signals.push(...detectAdPixels(pages, enrichment, discoveredUrls));
       signals.push(...detectStructuralPain(enrichment, raw));
       signals.push(...detectStructuralInquiryLoss(enrichment, raw));
+      // R1/W1 — capture-failure proxies (live probe result, responsiveness
+      // badge, unanswered public Q&A) turn the invisible missed-inquiry pain
+      // into concrete observed evidence.
+      signals.push(...detectCaptureFailureSignals(enrichment, raw));
       // Review signals from the free reviewIntelligence estimate (place added in Stage 1).
       signals.push(...detectReviewSignals(buildReviewInput(enrichment, raw, cohort, null)));
       // Temporal change signals from unexpired active triggers
@@ -475,9 +502,9 @@ export async function harvestSignals(input: {
       markCorroboration(signals);
       const provisionalDealValue = getBaseDealValue(raw.category);
       const stage01Deduped = dedupeByType(signals);
-      const { moneyScore: preMoney, painScore: prePain, changeScore: preChange } = scoreSignals(signals, activeWeights);
+      const { moneyScore: preMoney, painScore: prePain, changeScore: preChange, painClusters: preClusters } = scoreSignals(signals, activeWeights);
       const provisionalHarvest: SignalHarvestOutput = {
-        mode, signals: stage01Deduped, moneyScore: preMoney, painScore: prePain, changeScore: preChange,
+        mode, signals: stage01Deduped, moneyScore: preMoney, painScore: prePain, changeScore: preChange, painClusters: preClusters,
         ...summarizeMoneyEvidence(stage01Deduped),
         stagesCompleted: [...stagesCompleted], skipped: [], harvestedAt: nowIso(),
       };
@@ -510,7 +537,7 @@ export async function harvestSignals(input: {
       // ---- Finalize: corroboration, dedupe, scores, persistence --------------
       markCorroboration(signals);
       const finalSignals = dedupeByType(signals);
-      const { moneyScore, painScore, changeScore } = scoreSignals(finalSignals, activeWeights);
+      const { moneyScore, painScore, changeScore, painClusters } = scoreSignals(finalSignals, activeWeights);
       const signalEmissionCounts = signals.reduce<Record<string, number>>((counts, signal) => {
         counts[signal.type] = (counts[signal.type] || 0) + 1;
         return counts;
@@ -528,7 +555,7 @@ export async function harvestSignals(input: {
       }
 
       const output: SignalHarvestOutput = {
-        mode, signals: finalSignals, moneyScore, painScore, changeScore,
+        mode, signals: finalSignals, moneyScore, painScore, changeScore, painClusters,
         ...summarizeMoneyEvidence(finalSignals),
         stagesCompleted, skipped, signalEmissionCounts, harvestedAt: nowIso(),
       };

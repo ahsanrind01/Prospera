@@ -2,7 +2,7 @@
   "2026-08": {
     "accounts": {
       "name1": {
-        "used": 6.289,
+        "used": 6.589,
         "reserved": 0
       },
       "name6": {
@@ -10,21 +10,25 @@
         "reserved": 0
       },
       "name2": {
-        "used": 4.57485,
+        "used": 4.9731,
+        "reserved": 0
+      },
+      "name3": {
+        "used": 2.76605,
         "reserved": 0
       }
     },
     "buckets": {
       "maps_discovery": {
-        "used": 6.3828,
+        "used": 9.52,
         "reserved": 0
       },
       "meta_ads": {
-        "used": 1.83,
+        "used": 2.01,
         "reserved": 0
       },
       "review_monitoring": {
-        "used": 0.41405,
+        "used": 0.56115,
         "reserved": 0
       },
       "experiment_sampling": {
@@ -34,13 +38,13 @@
     },
     "reservations": {},
     "unattributed": 2.1222,
-    "metaLookupsCount": 122,
+    "metaLookupsCount": 134,
     "cacheHits": 0,
-    "cacheMisses": 122,
+    "cacheMisses": 134,
     "experimentSampledCount": 0,
     "skippedReasons": {
-      "country_unresolved": 61,
-      "not_shortlisted": 61
+      "country_unresolved": 67,
+      "not_shortlisted": 67
     }
   }
 }

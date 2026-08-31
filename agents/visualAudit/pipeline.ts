@@ -10,6 +10,8 @@ import {
 } from '../../src/types';
 import { VisualAuditOptions } from './types';
 import { DEFAULT_SCREENSHOT_DIR, ensureDirectory, computeBufferSha256, captureWebsiteScreenshots } from './screenshotCapturer';
+import { captureWebsiteScreenshotsBrowserless } from './browserlessCapturer';
+import { getBrowserlessAccounts } from '../../lib/budget/browserlessClient';
 import { visualAuditSchema, visualAuditResultValidator, buildVisualAuditPrompt } from './schemas';
 import { detectWafChallenge } from './wafDetection';
 
@@ -68,7 +70,7 @@ export async function runVisualAuditAgent(
   let mobileBuffer: Buffer | undefined;
   let desktopPath: string | null = null;
   let mobilePath: string | null = null;
-  let additionalScreenshotPaths: Array<{ url: string; desktop?: string | null; mobile?: string | null }> = [];
+  let additionalScreenshotPaths: Array<{ url: string; desktop?: string | null; mobile?: string | null; title?: string }> = [];
   let capturedBuffers: Buffer[] = [];
 
   if (options?.mockDesktopScreenshot && options?.mockMobileScreenshot) {
@@ -85,62 +87,85 @@ export async function runVisualAuditAgent(
     additionalScreenshotPaths = [];
     capturedBuffers = [desktopBuffer, mobileBuffer];
   } else {
-    const keyPageUrls = (enrichment.websiteCrawl?.pages || [])
-      .filter((page) => /service|contact|about|booking|appointment|menu|location/i.test(page.pageType))
-      .map((page) => page.url)
-      .filter((pageUrl, index, all) => Boolean(pageUrl) && all.indexOf(pageUrl) === index);
-    const capture = await captureWebsiteScreenshots(
-      websiteUrl,
-      safeLeadId,
-      screenshotDir,
-      options?.timeoutMs ?? 25000,
-      keyPageUrls
-    );
-    desktopPath = capture.desktopPath;
-    mobilePath = capture.mobilePath;
-    desktopBuffer = capture.desktopBuffer;
-    mobileBuffer = capture.mobileBuffer;
-    additionalScreenshotPaths = capture.additional;
-    capturedBuffers = capture.allBuffers;
-    // Run a WAF challenge check against the captured body text. If the page
-    // body shows a Cloudflare/PerimeterX/Akamai/Imperva/DataDome/Sucuri/
-    // Shape challenge signature, the screenshot represents a vendor
-    // interstitial — not the business website — and the visual audit MUST
-    // be returned as failed rather than letting a downstream LLM describe
-    // the challenge as a "modern professional" homepage.
-    const waf = detectWafChallenge(capture.primaryHtmlBody);
-    if (waf.blocked) {
-      logger.warn(
-        { leadId: lead.placeId, websiteUrl, vendor: waf.vendor, signatures: waf.matchedSignatures },
-        '[VisualAudit] Captured a WAF challenge page rather than the business website; returning failed audit'
-      );
-      return {
-        status: 'failed',
-        analyzedAt: new Date().toISOString(),
+    const configuredProvider = (process.env.SCREENSHOT_PROVIDER || 'browserless').toLowerCase();
+    const browserlessAccounts = getBrowserlessAccounts();
+    const useBrowserless = configuredProvider === 'browserless' && browserlessAccounts.length > 0;
+
+    const keyPages = (enrichment.websiteCrawl?.pages || [])
+      .filter((page) => /service|contact|about|booking|appointment|menu|location/i.test(page.pageType || page.url))
+      .map((page) => ({ url: page.url, title: page.pageType || page.title || 'Subpage' }))
+      .filter((pageObj, index, all) => Boolean(pageObj.url) && all.findIndex((x) => x.url === pageObj.url) === index);
+
+    if (useBrowserless) {
+      logger.info({ leadId: lead.placeId, websiteUrl }, '[VisualAudit] Capturing 3-4 screenshots using Browserless cloud');
+      const capture = await captureWebsiteScreenshotsBrowserless(
         websiteUrl,
-        screenshotPaths: { desktop: desktopPath, mobile: mobilePath, additional: additionalScreenshotPaths },
-        visualQuality: 'unknown',
-        visualQualityReason: `WAF/bot challenge detected (${waf.vendor}). ${waf.reason}`,
-        maintenanceStatus: 'stub_or_abandoned',
-        maintenanceReason: `Captured page is a ${waf.vendor} verification interstitial; the actual website content is not visible.`,
-        layoutUsabilityIssues: [{
-          issue: `Bot mitigation (${waf.vendor}) blocks automated browsing; real visitors may also be challenged`,
-          severity: 'critical',
-          viewport: 'both',
-        }],
-        mobileSpecificProblems: [`${waf.vendor} challenge is shown instead of the actual mobile site`],
-        textBakedIntoImages: [],
-        photographyType: 'no_photos_or_illustrations',
-        photographyReason: `Captured ${waf.vendor} challenge interstitial contains no business imagery.`,
-        brandingConsistency: 'unknown',
-        brandingReason: 'Business branding is hidden behind the WAF challenge.',
-        visualTrustBadges: [],
-        visualDeficiencies: [
-          `WAF challenge from ${waf.vendor} prevents automated visual audit`,
-          ...waf.matchedSignatures.map((sig) => `Matched signature: ${sig}`),
-        ],
-        evidenceSummary: `Visual audit FAILED: ${waf.reason}`,
-      };
+        safeLeadId,
+        screenshotDir,
+        options?.timeoutMs ?? 25000,
+        keyPages
+      );
+      desktopPath = capture.desktopPath;
+      mobilePath = capture.mobilePath;
+      desktopBuffer = capture.desktopBuffer;
+      mobileBuffer = capture.mobileBuffer;
+      additionalScreenshotPaths = capture.additional.map((item) => ({
+        url: item.url,
+        title: item.title,
+        desktop: item.desktop,
+      }));
+      capturedBuffers = capture.allBuffers;
+    } else {
+      logger.info({ leadId: lead.placeId, websiteUrl }, '[VisualAudit] Capturing screenshots using local Playwright fallback');
+      const keyPageUrls = keyPages.map((p) => p.url);
+      const capture = await captureWebsiteScreenshots(
+        websiteUrl,
+        safeLeadId,
+        screenshotDir,
+        options?.timeoutMs ?? 25000,
+        keyPageUrls
+      );
+      desktopPath = capture.desktopPath;
+      mobilePath = capture.mobilePath;
+      desktopBuffer = capture.desktopBuffer;
+      mobileBuffer = capture.mobileBuffer;
+      additionalScreenshotPaths = capture.additional;
+      capturedBuffers = capture.allBuffers;
+
+      const waf = detectWafChallenge(capture.primaryHtmlBody);
+      if (waf.blocked) {
+        logger.warn(
+          { leadId: lead.placeId, websiteUrl, vendor: waf.vendor, signatures: waf.matchedSignatures },
+          '[VisualAudit] Captured a WAF challenge page rather than the business website; returning failed audit'
+        );
+        return {
+          status: 'failed',
+          analyzedAt: new Date().toISOString(),
+          websiteUrl,
+          screenshotPaths: { desktop: desktopPath, mobile: mobilePath, additional: additionalScreenshotPaths },
+          visualQuality: 'unknown',
+          visualQualityReason: `WAF/bot challenge detected (${waf.vendor}). ${waf.reason}`,
+          maintenanceStatus: 'stub_or_abandoned',
+          maintenanceReason: `Captured page is a ${waf.vendor} verification interstitial; the actual website content is not visible.`,
+          layoutUsabilityIssues: [{
+            issue: `Bot mitigation (${waf.vendor}) blocks automated browsing; real visitors may also be challenged`,
+            severity: 'critical',
+            viewport: 'both',
+          }],
+          mobileSpecificProblems: [`${waf.vendor} challenge is shown instead of the actual mobile site`],
+          textBakedIntoImages: [],
+          photographyType: 'no_photos_or_illustrations',
+          photographyReason: `Captured ${waf.vendor} challenge interstitial contains no business imagery.`,
+          brandingConsistency: 'unknown',
+          brandingReason: 'Business branding is hidden behind the WAF challenge.',
+          visualTrustBadges: [],
+          visualDeficiencies: [
+            `WAF challenge from ${waf.vendor} prevents automated visual audit`,
+            ...waf.matchedSignatures.map((sig) => `Matched signature: ${sig}`),
+          ],
+          evidenceSummary: `Visual audit FAILED: ${waf.reason}`,
+        };
+      }
     }
   }
 

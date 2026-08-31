@@ -1,5 +1,6 @@
 import { PublicReviewSnippet, ReviewIntelligence, ReviewTheme, RawLeadData, DigitalPainOpportunity, WebsiteAuditScore, ConversionOpportunity } from '../../../src/types';
 import { sanitizeUntrustedText } from '../../../agents/enrichment';
+import { fuzzyMatchThemes } from './fuzzyThemeMatcher';
 
 const themeRules: Array<{ theme: ReviewTheme['theme']; pattern: RegExp; linkedOpportunityTypes: ReviewTheme['linkedOpportunityTypes'] }> = [
   { theme: 'booking_friction', pattern: /book|booking|appointment|schedule|reservation|couldn't get in|hard to schedule|termin|buch|reservier|حجز|موعد|booking nahi|appointment nahi/i, linkedOpportunityTypes: ['online_booking', 'reservation_system'] },
@@ -102,13 +103,15 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
     }
     const complaintLanguage = negativeLanguage.test(safe.text);
     if (!complaintLanguage) continue;
+    const themesHitByRegexThisReview = new Set<ReviewTheme['theme']>();
     for (const rule of themeRules) {
       if (!rule.pattern.test(safe.text)) continue;
       // Precision safeguard: avoid false positives when user explicitly praised phone manner/speed
       if (rule.theme === 'customer_reported_unreachable' && positiveServiceExclusions.test(safe.text)) {
         continue;
       }
-      const existing = themes.get(rule.theme) || { theme: rule.theme, count: 0, confidence: 0, examples: [], evidenceUrls: [], quotes: [], linkedOpportunityTypes: rule.linkedOpportunityTypes };
+      themesHitByRegexThisReview.add(rule.theme);
+      const existing = themes.get(rule.theme) || { theme: rule.theme, count: 0, confidence: 0, examples: [], evidenceUrls: [], quotes: [], linkedOpportunityTypes: rule.linkedOpportunityTypes, fuzzyMatchCount: 0 };
       existing.count++;
       if (existing.examples.length < 3) existing.examples.push(safe.text);
       if (review.sourceUrl && existing.evidenceUrls.length < 3 && !existing.evidenceUrls.includes(review.sourceUrl)) existing.evidenceUrls.push(review.sourceUrl);
@@ -124,6 +127,31 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
       }
       existing.confidence = existing.count >= 10 ? 0.92 : existing.count >= 4 ? 0.84 : existing.count >= 2 ? 0.68 : 0.45;
       themes.set(rule.theme, existing);
+    }
+
+    // R2/W2/W8 — fuzzy paraphrase fallback. Runs on the same sanitized text and
+    // only ADDS themes the exact regexes missed this review, so paraphrases and
+    // typos across supported languages are still captured. Fuzzy-only hits are
+    // marked (fuzzyMatchCount) and kept at lower confidence — they broaden
+    // recall but cannot alone clear a hard gate.
+    const fuzzyMatches = fuzzyMatchThemes(safe.text);
+    for (const fuzzy of fuzzyMatches) {
+      if (themesHitByRegexThisReview.has(fuzzy.theme)) continue; // don't double-count an exact hit
+      if (fuzzy.theme === 'customer_reported_unreachable' && positiveServiceExclusions.test(safe.text)) continue;
+      const linked = themeRules.find((rule) => rule.theme === fuzzy.theme)?.linkedOpportunityTypes || [];
+      const existing = themes.get(fuzzy.theme) || { theme: fuzzy.theme, count: 0, confidence: 0, examples: [], evidenceUrls: [], quotes: [], linkedOpportunityTypes: linked, fuzzyMatchCount: 0 };
+      existing.count++;
+      existing.fuzzyMatchCount = (existing.fuzzyMatchCount || 0) + 1;
+      if (existing.examples.length < 3) existing.examples.push(safe.text);
+      if (review.sourceUrl && existing.evidenceUrls.length < 3 && !existing.evidenceUrls.includes(review.sourceUrl)) existing.evidenceUrls.push(review.sourceUrl);
+      existing.quotes ||= [];
+      if (existing.quotes.length < 5) {
+        existing.quotes.push({ reviewId: review.reviewId ?? null, reviewUrl: review.sourceUrl ?? null, quotedText: safe.text, observedAt, rating: review.rating });
+      }
+      // Confidence blends the fuzzy score with count, but is capped below exact-match confidence.
+      const countConfidence = existing.count >= 4 ? 0.6 : existing.count >= 2 ? 0.5 : 0.4;
+      existing.confidence = Math.max(existing.confidence, Math.min(0.6, Math.min(countConfidence, 0.3 + fuzzy.confidence * 0.5)));
+      themes.set(fuzzy.theme, existing);
     }
   }
   const source = reviews.find((review) => review.source)?.source || 'operator';

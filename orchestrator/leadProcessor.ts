@@ -28,6 +28,8 @@ import {
   shouldPerformDeepVisualAudit,
   canDraftLead,
 } from '../agents/finder';
+import { validateCategoryRelevance } from '../agents/finder/category';
+import { isNationalGeographyScope } from '../agents/finder/geography';
 import { buildDemoAgent } from '../server/services/proof/demoAgentBuilder';
 import { renderProofAsset } from '../server/services/proof/proofAssetRenderer';
 import { getSnippetForCategory } from '../agents/drafting';
@@ -49,8 +51,47 @@ import {
   LeadGenMode,
   OfferAssessment,
   DecisionSummary,
+  SignalHarvestOutput,
+  ScoringDimension,
 } from '../src/types';
 import { REJECT_BELOW_SCORE, TIER_S_MIN, LOW_CONFIDENCE_GATE, MIN_SALES_VALUE_SCORE, checkpointRank } from './types';
+
+function buildScoringTimeoutFallback(raw: RawLeadData, enrichment: EnrichmentOutput, harvest: SignalHarvestOutput, routes: any[], scoringFloor: number): ScoringOutput {
+  const dimension = (score: number, max: number, reasoning: string, evidence: string[]): ScoringDimension => ({
+    score: Math.min(max, Math.max(0, Math.round(score))), max, reasoning,
+    evidence: evidence.slice(0, 4), confidence: evidence.length > 1 ? 'medium' : 'low',
+  });
+  const routeCount = routes.length;
+  const websiteOpportunityScore = Math.min(25, Math.round(harvest.painScore * 0.25));
+  const commercialValueScore = Math.min(20, Math.round(harvest.moneyScore * 0.2));
+  const abilityToPayScore = Math.min(15, Math.round(harvest.moneyScore * 0.15));
+  const buyingIntentTimingScore = Math.min(15, Math.round(harvest.painScore * 0.15));
+  const directReachabilityScore = Math.min(10, routeCount > 0 ? 8 : raw.phone ? 5 : 0);
+  const decisionMakerAccessScore = raw.website || raw.phone ? 4 : 2;
+  const serviceFitScore = raw.category ? 3 : 0;
+  const breakdown: ScoringBreakdown = {
+    websiteOpportunity: dimension(websiteOpportunityScore, 25, 'Derived from observed pain and website evidence while the scoring model was unavailable.', harvest.signals.map((s) => s.detail)),
+    commercialValue: dimension(commercialValueScore, 20, 'Derived from the deterministic money-signal score.', [`Money evidence score: ${harvest.moneyScore}/100`]),
+    abilityToPay: dimension(abilityToPayScore, 15, 'Conservative proxy derived from observed commercial signals.', [`Money evidence score: ${harvest.moneyScore}/100`]),
+    buyingIntentTiming: dimension(buyingIntentTimingScore, 15, 'Derived from observed pain signals, without inferring urgency.', [`Pain evidence score: ${harvest.painScore}/100`]),
+    reachability: dimension(directReachabilityScore, 10, 'Derived from currently observed contact routes.', routeCount ? [`${routeCount} contact route(s) observed`] : ['No contact route observed']),
+    decisionMakerAccess: dimension(decisionMakerAccessScore, 10, 'Conservative fallback; decision-maker identity was not independently scored.', raw.website || raw.phone ? ['Website or phone observed'] : []),
+    serviceFit: dimension(serviceFitScore, 5, 'Category fit is carried forward from the qualified discovery candidate.', raw.category ? [`Category: ${raw.category}`] : []),
+  };
+  const score = Object.values(breakdown).reduce((sum, item) => sum + item.score, 0);
+  const routing = evaluateFourDimensionRouting({ raw, moneyScore: harvest.moneyScore, painScore: harvest.painScore, routes, breakdown });
+  const evidenceConfidence = 50;
+  return {
+    needScore: Math.min(35, websiteOpportunityScore + buyingIntentTimingScore), viabilityScore: Math.min(20, commercialValueScore + abilityToPayScore),
+    reachabilityScore: Math.min(15, directReachabilityScore + 5), fitScore: Math.min(15, serviceFitScore * 2 + Math.round((decisionMakerAccessScore / 10) * 5)), timingScore: buyingIntentTimingScore,
+    websiteOpportunityScore, commercialValueScore, abilityToPayScore, buyingIntentTimingScore, directReachabilityScore, decisionMakerAccessScore, serviceFitScore,
+    breakdown, score, evidenceConfidence, evidenceTier: computeEvidenceTier(evidenceConfidence), confidenceSemantics: 'evidence_strength_uncalibrated',
+    identityConfidence: routing.identityConfidence, commercialFit: routing.commercialFit, painEvidence: routing.painEvidence, contactability: routing.contactability,
+    nurtureReason: routing.nurtureReason, recheckAfter: routing.recheckAfter, priority: calculateSalesPriority(score, evidenceConfidence, isGovOrEnterprise(raw), scoringFloor),
+    reasoning: `Deterministic scoring fallback used because the scoring model timed out. ${routing.routingReason}`,
+    industryProfile: getIndustryProfile(raw.category || '')?.categoryKeywords?.[0],
+  };
+}
 import { emitTrace } from './telemetryEvents';
 import {
   invalidScoringEvidenceIds,
@@ -210,7 +251,7 @@ export async function processCandidateWork(
   }
   await db.appendTruthClaims(buildLeadTruthClaims(leadId, raw));
 
-  if (raw.geographyStatus === 'outside_requested_area' || raw.geographyStatus === 'outside_area') {
+  if ((raw.geographyStatus === 'outside_requested_area' || raw.geographyStatus === 'outside_area') && !isNationalGeographyScope()) {
     const reason = raw.geographyStatus === 'outside_requested_area' || raw.geographyStatus === 'outside_area'
       ? 'Candidate is outside the requested geographic area'
       : 'Candidate geography could not be verified from the discovery evidence';
@@ -229,6 +270,17 @@ export async function processCandidateWork(
       data: { gateReason: 'geography_verification', geographyStatus: raw.geographyStatus },
     });
     return;
+  }
+  if ((raw.geographyStatus === 'outside_requested_area' || raw.geographyStatus === 'outside_area') && isNationalGeographyScope()) {
+    emitTrace({
+      runId,
+      leadId,
+      leadName: raw.name,
+      agent: 'finder',
+      status: 'info',
+      message: `Retaining "${raw.name}" because this is a national campaign; geography is shown as a warning rather than a rejection.`,
+      data: { geographyStatus: raw.geographyStatus, geographyScope: 'national' },
+    });
   }
 
   const identityConflict = Boolean(
@@ -529,45 +581,6 @@ export async function processCandidateWork(
     );
     await ensureActive();
 
-    let visualAudit = raw.visualAudit;
-    if (!visualAudit) {
-      if (shouldPerformDeepVisualAudit(raw, enrichment)) {
-        visualAudit = await runVisualAuditAgent(raw, enrichment);
-      } else {
-        visualAudit = {
-          status: 'skipped',
-          analyzedAt: new Date().toISOString(),
-          websiteUrl: raw.website || 'none',
-          screenshotPaths: {},
-          visualQuality: 'unknown',
-          visualQualityReason: 'Deep visual inspection skipped (unambiguous crawl or low-yield candidate)',
-          maintenanceStatus: 'unknown',
-          maintenanceReason: 'Visual audit skipped to conserve resources',
-          layoutUsabilityIssues: [],
-          mobileSpecificProblems: [],
-          textBakedIntoImages: [],
-          photographyType: 'unknown',
-          photographyReason: 'Visual audit skipped',
-          brandingConsistency: 'unknown',
-          brandingReason: 'Visual audit skipped',
-          visualTrustBadges: [],
-          visualDeficiencies: [],
-          evidenceSummary: 'Visual audit skipped to conserve browser and vision LLM resources.',
-        };
-      }
-    }
-    raw.visualAudit = visualAudit;
-    await updateLeadChecked(leadId, { raw, enrichment, visualAudit });
-    emitTrace({
-      runId,
-      leadId,
-      leadName: raw.name,
-      agent: 'enrichment',
-      status: 'info',
-      message: `Visual website audit ${visualAudit.status} for "${raw.name}".`,
-      data: { visualAudit },
-    });
-
     let truthClaims = buildLeadTruthClaims(leadId, raw, enrichment);
     enrichment.truthClaimIds = truthClaims.map((claim) => claim.id);
     await db.appendTruthClaims(truthClaims);
@@ -650,6 +663,46 @@ export async function processCandidateWork(
       });
     }
 
+    // Provider categories are often generic (for example, "establishment")
+    // even when the business name and website clearly identify the requested
+    // niche. Resolve that uncertainty from already-collected evidence before
+    // sending the lead to the manual gate. This keeps the safety gate for
+    // conflicting or genuinely ambiguous identities.
+    if (raw.categoryUnverified && raw.requestedCategory) {
+      const websiteEvidence = [
+        enrichment.summary,
+        ...(enrichment.signals || []),
+        enrichment.websiteCrawl?.pages?.map((page) => page.title || page.url).join(' '),
+        enrichment.serviceOfferings?.join(' '),
+        enrichment.jsonLdData ? JSON.stringify(enrichment.jsonLdData) : null,
+        raw.website,
+      ].filter(Boolean).join(' ');
+      const categoryEvidence = validateCategoryRelevance(
+        [websiteEvidence],
+        raw.requestedCategory,
+        raw.name,
+      );
+      if (categoryEvidence.isMatch && !categoryEvidence.isDisqualified) {
+        raw.categoryUnverified = false;
+        raw.categoryConfidence = Math.max(raw.categoryConfidence || 0, categoryEvidence.confidence);
+        raw.categoryMatchedTerms = Array.from(new Set([
+          ...(raw.categoryMatchedTerms || []),
+          ...categoryEvidence.matchedTerms,
+        ]));
+        raw.verificationReasons = (raw.verificationReasons || []).filter((reason) => !/category/i.test(reason));
+        await updateLeadChecked(leadId, { raw });
+        emitTrace({
+          runId,
+          leadId,
+          leadName: raw.name,
+          agent: 'enrichment',
+          status: 'info',
+          message: `Category uncertainty resolved from business-name/website evidence for "${raw.name}".`,
+          data: { requestedCategory: raw.requestedCategory, confidence: raw.categoryConfidence, matchedTerms: raw.categoryMatchedTerms },
+        });
+      }
+    }
+
     const unresolvedIdentityOrCategory = raw.categoryUnverified ||
       raw.verificationStatus === 'web_unverified' ||
       raw.verificationStatus === 'social_unverified';
@@ -675,6 +728,48 @@ export async function processCandidateWork(
       });
       return;
     }
+
+    // Browser + vision work is intentionally after the identity/category
+    // gate. A deep visual audit can take over a minute and must not run for a
+    // lead that is about to be held for verification.
+    let visualAudit = raw.visualAudit;
+    if (!visualAudit) {
+      if (shouldPerformDeepVisualAudit(raw, enrichment)) {
+        visualAudit = await runVisualAuditAgent(raw, enrichment);
+      } else {
+        visualAudit = {
+          status: 'skipped',
+          analyzedAt: new Date().toISOString(),
+          websiteUrl: raw.website || 'none',
+          screenshotPaths: {},
+          visualQuality: 'unknown',
+          visualQualityReason: 'Deep visual inspection skipped (unambiguous crawl or low-yield candidate)',
+          maintenanceStatus: 'unknown',
+          maintenanceReason: 'Visual audit skipped to conserve resources',
+          layoutUsabilityIssues: [],
+          mobileSpecificProblems: [],
+          textBakedIntoImages: [],
+          photographyType: 'unknown',
+          photographyReason: 'Visual audit skipped',
+          brandingConsistency: 'unknown',
+          brandingReason: 'Visual audit skipped',
+          visualTrustBadges: [],
+          visualDeficiencies: [],
+          evidenceSummary: 'Visual audit skipped to conserve browser and vision LLM resources.',
+        };
+      }
+    }
+    raw.visualAudit = visualAudit;
+    await updateLeadChecked(leadId, { raw, enrichment, visualAudit });
+    emitTrace({
+      runId,
+      leadId,
+      leadName: raw.name,
+      agent: 'enrichment',
+      status: 'info',
+      message: `Visual website audit ${visualAudit.status} for "${raw.name}".`,
+      data: { visualAudit },
+    });
 
     // ----------------------------------------------------
     // 2b. CONTACT & DECISION-MAKER RESEARCH (Prior to Buyer Intel & Scoring)
@@ -985,28 +1080,30 @@ export async function processCandidateWork(
       message: `Scoring agent evaluating commercial conversion opportunity for "${raw.name}"...`,
     });
 
-    const scoring = existingResumeLead?.scoring || await withRetryAndReason<ScoringOutput>(
-      async (feedback) => {
-        if (feedback) {
-          logger.info({ agent: 'scoring', lead: raw.name, feedback }, 'Retrying with feedback');
-        }
-        return runScoringAgent(raw, enrichment, buyerIntelligence, feedback);
-      },
-      {
-        agentName: 'scoring',
-        schema: scoringSchema as any,
-        onRetry: (attempt, reason) => {
-          emitTrace({
-            runId,
-            leadId,
-            leadName: raw.name,
-            agent: 'scoring',
-            status: 'retrying',
-            message: `Scoring retry attempt ${attempt}: ${reason}`,
-          });
-        },
+    let scoringFallback = false;
+    let scoring: ScoringOutput;
+    if (existingResumeLead?.scoring) {
+      scoring = existingResumeLead.scoring;
+    } else {
+      try {
+        // A second 45-second model call does not improve a timeout outcome and
+        // blocks the worker pool. Validation still happens, but failures now
+        // immediately use the deterministic evidence already harvested.
+        scoring = await withRetryAndReason<ScoringOutput>(
+          async (feedback) => runScoringAgent(raw, enrichment, buyerIntelligence, feedback),
+          { agentName: 'scoring', maxAttempts: 1, schema: scoringSchema as any }
+        );
+      } catch (error: any) {
+        scoringFallback = true;
+        const scoringFloor = requestedFloor ?? getIndustryProfile(raw.category || '')?.minViableScore ?? REJECT_BELOW_SCORE;
+        scoring = buildScoringTimeoutFallback(raw, enrichment, harvest, harvestedDisposition.routes, scoringFloor);
+        emitTrace({
+          runId, leadId, leadName: raw.name, agent: 'scoring', status: 'info',
+          message: `Scoring model unavailable; deterministic fallback preserved this lead for routing. ${error?.message || 'Model timeout'}`,
+          data: { fallback: true, reason: error?.message || String(error), scoring },
+        });
       }
-    );
+    }
     await ensureActive();
 
     const webOpp = Math.min(Math.max(scoring.websiteOpportunityScore ?? 0, 0), 25);
@@ -1131,6 +1228,18 @@ export async function processCandidateWork(
     let arbiter: ArbiterOutput;
     if (existingResumeLead?.arbiter) {
       arbiter = existingResumeLead.arbiter;
+    } else if (scoringFallback) {
+      arbiter = {
+        agrees: true,
+        adjustedScore: null,
+        flags: ['Scoring model unavailable; deterministic fallback retained and LLM arbitration skipped.'],
+        reasoning: 'Arbitration was skipped because scoring used a deterministic timeout fallback. Manual review remains available.',
+      };
+      emitTrace({
+        runId, leadId, leadName: raw.name, agent: 'arbiter', status: 'info',
+        message: 'Arbiter skipped for deterministic scoring fallback; continuing with evidence-based routing.',
+        data: { skipped: true, scoringFallback: true },
+      });
     } else if (!shouldArbitrate) {
       arbiter = {
         agrees: true,

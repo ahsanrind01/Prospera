@@ -6,9 +6,10 @@ import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 
 interface ProspectReviewQueueProps {
   onCountChange?: (count: number) => void;
+  onOpenLead?: (leadId: string) => void;
 }
 
-export const ProspectReviewQueue: React.FC<ProspectReviewQueueProps> = ({ onCountChange }) => {
+export const ProspectReviewQueue: React.FC<ProspectReviewQueueProps> = ({ onCountChange, onOpenLead }) => {
   const [items, setItems] = useState<LeadRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -75,7 +76,7 @@ export const ProspectReviewQueue: React.FC<ProspectReviewQueueProps> = ({ onCoun
         const score = lead.finalScore ?? lead.raw?.prequalificationScore;
         const busy = busyId === lead.id;
         return <div key={lead.id} className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0"><p className="font-semibold text-slate-900 dark:text-white truncate">{lead.raw.name}</p><p className="text-xs text-slate-500 mt-1">{lead.raw.category || 'Uncategorized'} · {lead.raw.city || lead.raw.searchCityContext || 'Location needs verification'}</p><p className="text-[11px] text-slate-500 mt-1">{lead.disposition || 'Review required'} · {score != null ? `${score}/100 score` : 'Score unavailable'} · {lead.contactability || 'C0'} contactability</p></div>
+          <div className="min-w-0"><button type="button" onClick={() => onOpenLead?.(lead.id)} className="font-semibold text-indigo-700 dark:text-indigo-300 hover:underline truncate text-left">{lead.raw.name}</button><p className="text-xs text-slate-500 mt-1">{lead.raw.category || 'Uncategorized'} · {lead.raw.city || lead.raw.searchCityContext || 'Location needs verification'}</p><p className="text-[11px] text-slate-500 mt-1">{lead.disposition || 'Review required'} · {score != null ? `${score}/100 score` : 'Score unavailable'} · {lead.contactability || 'C0'} contactability</p></div>
           <div className="flex items-center gap-2 shrink-0"><button type="button" disabled={busy} onClick={() => void decide(lead, 'reject')} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 disabled:opacity-50"><XCircle className="w-3.5 h-3.5 inline mr-1" />Reject</button><button type="button" disabled={busy} onClick={() => void decide(lead, 'approve')} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50">{busy ? 'Saving…' : <><CheckCircle2 className="w-3.5 h-3.5 inline mr-1" />Approve for manual outreach</>}</button></div>
         </div>;
       })}</div>}

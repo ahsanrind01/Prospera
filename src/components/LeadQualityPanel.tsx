@@ -121,6 +121,9 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
     lead.enrichment?.websiteExistenceStatus === 'none' ||
     lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.bookingStatus) ||
     lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.formStatus) ||
+    lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.quoteStatus) ||
+    lead.enrichment?.inquiryPathAudit?.formCaptureRisk?.level === 'broken' ||
+    lead.enrichment?.inquiryPathAudit?.mobileFormAudit?.status === 'degraded' ||
     lead.enrichment?.digitalPainOpportunity?.corroborated === true ||
     lead.enrichment?.reviewIntelligence?.coverageStatus === 'sufficient' && lead.enrichment.reviewIntelligence.themes.length > 0
   );
@@ -270,8 +273,10 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
           </div>
           <div className="flex flex-wrap gap-1.5">
             <Badge tone={toneFor(raw.operatingStatus)}>{label(raw.operatingStatus || 'Unknown')}</Badge>
-            <Badge tone={toneFor(raw.geographyStatus)} icon={<MapPin className="h-3 w-3" />}>
-              {label(raw.geographyStatus || 'Unknown')}
+            <Badge tone={raw.geographyScope === 'national' && ['outside_area', 'outside_requested_area'].includes(raw.geographyStatus || '') ? 'warn' : toneFor(raw.geographyStatus)} icon={<MapPin className="h-3 w-3" />}>
+              {raw.geographyScope === 'national' && ['outside_area', 'outside_requested_area'].includes(raw.geographyStatus || '')
+                ? 'Outside searched area'
+                : label(raw.geographyStatus || 'Unknown')}
             </Badge>
           </div>
           <p className="text-[11px] text-[#58524A] dark:text-[#c9d1d9]">
@@ -554,6 +559,45 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                 <p className="text-[11px] text-[#8C8478] italic">
                   Screenshots were skipped or unavailable for this domain.
                 </p>
+              )}
+
+              {/* Additional Subpage Screenshots (e.g. Contact, Services, Booking) */}
+              {visual.screenshotPaths?.additional && visual.screenshotPaths.additional.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-[#E6E0D4] dark:border-[#30363d]">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8C8478]">
+                    Additional Page Audits ({visual.screenshotPaths.additional.length})
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {visual.screenshotPaths.additional.map((subpage: any, idx: number) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] p-2.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between text-[10.5px] font-medium text-[#8C8478]">
+                          <span className="truncate max-w-[200px]" title={subpage.url}>
+                            {subpage.title || `Subpage ${idx + 1}`}
+                          </span>
+                          <span className="font-mono text-[9px] bg-white dark:bg-[#21262d] px-1.5 py-0.5 rounded border border-[#E6E0D4] dark:border-[#30363d]">
+                            Desktop View
+                          </span>
+                        </div>
+                        <div className="relative h-28 w-full overflow-hidden rounded-lg bg-black/5 dark:bg-white/5">
+                          <img
+                            src={`/api/leads/${lead.id}/visual-screenshot/additional/${idx}`}
+                            alt={`Audit of ${subpage.title || subpage.url}`}
+                            className="h-full w-full object-cover object-top"
+                            onError={(e) => {
+                              (e.target as HTMLElement).style.display = 'none';
+                            }}
+                          />
+                        </div>
+                        <div className="text-[9px] text-[#8C8478] truncate" title={subpage.url}>
+                          {subpage.url}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
 
               {/* Layout and Conversion Deficiencies */}

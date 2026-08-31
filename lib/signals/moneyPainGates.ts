@@ -1,6 +1,20 @@
-import { EnrichmentOutput, GateResult, HarvestedSignal, LeadGenMode, RawLeadData, SignalHarvestOutput } from '../../src/types';
+import { EnrichmentOutput, GateResult, HarvestedSignal, LeadGenMode, PainClusterBreakdown, RawLeadData, SignalHarvestOutput } from '../../src/types';
 import { getModeDefinition } from '../leadEngine/leadGenModes';
 import { getSaturationLevel } from '../leadEngine/industryProfiles';
+import { clusterPainSignals, effectivePainWeight } from './signalClusters';
+
+/**
+ * Money signal types that are themselves proof that demand/budget is moving.
+ * A pain-only qualification (strongPainOverride) is only allowed to bypass the
+ * money threshold when at least one of these is present, so a broken path on a
+ * business with zero demand can no longer qualify. (R5/W6.)
+ */
+const DEMAND_PROOF_MONEY_TYPES = new Set([
+  'meta_sustained_ads', 'meta_active_ads', 'google_ads_pixel', 'meta_pixel',
+  'tiktok_pixel', 'booking_saas', 'ecommerce_platform', 'aggregator_listing',
+  'multi_branch', 'boosted_social_posts', 'follower_scale',
+  'review_velocity_positive', 'high_review_volume', 'hiring_signal',
+]);
 
 /**
  * Pure, deterministic, no I/O. The two-part hunting test — money moving AND a
@@ -26,17 +40,24 @@ function dedupeByType(signals: HarvestedSignal[]): HarvestedSignal[] {
 export function scoreSignals(
   signals: HarvestedSignal[],
   weightOverrides?: Record<string, number>
-): { moneyScore: number; painScore: number; changeScore: number } {
+): { moneyScore: number; painScore: number; changeScore: number; painClusters: PainClusterBreakdown[] } {
   let moneyScore = 0;
-  let painScore = 0;
   let changeScore = 0;
-  for (const signal of dedupeByType(signals)) {
+  const deduped = dedupeByType(signals);
+  for (const signal of deduped) {
     const weight = weightOverrides?.[signal.type] ?? signal.weight;
     if (signal.kind === 'money') moneyScore += weight;
-    else if (signal.kind === 'pain') painScore += weight;
     else if (signal.kind === 'change') changeScore += weight * (signal.freshness ?? 1);
   }
-  return { moneyScore: Math.min(100, moneyScore), painScore: Math.min(100, painScore), changeScore: Math.min(100, Math.round(changeScore)) };
+  // R4/W5 — pain is scored by cause cluster (max within cause, sum across),
+  // and each pain signal's contribution is already recency-decayed (R7/W9).
+  const { total: painScore, breakdown: painClusters } = clusterPainSignals(deduped, weightOverrides);
+  return {
+    moneyScore: Math.min(100, moneyScore),
+    painScore,
+    changeScore: Math.min(100, Math.round(changeScore)),
+    painClusters,
+  };
 }
 
 interface EvaluateGatesInput {
@@ -74,14 +95,21 @@ export function evaluateGates(input: EvaluateGatesInput): { gateResults: GateRes
   const moneyThresholdMet = moneyScore >= modeDefinition.moneyGate.minMoneyScore;
   const moneyHasSignal = moneyMatches.length > 0;
 
-  // A qualifying strong inquiry-loss door is sufficient evidence of commercial
-  // opportunity. Do not let an unrelated high-weight pain signal bypass the
-  // money gate for modes where that signal is not a valid door.
-  const strongPainOverride = deduped.some((signal) =>
+  // R5/W6 — A qualifying strong inquiry-loss door can substitute for the money
+  // THRESHOLD, but only when there is at least some demand-proof money evidence
+  // (or the strong pain signal is itself demand-proof, e.g. ads_to_weak_landing
+  // which implies ad spend). This closes the "broken path on a business with no
+  // demand still qualifies" hole while preserving the two-part hunting test.
+  const hasDemandProof = deduped.some(
+    (signal) => signal.kind === 'money' && DEMAND_PROOF_MONEY_TYPES.has(signal.type)
+  );
+  const strongPainSignal = deduped.find((signal) =>
     signal.kind === 'pain' &&
-    signal.weight >= 40 &&
+    effectivePainWeight(signal, input.weightOverrides) >= 40 &&
     modeDefinition.painGate.anyOf.includes(signal.type as never)
   );
+  const painSignalIsDemandProof = strongPainSignal?.type === 'ads_to_weak_landing';
+  const strongPainOverride = Boolean(strongPainSignal) && (hasDemandProof || painSignalIsDemandProof);
 
   const moneyPassed = (moneyThresholdMet && moneyHasSignal) || strongPainOverride;
   const moneyUncorroborated = moneyPassed && !strongPainOverride && moneyMatches.length > 0 && moneyMatches.every((signal) => !signal.corroborated);
@@ -89,7 +117,7 @@ export function evaluateGates(input: EvaluateGatesInput): { gateResults: GateRes
     gate: 'money',
     passed: moneyPassed,
     reason: strongPainOverride
-      ? 'strong pain signal override (no money evidence required)'
+      ? `strong pain door "${strongPainSignal?.type}" substitutes for the money threshold (${painSignalIsDemandProof ? 'pain signal is itself demand-proof' : 'demand-proof money evidence present'})`
       : !moneyThresholdMet
         ? `moneyScore ${moneyScore} < required ${modeDefinition.moneyGate.minMoneyScore}`
         : !moneyHasSignal
@@ -97,7 +125,9 @@ export function evaluateGates(input: EvaluateGatesInput): { gateResults: GateRes
           : moneyUncorroborated
             ? UNCORROBORATED_REASON
             : `moneyScore ${moneyScore} ≥ ${modeDefinition.moneyGate.minMoneyScore} with a corroborated money signal`,
-    evidence: strongPainOverride ? ['pain_override=true'] : moneyMatches.map((signal) => `${signal.type}: ${signal.detail}`),
+    evidence: strongPainOverride
+      ? [`pain_override=true`, `door=${strongPainSignal?.type}`, painSignalIsDemandProof ? 'pain_is_demand_proof=true' : 'demand_proof_money_present=true']
+      : moneyMatches.map((signal) => `${signal.type}: ${signal.detail}`),
   });
   // Gate 3 — pain.
   const painMatches = qualifying(modeDefinition.painGate.anyOf);

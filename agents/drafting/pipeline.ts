@@ -22,6 +22,12 @@ import {
   validateDraftModelResult,
 } from './validators';
 
+function safeSequenceDelay(value: unknown, fallback: number): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  const candidate = Number.isFinite(parsed) ? Math.floor(parsed) : fallback;
+  return Math.max(1, Math.min(90, candidate));
+}
+
 /**
  * Drafting Agent: Generates hyper-personalized 4-touch multi-channel outreach sequences
  * based on regional nuances, verified contact availability, specific technical findings, and strategic sales angles.
@@ -329,21 +335,28 @@ LENGTH & FORMAT RULES:
     delayDays: 0,
   };
 
+  // Preserve the model's contextual cadence, but keep the sequence bounded
+  // and ordered so malformed output cannot create same-day spam or a months-
+  // long abandoned sequence. Touch 1 remains immediate by policy.
+  const touch2Delay = safeSequenceDelay(touch2Candidate?.delayDays, 3);
+  const touch3Delay = safeSequenceDelay(touch3Candidate?.delayDays, 5);
+  const touch4Delay = safeSequenceDelay(touch4Candidate?.delayDays, 7);
+
   const touch2: OutreachTouch = {
     subject: targetChannel === 'email' ? (touch2Candidate?.subject || defaultTouch2.subject) : null,
     message: touch2Accepted ? touch2Message : defaultTouch2.message,
-    delayDays: 3,
+    delayDays: touch2Delay,
   };
 
   const touch3: OutreachTouch = {
     subject: targetChannel === 'email' ? (touch3Candidate?.subject || defaultTouch3.subject) : null,
     message: touch3Accepted ? touch3Message : defaultTouch3.message,
-    delayDays: 8,
+    delayDays: touch3Delay,
   };
   const touch4: OutreachTouch = {
     subject: targetChannel === 'email' ? (touch4Candidate?.subject || defaultTouch4.subject) : null,
     message: touch4Accepted ? touch4Message : defaultTouch4.message,
-    delayDays: 15,
+    delayDays: touch4Delay,
   };
 
   const proofInsert = [demoAgentUrl, proofAssetUrl].filter(Boolean).join('\n');

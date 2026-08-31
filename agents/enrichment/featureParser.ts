@@ -15,6 +15,120 @@ export function decodeHtmlEntities(value: string): string {
     .replace(/&sol;|&#47;|&#x2f;/gi, '/');
 }
 
+import type { FormEndpoint, EmbeddedFormWidget } from '../../src/types';
+
+/** Third-party form/booking widget providers keyed by host substring (Fix 4). */
+const EMBED_WIDGET_PATTERNS: Array<{ match: RegExp; provider: string; kind: 'form' | 'booking' }> = [
+  { match: /typeform\.com/i, provider: 'typeform', kind: 'form' },
+  { match: /(?:form\.)?jotform\.com|jotform\.co/i, provider: 'jotform', kind: 'form' },
+  { match: /docs\.google\.com\/forms|forms\.gle/i, provider: 'google_forms', kind: 'form' },
+  { match: /wufoo\.com/i, provider: 'wufoo', kind: 'form' },
+  { match: /formstack\.com/i, provider: 'formstack', kind: 'form' },
+  { match: /gravityforms|gravity-forms/i, provider: 'gravity_forms', kind: 'form' },
+  { match: /cognitoforms\.com/i, provider: 'cognito_forms', kind: 'form' },
+  { match: /(?:js|forms|share)\.hsforms\.(?:com|net)|hubspot\.com\/forms|hbspt/i, provider: 'hubspot', kind: 'form' },
+  { match: /paperform\.co/i, provider: 'paperform', kind: 'form' },
+  { match: /formspree\.io/i, provider: 'formspree', kind: 'form' },
+  { match: /tally\.so/i, provider: 'tally', kind: 'form' },
+  { match: /calendly\.com/i, provider: 'calendly', kind: 'booking' },
+  { match: /acuityscheduling\.com|squareup\.com\/appointments/i, provider: 'acuity', kind: 'booking' },
+  { match: /booksy\.com/i, provider: 'booksy', kind: 'booking' },
+  { match: /fresha\.com/i, provider: 'fresha', kind: 'booking' },
+  { match: /vagaro\.com/i, provider: 'vagaro', kind: 'booking' },
+  { match: /mindbodyonline\.com/i, provider: 'mindbody', kind: 'booking' },
+  { match: /simplybook\.(?:me|it)/i, provider: 'simplybook', kind: 'booking' },
+  { match: /setmore\.com/i, provider: 'setmore', kind: 'booking' },
+  { match: /square\.site/i, provider: 'square', kind: 'booking' },
+];
+
+/**
+ * Fix 1 — Extracts every `<form>` on the page and classifies its action so a
+ * form that is present but structurally undeliverable can be judged. Never
+ * submits anything; only reads the markup.
+ */
+export function extractFormEndpoints(html: string, origin: string, sourceUrl: string): FormEndpoint[] {
+  const endpoints: FormEndpoint[] = [];
+  const formRegex = /<form\b([^>]*)>([\s\S]*?)<\/form>/gi;
+  let match: RegExpExecArray | null;
+  let guard = 0;
+  while ((match = formRegex.exec(html)) !== null && guard < 25) {
+    guard++;
+    const attrs = match[1] || '';
+    const inner = match[2] || '';
+    const actionRaw = (attrs.match(/\baction=["']([^"']*)["']/i)?.[1] || '').trim();
+    const methodRaw = (attrs.match(/\bmethod=["']([^"']*)["']/i)?.[1] || '').trim().toLowerCase();
+    const method: FormEndpoint['method'] = methodRaw === 'post' ? 'post' : methodRaw === 'get' ? 'get' : 'unknown';
+
+    const isExcludedForm =
+      /\b(search|login|signin|register|subscribe|newsletter|comment|mailchimp)\b/i.test(attrs) ||
+      /\b(subscribe\.wordpress\.com|wp-comments-post\.php)\b/i.test(actionRaw) ||
+      /type=["']password["']/i.test(inner) ||
+      /name=["'](?:s|q|search)["']/i.test(inner);
+
+    const looksLikeInquiryForm =
+      !isExcludedForm &&
+      (/type=["']email["']/i.test(inner) ||
+      /name=["'](?:email|e-mail|message|contact|name|fullname|full_name|phone|tel|subject|enquiry|inquiry)["']/i.test(inner) ||
+      /<textarea/i.test(inner));
+
+    let actionKind: FormEndpoint['actionKind'];
+    let action: string | null = actionRaw || null;
+    if (!actionRaw) {
+      actionKind = 'none';
+    } else if (/^mailto:/i.test(actionRaw)) {
+      actionKind = 'mailto';
+    } else if (/^javascript:/i.test(actionRaw) || actionRaw === '#') {
+      actionKind = 'javascript';
+    } else if (/^https?:\/\//i.test(actionRaw)) {
+      try {
+        const abs = new URL(actionRaw);
+        const originHost = new URL(origin).hostname;
+        actionKind = abs.hostname === originHost ? 'http_same_origin' : 'http_cross_origin';
+        action = abs.toString();
+      } catch {
+        actionKind = 'http_cross_origin';
+      }
+    } else {
+      // relative action — resolve against the page/origin.
+      actionKind = 'relative';
+      try {
+        action = new URL(actionRaw, sourceUrl || origin).toString();
+        actionKind = 'http_same_origin';
+      } catch {
+        action = actionRaw;
+      }
+    }
+
+    endpoints.push({ action, method, actionKind, looksLikeInquiryForm, sourceUrl });
+  }
+  return endpoints;
+}
+
+/** Fix 4 — Extracts embedded third-party form/booking widget URLs. */
+export function extractEmbeddedWidgets(html: string, sourceUrl: string): EmbeddedFormWidget[] {
+  const widgets: EmbeddedFormWidget[] = [];
+  const seen = new Set<string>();
+  const urlMatches = [
+    ...Array.from(html.matchAll(/<iframe\b[^>]*\bsrc=["']([^"']+)["']/gi)).map((m) => m[1]),
+    ...Array.from(html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)).map((m) => m[1]),
+    ...Array.from(html.matchAll(/data-(?:url|form|tf-widget|hs-forms-root)=["']([^"']+)["']/gi)).map((m) => m[1]),
+  ].filter(Boolean) as string[];
+
+  for (const raw of urlMatches) {
+    for (const pattern of EMBED_WIDGET_PATTERNS) {
+      if (!pattern.match.test(raw)) continue;
+      let normalized = raw;
+      try { normalized = new URL(raw, sourceUrl).toString(); } catch { /* keep raw */ }
+      const key = `${pattern.provider}:${normalized}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      widgets.push({ provider: pattern.provider, kind: pattern.kind, url: normalized, sourceUrl });
+      break;
+    }
+  }
+  return widgets;
+}
+
 // Real, public-suffix TLD allowlist — anything outside this list is rejected as
 // not-a-real-email-domain, no matter how well-formed the regex pattern is.
 // Source: IANA root zone list (curated subset; full list is loaded at runtime
@@ -287,11 +401,6 @@ export async function parseFeaturesAndSignals(
 
   const hasPhoneCta = /href=["']tel:[^"']+["']/i.test(html) || /call (?:us|now|today)/i.test(lowerVisibleText);
   const hasWhatsAppCta = /wa\.me\/|whatsapp\.com|api\.whatsapp\.com/i.test(html);
-  const hasContactForm =
-    /<form/i.test(html) &&
-    (/<input[^>]*type=["']email["']/i.test(html) ||
-      /name=["'](?:email|message|contact)["']/i.test(html) ||
-      /wpcf7|ninja-forms|formspree|hubspot/i.test(html));
   const hasQuoteRequest =
     /request a quote|get a quote|free estimate|instant quote|get pricing/i.test(lowerVisibleText);
   const hasPricingOrMenu =
@@ -374,7 +483,17 @@ export async function parseFeaturesAndSignals(
   ];
   const hasOnlineOrderingOrShop = shopPatterns.some((pattern) => lowerVisibleText.includes(pattern));
   const hasBookingOrPayment = hasBookingOrSchedule || hasOnlineOrderingOrShop;
-  const textDetectionUncertain = contentLanguage !== 'english' && !hasBookingOrPayment;
+  // R8/W3 — Booking coverage. `book`/`checkout` free-text markers are English,
+  // so a non-English page without them used to always collapse to 'uncertain',
+  // suppressing structural signals. But booking PROVIDERS (Calendly, Fresha,
+  // Booksy…), booking LINKS, and iframe embeds are language-independent facts.
+  // When any of those language-independent detectors ran, absence is definitive
+  // even on a non-English page — so we only remain uncertain when we truly had
+  // no language-independent way to observe a booking path.
+  const languageIndependentBookingObservable =
+    hasBookingLink || Boolean(bookingProvider) || iframeSources.length > 0;
+  const textDetectionUncertain =
+    contentLanguage !== 'english' && !hasBookingOrPayment && !languageIndependentBookingObservable;
 
   const hasTestimonialsOrReviews =
     /testimonial|what (?:our )?clients say|patient reviews|google reviews|5-star rating|customer feedback/i.test(
@@ -488,6 +607,23 @@ export async function parseFeaturesAndSignals(
 
   const parsedWebsiteUrl = new URL(normalizedUrl);
   const websiteHost = parsedWebsiteUrl.hostname.replace(/^www\./, '').toLowerCase();
+
+  // Fix 1 — extract every <form ...> element and classify its action endpoint,
+  // so a form that is PRESENT but delivers nowhere (no action / mailto-only /
+  // dead cross-origin handler) can be judged instead of assumed working.
+  const formEndpoints = extractFormEndpoints(html, parsedWebsiteUrl.origin, normalizedUrl);
+  // Fix 4 — detect embedded third-party form / booking widgets so a broken or
+  // removed embed becomes probeable.
+  const embeddedFormWidgets = extractEmbeddedWidgets(html, normalizedUrl);
+  const homepageHasInquiryForm =
+    (/<form/i.test(html) &&
+      (/<input[^>]*type=["']email["']/i.test(html) ||
+        /name=["'](?:email|message|contact)["']/i.test(html) ||
+        /wpcf7|ninja-forms|formspree|hubspot/i.test(html))) ||
+    formEndpoints.some((endpoint) => endpoint.looksLikeInquiryForm) ||
+    embeddedFormWidgets.some((widget) => widget.kind === 'form');
+  // hasContactForm may be extended by subpage detection below (Fix 6).
+  let hasContactForm = homepageHasInquiryForm;
   const discoveredEmails = new Set(extractEmailsFromHtml(html));
   const discoveredPhones = new Set(extractPhoneCandidates(html));
   const contactPages = new Set<string>();
@@ -522,9 +658,11 @@ export async function parseFeaturesAndSignals(
 
   let detectedEmail = extractEmailFromHtml(html, websiteHost) || jsonLdData?.email || null;
 
-  const needsSubpageAudit = (!detectedEmail || discoveredPhones.size === 0 || !hasBookingOrPayment);
+  // Fix 6 — also crawl subpages when no inquiry form / booking widget was found
+  // on the homepage, so a form living on /contact is actually audited.
+  const needsSubpageAudit = (!detectedEmail || discoveredPhones.size === 0 || !hasBookingOrPayment || !hasContactForm);
   if (needsSubpageAudit) {
-    const guessedSubpages = ['/booking', '/appointments', '/about', '/team', '/locations']
+    const guessedSubpages = ['/contact', '/contact-us', '/book', '/booking', '/appointments', '/about', '/team', '/locations']
       .map((path) => new URL(path, parsedWebsiteUrl.origin).toString());
     const candidateSubpageUrls = Array.from(new Set([...contactPages, ...guessedSubpages]))
       .filter((url) => {
@@ -559,6 +697,14 @@ export async function parseFeaturesAndSignals(
           const subHtml = await subRes.text();
           extractEmailsFromHtml(subHtml).forEach((e) => discoveredEmails.add(e));
           extractPhoneCandidates(subHtml).forEach((p) => discoveredPhones.add(p));
+          // Fix 6 — feed subpage form/booking detection back into the result.
+          const subForms = extractFormEndpoints(subHtml, parsedWebsiteUrl.origin, subpageUrl);
+          for (const endpoint of subForms) formEndpoints.push(endpoint);
+          const subWidgets = extractEmbeddedWidgets(subHtml, subpageUrl);
+          for (const widget of subWidgets) embeddedFormWidgets.push(widget);
+          if (subForms.some((endpoint) => endpoint.looksLikeInquiryForm) || subWidgets.some((widget) => widget.kind === 'form')) {
+            hasContactForm = true;
+          }
           extractWhatsAppLinksFromHtml(subHtml).forEach((w) => {
             whatsappLinks.add(w.url);
             if (w.number) discoveredPhones.add(w.number);
@@ -608,7 +754,9 @@ export async function parseFeaturesAndSignals(
     })),
     contactPages: Array.from(contactPages),
     contactForms: Array.from(contactForms),
-    bookingLinks: Array.from(new Set(bookingLinks)),
+    bookingLinks: Array.from(new Set([...bookingLinks, ...embeddedFormWidgets.filter((w) => w.kind === 'booking').map((w) => w.url)])),
+    formEndpoints,
+    embeddedFormWidgets,
     whatsappLinks: Array.from(whatsappLinks),
     researchedAt: new Date().toISOString(),
   };

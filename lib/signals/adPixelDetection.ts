@@ -68,7 +68,7 @@ function analyticsOnlyToken(html: string): string | null {
 
 /** Ecommerce / payment platforms. */
 function ecommerceToken(html: string): string | null {
-  const tokens = ['cdn.shopify.com', 'shopify.js', 'woocommerce', 'wp-content/plugins/woocommerce', 'stripe.com/v3', 'checkout.stripe.com'];
+  const tokens = ['cdn.shopify.com', 'shopify.js', 'woocommerce-cart', 'woocommerce-checkout', 'stripe.com/v3', 'checkout.stripe.com'];
   for (const token of tokens) if (html.includes(token)) return token;
   return null;
 }

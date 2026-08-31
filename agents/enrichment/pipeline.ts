@@ -133,6 +133,11 @@ export async function runEnrichmentAgent(
     phone: lead.phone,
     phoneValid: lead.contactVerification?.phoneValid,
     whatsappVerified: lead.contactVerification?.whatsapp === 'provider_verified' || lead.contactVerification?.whatsapp === 'operator_verified',
+    // Fix 2/5 — render the inquiry page in a real browser (desktop + mobile) to
+    // confirm the form actually works. Enabled when the site fetched OK; can be
+    // disabled via env for constrained environments.
+    enableRenderProbe: process.env.INQUIRY_RENDER_PROBE !== 'false' && scraped.fetchSucceeded === true && Boolean(lead.website),
+    primaryInquiryUrl: scraped.contactDiscovery?.contactPages?.find((page: string) => /contact|book|appoint|enquir|inquir/i.test(page)) || lead.website || null,
   });
   scraped.socialPlatformCount = scraped.detectedSocials.length;
   if (lead.website && scraped.fetchSucceeded) {

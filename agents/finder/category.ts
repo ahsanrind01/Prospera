@@ -63,7 +63,7 @@ export function validateCategoryRelevance(
   const categoryWords = normCategory
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
-    .filter((word) => word.length >= 3 && !['business', 'service', 'services', 'local', 'company', 'center', 'centre'].includes(word));
+    .filter((word) => word.length >= 3 && !['business', 'service', 'services', 'local', 'company', 'center', 'centre', 'centers', 'centres', 'agency', 'agencies'].includes(word));
 
   // 1. Name-based contradiction check
   for (const term of DISQUALIFIED_NAME_TERMS) {
@@ -125,7 +125,7 @@ export function validateCategoryRelevance(
       /\b(auto|automotive|car|vehicle|mechanic|auto repair|car repair|body shop|detailing|ceramic coating|tire|tyre)\b/.test(candidateText);
     const isHomeServiceSearch = /\b(plumb|hvac|roof|solar|contract|electric|landscap|remodel|restoration|tree care)\b/.test(normCategory);
     const hasHomeServiceEquivalentLabel = isHomeServiceSearch &&
-      /\b(plumb|hvac|heating|air conditioning|roof|solar|contractor|electrician|landscap|remodel|restoration|tree service|tree care)\b/.test(candidateText);
+      /\b(plumb\w*|hvac|heating|air conditioning|roof\w*|solar|contractor|electrician|landscap\w*|remodel\w*|restor\w*|tree service|tree care)\b/.test(candidateText);
     const isRealEstateSearch = /\b(real estate|realtor|property|estate agent|property management)\b/.test(normCategory);
     const hasRealEstateEquivalentLabel = isRealEstateSearch &&
       /\b(real estate|realtor|realty|property management|property manager|estate agent|broker|brokerage|rental agency)\b/.test(candidateText);

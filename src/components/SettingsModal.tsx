@@ -295,6 +295,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {[
+                ['Browserless', 'hasBrowserlessKey'],
                 ['Firecrawl', 'hasFirecrawlKey'],
                 ['Tavily', 'hasTavilyKey'],
                 ['SerpAPI', 'hasSerpApiKey'],

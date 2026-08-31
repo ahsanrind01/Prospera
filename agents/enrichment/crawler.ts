@@ -141,7 +141,8 @@ export async function robotsAllowed(url: URL): Promise<boolean> {
   return allowed;
 }
 
-async function getHeadlessBrowser(): Promise<Browser> {
+/** Shared Chromium instance for all enrichment and visual-audit contexts. */
+export async function getSharedBrowser(): Promise<Browser> {
   if (!browserStartupPromise) {
     browserStartupPromise = chromium.launch({
       headless: true,
@@ -167,11 +168,18 @@ async function getHeadlessBrowser(): Promise<Browser> {
   }
 }
 
+export async function closeSharedBrowser(): Promise<void> {
+  const browserPromise = browserStartupPromise || headlessBrowserPromise;
+  browserStartupPromise = null;
+  headlessBrowserPromise = null;
+  if (browserPromise) await browserPromise.then((browser) => browser.close()).catch(() => {});
+}
+
 export async function fetchWithHeadlessBrowser(url: string): Promise<HeadlessBrowserResult | null> {
   const releasePageSlot = await browserPageLimiter.acquire();
   try {
     await resolveSafeRemoteUrl(url);
-    const browser = await getHeadlessBrowser();
+    const browser = await getSharedBrowser();
     const context = await browser.newContext({
       userAgent:
         'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
@@ -242,6 +250,138 @@ export async function fetchWithHeadlessBrowser(url: string): Promise<HeadlessBro
   } catch (err: any) {
     logger.warn({ err: err?.message, url }, 'Headless browser rendering failed or timed out');
     return { html: '', finalUrl: url, tlsError: /CERT_|SSL_|TLS|ERR_SSL/i.test(String(err?.message || '')) };
+  } finally {
+    releasePageSlot();
+  }
+}
+
+export interface FormRenderProbeResult {
+  reachable: boolean;
+  httpStatus: number | null;
+  /** A <form> or recognized embedded form/booking widget actually rendered. */
+  formRendered: boolean;
+  /** Desktop render found a submit control. */
+  submitPresent: boolean;
+  /** Mobile viewport (390x844) findings. */
+  mobile: {
+    status: 'usable' | 'degraded' | 'uncertain';
+    horizontalOverflow: boolean;
+    submitReachable: boolean;
+  };
+  evidence: string[];
+}
+
+/**
+ * Fix 2 + Fix 5 — Renders an inquiry URL in a headless browser and asserts that
+ * a form/booking widget ACTUALLY appears (not just a 200 shell), then re-checks
+ * the same page in a mobile viewport for horizontal overflow and whether the
+ * submit control is reachable. Never submits anything. Returns a conservative
+ * result on any failure so a render/timeout error is not treated as "broken".
+ */
+export async function probeFormRenderAndMobile(url: string): Promise<FormRenderProbeResult> {
+  const fallback: FormRenderProbeResult = {
+    reachable: false, httpStatus: null, formRendered: false, submitPresent: false,
+    mobile: { status: 'uncertain', horizontalOverflow: false, submitReachable: false },
+    evidence: [],
+  };
+  const releasePageSlot = await browserPageLimiter.acquire();
+  try {
+    await resolveSafeRemoteUrl(url);
+    const browser = await getSharedBrowser();
+    const context = await browser.newContext({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      deviceScaleFactor: 3,
+    });
+    const page = await context.newPage();
+    const evidence: string[] = [];
+    try {
+      page.setDefaultNavigationTimeout(9000);
+      page.setDefaultTimeout(9000);
+      let httpStatus: number | null = null;
+      page.on('response', (response) => {
+        if (httpStatus === null && response.request().resourceType() === 'document') httpStatus = response.status();
+      });
+      await page.route('**/*', async (route) => {
+        const resourceType = route.request().resourceType();
+        if (['image', 'font', 'media', 'websocket', 'eventsource'].includes(resourceType)) {
+          await route.abort('blockedbyclient');
+          return;
+        }
+        if (!isSafeRemoteUrlSyntax(route.request().url())) { await route.abort('blockedbyclient'); return; }
+        try {
+          const target = await resolveSafeRemoteUrl(route.request().url());
+          const pinned = pinnedPlaywrightRequest(target);
+          await route.continue({ url: pinned.url, headers: { ...route.request().headers(), ...pinned.headers } });
+        } catch { await route.abort('blockedbyclient'); }
+      });
+      const response = await page.goto(url, { timeout: 9000, waitUntil: 'domcontentloaded' });
+      if (response) httpStatus = response.status();
+      await Promise.race([
+        page.waitForLoadState('networkidle').catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+      // Give embedded widgets (Typeform/JotForm/Calendly iframes) a moment.
+      await page.waitForSelector('form, iframe[src*="typeform"], iframe[src*="jotform"], iframe[src*="google.com/forms"], iframe[src*="calendly"], iframe[src*="hsforms"], iframe[src*="fresha"], iframe[src*="booksy"]', { timeout: 3500 }).catch(() => {});
+
+      const reachable = httpStatus !== null && httpStatus < 400;
+
+      const analysis = await page.evaluate(() => {
+        const forms = Array.from(document.querySelectorAll('form'));
+        const knownWidget = Array.from(document.querySelectorAll('iframe')).some((frame) =>
+          /typeform|jotform|google\.com\/forms|docs\.google\.com\/forms|calendly|hsforms|fresha|booksy|acuity|vagaro|mindbody|wufoo|tally\.so|paperform|cognitoforms|formstack/i.test((frame as HTMLIFrameElement).src || '')
+        );
+        const submitEls: Element[] = [];
+        for (const form of forms) {
+          submitEls.push(...Array.from(form.querySelectorAll('button[type="submit"], input[type="submit"], button:not([type])')));
+        }
+        // Any prominent send/submit button even outside a <form> (SPA forms).
+        const looseSubmit = Array.from(document.querySelectorAll('button, a[role="button"], input[type="submit"]')).filter((el) =>
+          /submit|send|book|request|enquir|inquir|get in touch|contact us|schedule/i.test((el.textContent || '') + ((el as HTMLInputElement).value || ''))
+        );
+        const doc = document.documentElement;
+        const horizontalOverflow = doc.scrollWidth > doc.clientWidth + 4;
+        // Is the first submit control within the viewport width (reachable, not clipped)?
+        let submitReachable = false;
+        const candidate = (submitEls[0] || looseSubmit[0]) as HTMLElement | undefined;
+        if (candidate) {
+          const rect = candidate.getBoundingClientRect();
+          submitReachable = rect.width > 0 && rect.height > 0 && rect.left >= -2 && rect.right <= window.innerWidth + 4;
+        }
+        return {
+          formRendered: forms.length > 0 || knownWidget,
+          submitPresent: submitEls.length > 0 || looseSubmit.length > 0,
+          horizontalOverflow,
+          submitReachable,
+        };
+      });
+
+      if (analysis.formRendered) evidence.push('A form or recognized booking/form widget rendered in the browser.');
+      else evidence.push('No form or recognized inquiry widget rendered after JavaScript execution.');
+      if (analysis.horizontalOverflow) evidence.push('The page overflows horizontally on a 390px mobile viewport.');
+      if (analysis.submitPresent && !analysis.submitReachable) evidence.push('The submit control is present but clipped/unreachable within the mobile viewport.');
+
+      const mobileStatus: 'usable' | 'degraded' | 'uncertain' =
+        !analysis.formRendered ? 'uncertain'
+          : analysis.horizontalOverflow || (analysis.submitPresent && !analysis.submitReachable) ? 'degraded'
+            : 'usable';
+
+      return {
+        reachable,
+        httpStatus,
+        formRendered: analysis.formRendered,
+        submitPresent: analysis.submitPresent,
+        mobile: { status: mobileStatus, horizontalOverflow: analysis.horizontalOverflow, submitReachable: analysis.submitReachable },
+        evidence,
+      };
+    } finally {
+      await page.close().catch(() => {});
+      await context.close().catch(() => {});
+    }
+  } catch (err: any) {
+    logger.warn({ err: err?.message, url }, 'Form render probe failed or timed out');
+    return fallback;
   } finally {
     releasePageSlot();
   }

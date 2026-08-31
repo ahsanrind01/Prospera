@@ -1,5 +1,14 @@
 import { GeographyValidationResult } from './types';
 
+/**
+ * National prospecting keeps strong out-of-area businesses in the evidence
+ * pipeline and labels them for the operator. Local campaigns can restore the
+ * hard geography gate with LEAD_GEOGRAPHY_SCOPE=local.
+ */
+export function isNationalGeographyScope(): boolean {
+  return String(process.env.LEAD_GEOGRAPHY_SCOPE || 'national').trim().toLowerCase() !== 'local';
+}
+
 export const COUNTRY_ALIASES: Record<string, string[]> = {
   'united states': ['united states', 'usa', 'us', 'u.s.', 'u.s.a.'],
   canada: ['canada', 'ca'],

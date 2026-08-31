@@ -68,6 +68,7 @@ const PROVIDER_LABELS: Record<string, { label: string; description: string }> = 
   lobstr: { label: 'Lobstr Social Client', description: 'Instagram & Facebook profile scraping' },
   places: { label: 'Google Places API', description: 'Direct Google Maps Place ID enrichment' },
   whoisxml: { label: 'WhoisXML Domain API', description: 'Domain registration & DNS history checks' },
+  browserless: { label: 'Browserless Cloud Screenshot Engine', description: 'Cloud visual screenshot rendering with 20-key failover' },
 };
 
 const BUCKET_DESCRIPTIONS: Record<string, string> = {

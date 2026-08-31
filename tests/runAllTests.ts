@@ -19,6 +19,7 @@ import { testComprehensiveSpecPhases } from './comprehensiveSpecPhases.test';
 import { testInquiryPathAudit } from './inquiryPathAudit.test';
 import { testMissedInquiryEvidence } from './missedInquiryEvidence.test';
 import { testStructuralInquiryLoss } from './structuralInquiryLoss.test';
+import { testPainDetectionUpgrades } from './painDetectionUpgrades.test';
 import { db } from '../server/db/database';
 
 async function runAllTests() {
@@ -48,6 +49,7 @@ async function runAllTests() {
     { name: 'Functional Inquiry Path Audit', fn: testInquiryPathAudit },
     { name: 'Missed-Inquiry Evidence Gates', fn: testMissedInquiryEvidence },
     { name: 'Structural Inquiry-Loss Pain Signals', fn: testStructuralInquiryLoss },
+    { name: 'Pain Detection Upgrades (clusters, recency, capture-proxy, fuzzy, gate override)', fn: testPainDetectionUpgrades },
   ];
 
   for (const suite of testSuites) {
