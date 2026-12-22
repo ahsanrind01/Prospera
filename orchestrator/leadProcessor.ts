@@ -846,7 +846,6 @@ export async function processCandidateWork(
       .find((record) => typeof record.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(record.email));
     const currentResearchEmail = enrichment.detectedEmail || persistedResearchEmail?.email || null;
     const persistedEmailValidated = Boolean(currentResearchEmail && persistedContactResearch?.some((record) =>
-      record.provider === 'zerobounce' &&
       record.email?.toLowerCase() === currentResearchEmail.toLowerCase() &&
       record.emailStatus &&
       record.emailStatus !== 'unknown'
@@ -879,12 +878,13 @@ export async function processCandidateWork(
       enrichment.contactResearch = reusablePersistedResearch
         ? persistedContactResearch!
         : [...(enrichment.contactResearch || []), ...contactResearch.records];
-      if (contactResearch.email && !enrichment.detectedEmail) {
+      // Differs only when the site had no address, or had a dead one.
+      if (contactResearch.email && contactResearch.email !== enrichment.detectedEmail) {
         enrichment.detectedEmail = contactResearch.email;
         const emailProvider = contactResearch.records.find((record) => record.email === contactResearch.email)?.provider || 'contact research provider';
         enrichment.emailEvidence = [...(enrichment.emailEvidence || []), `Email discovered by ${emailProvider} for the confirmed business domain; validation status: ${contactResearch.emailStatus || 'unknown'}.`];
         enrichment.contactDiscovery = enrichment.contactDiscovery || { emails: [], phones: [], contactPages: [], contactForms: [], whatsappLinks: [], researchedAt: new Date().toISOString() };
-        enrichment.contactDiscovery.emails.push({ value: contactResearch.email, kind: 'email', sourceUrl: raw.website || '', source: 'search', observedAt: new Date().toISOString(), match: 'official_domain' });
+        enrichment.contactDiscovery.emails.unshift({ value: contactResearch.email, kind: 'email', sourceUrl: raw.website || '', source: 'search', observedAt: new Date().toISOString(), match: 'official_domain' });
       }
       const providerEmail = contactResearch.emailStatus === 'valid';
       if (providerEmail) raw.contactVerification.email = 'provider_verified';

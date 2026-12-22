@@ -1,5 +1,6 @@
 import { getPersistentCache, setPersistentCache } from '../core/persistentCache';
 import * as providerBudget from '../budget/providerBudgetTracker';
+import { providerCircuitOpen, recordKeyOrPlanProblem, recordProviderFailure, recordProviderResponse } from '../budget/providerCircuitBreaker';
 import { logger } from '../core/logger';
 import { PlaceVerification } from './types';
 
@@ -13,7 +14,7 @@ import { PlaceVerification } from './types';
  *
  * A `CLOSED_PERMANENTLY` / `CLOSED_TEMPORARILY` status hard-kills the lead at the
  * `operating_status` gate before any metered spend. Cached 30 days. Metered via
- * the `places` provider so the $200 monthly credit cannot be overrun.
+ * the `places` provider so the monthly free allowance is not overrun.
  */
 
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -31,12 +32,13 @@ export async function verifyPlaceStatus(placeId: string | null | undefined): Pro
   const cached = getPersistentCache<PlaceVerification>(cacheKey);
   if (cached) return cached;
 
-  const apiKey = process.env.GOOGLE_MAPS_API_KEY?.trim();
+  const apiKey = (process.env.GOOGLE_MAPS_API_KEY || process.env.GOOGLE_PLACES_API_KEY)?.trim();
   if (!apiKey) {
     logger.info({ placeId: id }, '[PlaceStatus] GOOGLE_MAPS_API_KEY not set; skipping verification');
     return unavailable();
   }
 
+  if (providerCircuitOpen('places')) return unavailable();
   const reservation = providerBudget.tryReserve('places', 1);
   if (!reservation) {
     logger.warn('[PlaceStatus] Places monthly budget exhausted; skipping verification');
@@ -47,7 +49,9 @@ export async function verifyPlaceStatus(placeId: string | null | undefined): Pro
     const response = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(id)}`, {
       method: 'GET',
       headers: { 'X-Goog-Api-Key': apiKey, 'X-Goog-FieldMask': FIELD_MASK },
+      signal: AbortSignal.timeout(15_000),
     });
+    if (!recordKeyOrPlanProblem('places', response.status)) recordProviderResponse('places', response.status);
     if (!response.ok) {
       logger.warn({ placeId: id, status: response.status }, '[PlaceStatus] Places API non-OK response');
       return unavailable();
@@ -71,6 +75,7 @@ export async function verifyPlaceStatus(placeId: string | null | undefined): Pro
     setPersistentCache(cacheKey, result, CACHE_TTL_MS);
     return result;
   } catch (err) {
+    recordProviderFailure('places');
     logger.warn({ placeId: id, err: (err as any)?.message || String(err) }, '[PlaceStatus] Places verification failed');
     return unavailable();
   } finally {

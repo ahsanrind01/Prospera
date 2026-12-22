@@ -299,33 +299,6 @@ export function mergeScrapedContactEvidence(primary: ScrapedSignals, fallback: S
   };
 }
 
-export async function fetchPageSpeedInsights(url: string): Promise<ScrapedSignals['pageSpeed'] | undefined> {
-  if (process.env.PAGESPEED_INSIGHTS_ENABLED !== 'true') return undefined;
-  const apiKey = process.env.PAGESPEED_INSIGHTS_API_KEY?.trim();
-  const endpoint = new URL('https://www.googleapis.com/pagespeedonline/v5/runPagespeed');
-  endpoint.searchParams.set('url', url);
-  endpoint.searchParams.set('strategy', 'mobile');
-  endpoint.searchParams.append('category', 'performance');
-  endpoint.searchParams.append('category', 'accessibility');
-  endpoint.searchParams.append('category', 'seo');
-  if (apiKey) endpoint.searchParams.set('key', apiKey);
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30_000);
-  try {
-    const response = await fetch(endpoint, { signal: controller.signal });
-    if (!response.ok) return undefined;
-    const payload = await response.json() as any;
-    const categories = payload?.lighthouseResult?.categories || {};
-    const score = (name: string) => typeof categories[name]?.score === 'number' ? Math.round(categories[name].score * 100) : undefined;
-    return { performanceScore: score('performance'), accessibilityScore: score('accessibility'), seoScore: score('seo'), bestPracticesScore: score('best-practices'), fetchedAt: new Date().toISOString() };
-  } catch (error) {
-    logger.warn({ url, err: error instanceof Error ? error.message : String(error) }, '[PageSpeed] Optional audit failed');
-    return undefined;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 export async function parseFeaturesAndSignals(
   html: string,
   normalizedUrl: string,

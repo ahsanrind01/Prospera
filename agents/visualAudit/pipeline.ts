@@ -87,16 +87,18 @@ export async function runVisualAuditAgent(
     additionalScreenshotPaths = [];
     capturedBuffers = [desktopBuffer, mobileBuffer];
   } else {
-    const configuredProvider = (process.env.SCREENSHOT_PROVIDER || 'browserless').toLowerCase();
-    const browserlessAccounts = getBrowserlessAccounts();
-    const useBrowserless = configuredProvider === 'browserless' && browserlessAccounts.length > 0;
+    // The local browser is first: it costs nothing, has no monthly limit, and
+    // can read the page text needed to spot a robot check. SCREENSHOT_PROVIDER
+    // changes who goes first; the other one is always the fallback.
+    const cloudAvailable = getBrowserlessAccounts().length > 0;
+    const cloudFirst = (process.env.SCREENSHOT_PROVIDER || 'local').toLowerCase() === 'browserless';
 
     const keyPages = (enrichment.websiteCrawl?.pages || [])
       .filter((page) => /service|contact|about|booking|appointment|menu|location/i.test(page.pageType || page.url))
       .map((page) => ({ url: page.url, title: page.pageType || page.title || 'Subpage' }))
       .filter((pageObj, index, all) => Boolean(pageObj.url) && all.findIndex((x) => x.url === pageObj.url) === index);
 
-    if (useBrowserless) {
+    const captureInCloud = async () => {
       logger.info({ leadId: lead.placeId, websiteUrl }, '[VisualAudit] Capturing 3-4 screenshots using Browserless cloud');
       const capture = await captureWebsiteScreenshotsBrowserless(
         websiteUrl,
@@ -115,8 +117,10 @@ export async function runVisualAuditAgent(
         desktop: item.desktop,
       }));
       capturedBuffers = capture.allBuffers;
-    } else {
-      logger.info({ leadId: lead.placeId, websiteUrl }, '[VisualAudit] Capturing screenshots using local Playwright fallback');
+      return null;
+    };
+    const captureLocally = async (): Promise<string | null> => {
+      logger.info({ leadId: lead.placeId, websiteUrl }, '[VisualAudit] Capturing screenshots with the local browser');
       const keyPageUrls = keyPages.map((p) => p.url);
       const capture = await captureWebsiteScreenshots(
         websiteUrl,
@@ -131,8 +135,15 @@ export async function runVisualAuditAgent(
       mobileBuffer = capture.mobileBuffer;
       additionalScreenshotPaths = capture.additional;
       capturedBuffers = capture.allBuffers;
+      return capture.primaryHtmlBody || null;
+    };
 
-      const waf = detectWafChallenge(capture.primaryHtmlBody);
+    const order = cloudFirst ? [captureInCloud, captureLocally] : [captureLocally, captureInCloud];
+    for (const capture of order) {
+      if (capture === captureInCloud && !cloudAvailable) continue;
+      const pageText = await capture();
+      if (!desktopBuffer || !mobileBuffer) continue;
+      const waf = detectWafChallenge(pageText || undefined);
       if (waf.blocked) {
         logger.warn(
           { leadId: lead.placeId, websiteUrl, vendor: waf.vendor, signatures: waf.matchedSignatures },
@@ -166,6 +177,7 @@ export async function runVisualAuditAgent(
           evidenceSummary: `Visual audit FAILED: ${waf.reason}`,
         };
       }
+      break;
     }
   }
 

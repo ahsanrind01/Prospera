@@ -268,17 +268,14 @@ function usableApifyToken(value: string | undefined): value is string {
  * places quickly; the contact-research stage performs the expensive final
  * email/phone verification. Enable this only when published Maps contacts
  * are specifically needed for a run.
+ *
+ * `scrapeContacts` is the actor's only contact option; it visits each website
+ * for emails and social links, for an extra charge per place.
  */
-function googleMapsEnrichmentSkipOptional(): Record<string, unknown> {
+export function googleMapsContactInput(): { scrapeContacts?: true } {
   const enabled = /^true$/i.test(process.env.APIFY_ENABLE_CONTACT_ENRICHMENT || '') &&
     !/^true$/i.test(process.env.APIFY_DISABLE_CONTACT_ENRICHMENT || '');
-  return {
-    includeContacts: enabled,
-    includeContactInfo: enabled,
-    scrapeContacts: enabled,
-    scrapeCompanyContacts: enabled,
-    ...(enabled ? { scrapePlaceDetailPageFields: ['contact', 'emails', 'social', 'about'], contactExtractMode: 'all' } : {}),
-  };
+  return enabled ? { scrapeContacts: true } : {};
 }
 
 /**
@@ -595,7 +592,7 @@ async function runGoogleMapsActorWithToken(
         // let the actor reject what it does not understand. Each accepted
         // flag is logged in the run-time observability record so operators
         // can see which flag the live actor version honours.
-        ...googleMapsEnrichmentSkipOptional(),
+        ...googleMapsContactInput(),
       }
     ), 'actor start', onProgress, options?.shouldCancel);
 
@@ -695,7 +692,7 @@ async function runGoogleMapsActorWithToken(
 
     // OPTION A observability: emit a structured count of how many place rows
     // came back carrying an email-like field. This is the leading indicator
-    // whether the includeContacts-family flags actually moved the actor's
+    // whether scrapeContacts actually moved the actor's
     // output shape so email surfaced from Google directly.
     const emailFieldStats = countExtractedEmails(allItems);
     const emailCoveragePct = allItems.length > 0

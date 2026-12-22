@@ -21,6 +21,7 @@ async function main() {
     return;
   }
 
+  process.env.LLM_SINGLE_MODEL = 'true';
   const dataset = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'eval/golden-leads.json'), 'utf8'));
   const fixture = dataset[0];
   const lead = fixture.raw as RawLeadData;

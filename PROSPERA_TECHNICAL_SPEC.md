@@ -1600,7 +1600,7 @@ Reason for the discipline: with 200 sends split across 5 doors you have 40 per c
 
 ### 18.1 What exists
 
-Conversation engine with grounded generation; pgvector RAG at 768 dimensions (`text-embedding-004`) with hybrid vector+lexical retrieval fused by RRF at k=60; a grounding validator that blocks unsupported assertions; booking with atomic 10-minute holds using `FOR UPDATE SKIP LOCKED` over an inbound event queue; assist-vs-auto agent modes; AES-256-GCM credential storage via `secretBox`; Meta's 24-hour service-window policy enforced; escalation rules inline at `lib/conversation/engine.ts:178-188`; multi-tenant client isolation across `clients`, `client_channels`, `client_services`, `client_resources`, `client_knowledge`.
+Conversation engine with grounded generation; pgvector RAG at 768 dimensions (`gemini-embedding-2`) with hybrid vector+lexical retrieval fused by RRF at k=60; a grounding validator that blocks unsupported assertions; booking with atomic 10-minute holds using `FOR UPDATE SKIP LOCKED` over an inbound event queue; assist-vs-auto agent modes; AES-256-GCM credential storage via `secretBox`; Meta's 24-hour service-window policy enforced; escalation rules inline at `lib/conversation/engine.ts:178-188`; multi-tenant client isolation across `clients`, `client_channels`, `client_services`, `client_resources`, `client_knowledge`.
 
 The booking hold design deserves specific credit: a 10-minute hold with `FOR UPDATE SKIP LOCKED` is the correct answer to concurrent inquiries competing for one slot, and getting that right unprompted is unusual.
 

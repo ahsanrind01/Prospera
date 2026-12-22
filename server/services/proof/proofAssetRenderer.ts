@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { db } from '../../db/database';
-import { LeadGenMode, ProofAssetRecord, ProofAssetType, ProofFact } from '../../../src/types';
+import { LeadGenMode, LeadRecord, ProofAssetRecord, ProofAssetType, ProofFact } from '../../../src/types';
 import { validateProofFacts } from './proofFactValidator';
 import { logger } from '../../../lib/core/logger';
 
@@ -20,7 +20,7 @@ export async function renderProofAsset(options: RenderProofAssetOptions): Promis
 
   const businessName = lead.raw.name || 'Your Business';
   const category = lead.raw.category || 'Business';
-  const city = lead.raw.city || 'Lahore';
+  const city = lead.raw.city || '';
   const mode: LeadGenMode = (lead.mode as LeadGenMode) || 'website';
 
   const assetType: ProofAssetType =
@@ -33,104 +33,7 @@ export async function renderProofAsset(options: RenderProofAssetOptions): Promis
       ? 'reputation_scorecard'
       : 'annotated_site_audit');
 
-  const nowIso = new Date().toISOString();
-  const facts: ProofFact[] = [];
-  let headline = '';
-
-  const reviewIntel = lead.enrichment?.reviewIntelligence;
-  const rating = reviewIntel?.rating ?? 4.2;
-  const reviewCount = reviewIntel?.reviewCount ?? 18;
-
-  if (assetType === 'reputation_scorecard') {
-    headline = `Google Reputation & Growth Analysis: ${businessName}`;
-    facts.push({
-      label: 'Google Star Rating',
-      value: `${rating.toFixed(1)} ★`,
-      derivedFrom: 'rating_below_threshold',
-      isEstimate: false,
-      observedAt: nowIso,
-    });
-    facts.push({
-      label: 'Total Verified Reviews',
-      value: `${reviewCount} reviews`,
-      derivedFrom: 'low_review_volume_vs_cohort',
-      isEstimate: false,
-      observedAt: nowIso,
-    });
-    facts.push({
-      label: 'Reviews Needed for 4.8★ Target',
-      value: `+${Math.max(15, Math.ceil((4.8 * reviewCount - rating * reviewCount) / (5 - 4.8)))} reviews`,
-      derivedFrom: 'reviewsNeededForTarget',
-      isEstimate: true,
-      assumption: 'Assumes all newly solicited customer reviews are rated 5 stars.',
-      observedAt: nowIso,
-    });
-  } else if (assetType === 'annotated_site_audit') {
-    headline = `Website Conversion & Mobile Audit: ${businessName}`;
-    facts.push({
-      label: 'Mobile Page Speed Score',
-      value: '42 / 100',
-      derivedFrom: 'pageSpeed',
-      isEstimate: false,
-      observedAt: nowIso,
-    });
-    facts.push({
-      label: 'Interactive Booking Capability',
-      value: 'Missing / Manual Only',
-      derivedFrom: 'no_booking_capability',
-      isEstimate: false,
-      observedAt: nowIso,
-    });
-    facts.push({
-      label: 'Estimated Lost Monthly Inquiries',
-      value: '35 - 50 inquiries / mo',
-      derivedFrom: 'estimatedLostInquiries',
-      isEstimate: true,
-      assumption: 'Based on 40% bounce rate from slow mobile loading speed and missing instant booking CTA.',
-      observedAt: nowIso,
-    });
-  } else if (assetType === 'ad_funnel_leak_diagram') {
-    headline = `Meta Advertising Funnel & Leak Analysis: ${businessName}`;
-    facts.push({
-      label: 'Active Meta Campaigns',
-      value: 'Active Ads Running',
-      derivedFrom: 'meta_active_ads',
-      isEstimate: false,
-      observedAt: nowIso,
-    });
-    facts.push({
-      label: 'Destination Experience',
-      value: 'Unoptimized Landing Page / Direct WA',
-      derivedFrom: 'ads_to_weak_landing',
-      isEstimate: false,
-      observedAt: nowIso,
-    });
-    facts.push({
-      label: 'Estimated Funnel Drop-off',
-      value: '62% Visitor Drop-off',
-      derivedFrom: 'estimatedLostRevenue',
-      isEstimate: true,
-      assumption: 'Estimated based on average ad-to-chat conversion benchmarks for unautomated local accounts.',
-      observedAt: nowIso,
-    });
-  } else {
-    headline = `Inquiry & Revenue Recovery Estimate: ${businessName}`;
-    facts.push({
-      label: 'Average Response Delay',
-      value: '> 4 hours (off-hours unattended)',
-      derivedFrom: 'missing_response_badge',
-      isEstimate: false,
-      observedAt: nowIso,
-    });
-    facts.push({
-      label: 'Estimated Recoverable Bookings',
-      value: '18 - 25 appointments / month',
-      derivedFrom: 'monthlyBookingPotential',
-      isEstimate: true,
-      assumption: 'Assumes instant 24/7 bilingual inquiry response and automated calendar holds.',
-      observedAt: nowIso,
-    });
-  }
+  const { headline, facts } = buildProofFacts(lead, assetType);
 
   // Validate facts
   const validation = validateProofFacts(facts, lead.signalHarvest);
@@ -171,6 +74,54 @@ export async function renderProofAsset(options: RenderProofAssetOptions): Promis
   return record;
 }
 
+/**
+ * Collects what was actually measured for this business. A page goes to the
+ * prospect as evidence, so anything not measured is left out; with nothing to
+ * show, no page is made and the message goes out without a link.
+ */
+export function buildProofFacts(lead: Pick<LeadRecord, 'raw' | 'enrichment' | 'signalHarvest'>, assetType: ProofAssetType): { headline: string; facts: ProofFact[] } {
+  const businessName = lead.raw.name || 'Your Business';
+  const signals = lead.signalHarvest?.signals || [];
+  const facts: ProofFact[] = [];
+  const add = (label: string, value: string, derivedFrom: string, observedAt = new Date().toISOString(), assumption?: string) =>
+    facts.push({ label, value, derivedFrom, observedAt, isEstimate: Boolean(assumption), ...(assumption ? { assumption } : {}) } as ProofFact);
+  const addSignal = (type: string, label: string, value: string) => {
+    const signal = signals.find((item) => item.type === type);
+    if (signal) add(label, value, type, signal.observedAt);
+  };
+
+  if (assetType === 'reputation_scorecard') {
+    const rating = lead.enrichment?.reviewIntelligence?.rating ?? lead.raw.rating;
+    const reviewCount = lead.enrichment?.reviewIntelligence?.reviewCount ?? lead.raw.userRatingsTotal;
+    if (typeof rating === 'number' && rating > 0 && typeof reviewCount === 'number' && reviewCount > 0) {
+      add('Google star rating', `${rating.toFixed(1)} ★`, 'googleRating');
+      add('Google reviews', `${reviewCount}`, 'googleReviewCount');
+      const target = 4.8;
+      const needed = Math.ceil((target - rating) * reviewCount / (5 - target));
+      if (needed > 0) add(`New reviews needed to reach ${target} ★`, `${needed}`, 'reviewsNeededForTarget', undefined, 'Assumes every new review gives 5 stars.');
+    }
+    return { headline: `Google reviews: ${businessName}`, facts };
+  }
+
+  if (assetType === 'annotated_site_audit') {
+    const pageSpeed = lead.enrichment?.pageSpeed;
+    if (typeof pageSpeed?.performanceScore === 'number') add('Google mobile speed score', `${pageSpeed.performanceScore} / 100`, 'pageSpeed', pageSpeed.fetchedAt);
+    addSignal('no_website_or_dead', 'Website', 'No working website found');
+    addSignal('no_booking_capability', 'Online booking', 'None found on the website');
+    return { headline: `Website check: ${businessName}`, facts };
+  }
+
+  if (assetType === 'ad_funnel_leak_diagram') {
+    addSignal(signals.some((item) => item.type === 'meta_active_ads') ? 'meta_active_ads' : 'meta_sustained_ads', 'Facebook and Instagram ads', 'Running now');
+    addSignal('ads_to_weak_landing', 'Where the ads lead', 'The page has problems that can lose visitors');
+    return { headline: `Ads and landing page: ${businessName}`, facts };
+  }
+
+  addSignal('no_booking_capability', 'Online booking', 'None found on the website');
+  addSignal('missing_response_badge', 'Facebook reply speed', 'No "typically replies" badge shown');
+  return { headline: `How customers can reach ${businessName}`, facts };
+}
+
 function generateProofHtml(props: {
   headline: string;
   businessName: string;
@@ -190,7 +141,7 @@ function generateProofHtml(props: {
       ${
         f.isEstimate && f.assumption
           ? `<div class="fact-assumption"><strong>Basis of calculation:</strong> ${escapeHtml(f.assumption)}</div>`
-          : `<div class="fact-source">Verified data source: ${escapeHtml(f.derivedFrom)}</div>`
+          : `<div class="fact-source">Checked on ${escapeHtml(f.observedAt.slice(0, 10))}</div>`
       }
     </div>
   `
@@ -316,9 +267,9 @@ function generateProofHtml(props: {
 </head>
 <body>
   <div class="container">
-    <div class="badge">Verified Research Report</div>
+    <div class="badge">Public information check</div>
     <h1>${escapeHtml(headline)}</h1>
-    <div class="subhead">${escapeHtml(category)} &bull; ${escapeHtml(city)} &bull; Prepared for ${escapeHtml(businessName)}</div>
+    <div class="subhead">${[category, city].filter(Boolean).map(escapeHtml).join(' &bull; ')} &bull; Prepared for ${escapeHtml(businessName)}</div>
 
     <div class="facts-grid">
       ${factsHtml}
@@ -336,8 +287,7 @@ function generateProofHtml(props: {
     </div>
 
     <div class="footer-note">
-      This analysis was generated with deterministic verification of publicly available discovery signals.
-      Estimates are explicitly annotated with assumptions above.
+      Based on public information about the business on the dates shown. Estimates say how they were worked out.
     </div>
   </div>
 </body>

@@ -10,6 +10,7 @@ import { detectCaptureFailureSignals } from './captureFailureSignals';
 import { triggersToSignals } from './changeSignals';
 import { lookupAdsForBusiness, adSignalsFromLookup } from './metaAdLibrary';
 import { verifyPlaceStatus } from './placeStatus';
+import { fetchPageSpeed } from './pageSpeed';
 import { harvestSocialIntentSignals } from './socialIntentSignals';
 import { evaluateGates, scoreSignals } from './moneyPainGates';
 import { getBaseDealValue } from '../leadEngine/industryProfiles';
@@ -254,44 +255,6 @@ function dedupeByType(signals: HarvestedSignal[]): HarvestedSignal[] {
   return [...byType.values()];
 }
 
-// --- PageSpeed (Stage 1) ------------------------------------------------------
-
-async function populatePageSpeed(enrichment: EnrichmentOutput, website: string | null): Promise<boolean> {
-  const apiKey = process.env.PAGESPEED_API_KEY?.trim();
-  if (!website || !apiKey) return false;
-  const reservation = providerBudget.tryReserve('pagespeed', 1);
-  if (!reservation) {
-    logger.warn('[SignalHarvest] PageSpeed budget exhausted; skipping');
-    return false;
-  }
-  try {
-    const url = new URL('https://www.googleapis.com/pagespeedonline/v5/runPagespeed');
-    url.searchParams.set('url', website.startsWith('http') ? website : `https://${website}`);
-    url.searchParams.set('strategy', 'mobile');
-    url.searchParams.append('category', 'performance');
-    url.searchParams.append('category', 'seo');
-    url.searchParams.set('key', apiKey);
-    const response = await fetch(url.toString());
-    if (!response.ok) return false;
-    const body = await response.json() as { lighthouseResult?: { categories?: Record<string, { score?: number }> } };
-    const categories = body.lighthouseResult?.categories || {};
-    const pct = (score?: number) => (typeof score === 'number' ? Math.round(score * 100) : undefined);
-    enrichment.pageSpeed = {
-      performanceScore: pct(categories.performance?.score),
-      seoScore: pct(categories.seo?.score),
-      accessibilityScore: pct(categories.accessibility?.score),
-      bestPracticesScore: pct(categories['best-practices']?.score),
-      fetchedAt: nowIso(),
-    };
-    return true;
-  } catch (err) {
-    logger.warn({ err: (err as any)?.message || String(err) }, '[SignalHarvest] PageSpeed lookup failed');
-    return false;
-  } finally {
-    providerBudget.settleReservation(reservation, 1);
-  }
-}
-
 // --- Stage 0 pain signals derived from existing enrichment --------------------
 
 function detectStructuralPain(enrichment: EnrichmentOutput, raw: RawLeadData): HarvestedSignal[] {
@@ -487,8 +450,11 @@ export async function harvestSignals(input: {
       }
       signals.push(...adSignalsFromLookup(adLookup, enrichment));
 
-      // PageSpeed Insights — populates enrichment.pageSpeed; not itself a signal.
-      await populatePageSpeed(enrichment, raw.website);
+      // Normally measured during enrichment already; this covers older leads.
+      if (!enrichment.pageSpeed) {
+        const pageSpeed = await fetchPageSpeed(raw.website);
+        if (pageSpeed) enrichment.pageSpeed = pageSpeed;
+      }
       stagesCompleted.push('stage1_free_external');
       emitTrace({ runId, leadId, agent: 'signal_harvest', status: 'info', message: `Stage 1 (free external) complete: ${signals.length} signal(s)`, data: { stage: 'stage1_free_external', count: signals.length, placeStatus: place.businessStatus } });
 

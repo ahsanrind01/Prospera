@@ -70,7 +70,8 @@ export async function captureBrowserlessScreenshot(
 
   let captured = false;
   try {
-    const res = await executeBrowserlessScreenshot(url, accounts, options);
+    const perAccount = Math.max(1, Number(process.env.BROWSERLESS_CONCURRENCY) || 2);
+    const res = await withCaptureSlot(perAccount * accounts.length, () => executeBrowserlessScreenshot(url, accounts, options));
     captured = true;
     settleReservation(reservationId, 1);
     return res;
@@ -82,6 +83,26 @@ export async function captureBrowserlessScreenshot(
 }
 
 let accountRotationCounter = 0;
+
+// The old chrome.browserless.io address now serves private fleets only and
+// answers 401 to normal keys. London and Amsterdam: production-lon, production-ams.
+function browserlessBaseUrl(): string {
+  return (process.env.BROWSERLESS_URL?.trim() || 'https://production-sfo.browserless.io').replace(/\/+$/, '');
+}
+
+// The free plan runs two browsers at once; a third request is refused.
+let activeCaptures = 0;
+const waitingCaptures: Array<() => void> = [];
+async function withCaptureSlot<T>(slots: number, run: () => Promise<T>): Promise<T> {
+  while (activeCaptures >= slots) await new Promise<void>((resolve) => waitingCaptures.push(resolve));
+  activeCaptures += 1;
+  try {
+    return await run();
+  } finally {
+    activeCaptures -= 1;
+    waitingCaptures.shift()?.();
+  }
+}
 
 async function executeBrowserlessScreenshot(
   url: string,
@@ -105,7 +126,7 @@ async function executeBrowserlessScreenshot(
     const accountIndex = (startIndex + i) % accounts.length;
     const { accountName, token } = accounts[accountIndex];
     const startedAt = Date.now();
-    const endpoint = `https://chrome.browserless.io/screenshot?token=${encodeURIComponent(token)}`;
+    const endpoint = `${browserlessBaseUrl()}/screenshot?token=${encodeURIComponent(token)}`;
 
     try {
       const controller = new AbortController();
@@ -113,7 +134,9 @@ async function executeBrowserlessScreenshot(
 
       const requestBody = {
         url,
-        viewport,
+        // Unknown top-level fields are refused with 400, so the mobile switch
+        // belongs inside viewport.
+        viewport: isMobile ? { ...viewport, isMobile: true, hasTouch: true } : viewport,
         options: {
           fullPage,
           type: 'png',
@@ -123,8 +146,7 @@ async function executeBrowserlessScreenshot(
           timeout: timeoutMs - 5000 > 5000 ? timeoutMs - 5000 : timeoutMs,
         },
         waitForTimeout: waitForTimeoutMs,
-        ...(userAgent ? { userAgent } : {}),
-        ...(isMobile ? { isMobile: true } : {}),
+        ...(userAgent ? { setExtraHTTPHeaders: { 'User-Agent': userAgent } } : {}),
       };
 
       const response = await fetch(endpoint, {
@@ -159,18 +181,22 @@ async function executeBrowserlessScreenshot(
       const statusCode = response.status;
       logger.warn(
         { accountName, statusCode, errorText: errorText.slice(0, 300), url },
-        `[Browserless] Request failed on ${accountName} (status ${statusCode}); attempting failover to next key.`
+        `[Browserless] Request failed on ${accountName} (status ${statusCode}).`
       );
 
       lastError = new Error(`Browserless API error on ${accountName} (${statusCode}): ${errorText.slice(0, 200)}`);
+      // Another account only helps when this one is refused or used up. A bad
+      // request or an unreachable website fails the same way everywhere.
+      if (![401, 402, 403, 429].includes(statusCode)) break;
     } catch (err: any) {
       logger.warn(
         { accountName, error: err.message, url },
-        `[Browserless] Exception on account ${accountName}; failing over.`
+        '[Browserless] Request did not complete.'
       );
       lastError = err;
+      break;
     }
   }
 
-  throw new Error(`All ${accounts.length} Browserless account(s) failed for "${url}". Last error: ${lastError?.message}`);
+  throw new Error(`Browserless could not capture "${url}": ${lastError?.message}`);
 }

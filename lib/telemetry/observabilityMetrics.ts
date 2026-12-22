@@ -35,7 +35,7 @@ export function buildLeadCoverageMetrics(leads: LeadRecord[]) {
   const reviewEligible = scored.filter((lead) => Boolean(lead.raw.googleMapsUrl || lead.raw.userRatingsTotal || lead.raw.rating));
   const reviewText = scored.filter((lead) => (lead.raw.publicReviewSnippets || []).length > 0);
   const socialMatched = scored.filter((lead) => lead.raw.socialProfile?.identityStatus === 'matched' || lead.enrichment?.socialAudit?.identityStatus === 'matched');
-  const verifiedEmail = scored.filter((lead) => lead.enrichment?.contactResearch?.some((record) => record.provider === 'zerobounce' && record.emailStatus === 'valid'));
+  const verifiedEmail = scored.filter((lead) => lead.enrichment?.contactResearch?.some((record) => record.emailStatus === 'valid'));
   const reviewSampled = scored.filter((lead) => (lead.raw.publicReviewSnippets || []).length > 0);
   const ownerResponseObserved = reviewSampled.filter((lead) => (lead.enrichment?.reviewIntelligence?.ownerResponseEvidence || []).length > 0);
   return {

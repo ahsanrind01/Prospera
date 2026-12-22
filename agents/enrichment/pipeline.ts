@@ -19,7 +19,8 @@ import { fetchExternalSourceEnrichment } from '../../server/services/externalSou
 import { ScrapedSignals } from './types';
 import { buildWebsiteAuditScore, detectConversionOpportunities, deriveWebsiteQuality } from './qualityAudit';
 import { claimHasUnsupportedPromise, normalizeEvidenceItems } from './evidenceNormalizer';
-import { parseFeaturesAndSignals, fetchPageSpeedInsights } from './featureParser';
+import { parseFeaturesAndSignals } from './featureParser';
+import { fetchPageSpeed } from '../../lib/signals/pageSpeed';
 import { inspectWebsite } from './inspector';
 import { auditInquiryPaths } from './lib/inquiryPathAudit';
 
@@ -140,7 +141,7 @@ export async function runEnrichmentAgent(
   });
   scraped.socialPlatformCount = scraped.detectedSocials.length;
   if (lead.website && scraped.fetchSucceeded) {
-    const pageSpeed = await fetchPageSpeedInsights(lead.website);
+    const pageSpeed = await fetchPageSpeed(lead.website);
     if (pageSpeed) scraped.pageSpeed = pageSpeed;
   }
   const websiteAudit = buildWebsiteAuditScore(scraped);

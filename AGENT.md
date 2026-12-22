@@ -50,7 +50,7 @@ Prospera provides local businesses with an automated, multi-channel AI concierge
 │   ├── knowledge/
 │   │   ├── types.ts                    # Structured knowledge schemas & snippets
 │   │   ├── chunker.ts                  # Semantic chunking with language & kind tags
-│   │   ├── embedder.ts                 # 768-dim embeddings via text-embedding-004
+│   │   ├── embedder.ts                 # 768-dim embeddings via gemini-embedding-2
 │   │   └── retriever.ts                # Hybrid vector + lexical search with RRF (k=60)
 │   ├── booking/
 │   │   ├── types.ts                    # TimeSlot, BookingHoldRequest, AvailabilityQuery

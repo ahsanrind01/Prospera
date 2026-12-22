@@ -1,9 +1,10 @@
 import { EnrichmentOutput, RawLeadData } from '../../../src/types';
 import { logger } from '../../../lib/core/logger';
-import { settleReservation, tryReserve } from '../../../lib/budget/providerBudgetTracker';
+import { MeteredProvider, settleReservation, tryReserve } from '../../../lib/budget/providerBudgetTracker';
 import { getCachedContactResearch, setCachedContactResearch, contactResearchCacheKey } from './contactResearchCache';
-import { providerCircuitOpen, recordProviderFailure, recordProviderResponse, recordProviderSuccess } from '../../../lib/budget/providerCircuitBreaker';
+import { pauseProvider, providerCircuitOpen, recordKeyOrPlanProblem, recordProviderFailure, recordProviderResponse } from '../../../lib/budget/providerCircuitBreaker';
 import { searchWeb } from '../../webSearchFinder';
+import { isOwnedBusinessWebsite } from '../../enrichment/lib/websiteUrl';
 import { DIRECTORY_DOMAINS } from '../../webSearchFinder/classifier';
 
 export interface ContactResearchResult {
@@ -19,8 +20,51 @@ function usable(value?: string): boolean {
   return Boolean(value && !/^YOUR_|^MY_|^your_|^my_/i.test(value.trim()));
 }
 
+/** The business's own mail domain; null for a Facebook page, a directory or a shared host. */
 function domainOf(website?: string | null): string | null {
-  try { return website ? new URL(website).hostname.replace(/^www\./, '') : null; } catch { return null; }
+  try { return website && isOwnedBusinessWebsite(website) ? new URL(website).hostname.replace(/^www\./, '') : null; } catch { return null; }
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+type EmailStatus = NonNullable<ContactResearchResult['emailStatus']>;
+type ContactRecord = ContactResearchResult['records'][number];
+
+/**
+ * ZeroBounce lists shared inboxes (info@, sales@) under "do_not_mail" as a
+ * marketing warning, not because they bounce. For a local business that inbox
+ * is usually the right one, so it counts as deliverable.
+ */
+export function mapZeroBounceStatus(status: string, subStatus: string): EmailStatus {
+  if (status === 'valid') return 'valid';
+  if (status === 'catch-all') return 'catch_all';
+  if (status === 'do_not_mail') {
+    if (subStatus === 'role_based') return 'valid';
+    if (subStatus === 'role_based_catch_all') return 'catch_all';
+    return subStatus === 'disposable' ? 'disposable' : 'invalid';
+  }
+  return ['invalid', 'spamtrap', 'abuse'].includes(status) ? 'invalid' : 'unknown';
+}
+
+const DECISION_MAKER = /owner|founder|ceo|president|principal|director|partner|manager/i;
+
+/** Owner or manager first, then the shared inbox, then anyone else Hunter knows. */
+export function pickHunterEmail(emails: any[], domain: string): { email: string; status: EmailStatus } | null {
+  const rank = (item: any) => (item.type === 'personal' && DECISION_MAKER.test(item.position || '') && Number(item.confidence) >= 70 ? 200 : item.type === 'generic' ? 100 : 0) + Number(item.confidence || 0) / 10;
+  const best = emails
+    .filter((item) => typeof item?.value === 'string' && EMAIL_PATTERN.test(item.value) && item.value.toLowerCase().endsWith(`@${domain}`))
+    .sort((a, b) => rank(b) - rank(a))[0];
+  if (!best) return null;
+  const checked = best.verification?.status;
+  return { email: best.value.toLowerCase(), status: checked === 'valid' ? 'valid' : checked === 'accept_all' ? 'catch_all' : 'unknown' };
+}
+
+/** Status text for an unsuccessful paid lookup; pauses the provider when retrying cannot help. */
+class LookupFailed extends Error {}
+function assertAnswered(provider: MeteredProvider, response: Response, payload: any): void {
+  if (response.ok) return recordProviderResponse(provider, response.status);
+  if (!recordKeyOrPlanProblem(provider, response.status)) recordProviderResponse(provider, response.status);
+  const detail = payload?.errors?.[0]?.details || payload?.message || payload?.error;
+  throw new LookupFailed(`HTTP ${response.status}${typeof detail === 'string' ? `: ${detail.slice(0, 160)}` : ''}`);
 }
 
 async function readJson(response: Response): Promise<any> {
@@ -35,6 +79,7 @@ async function getSnovAccessToken(userId: string, secret: string): Promise<strin
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'client_credentials', client_id: userId, client_secret: secret }).toString(),
+    signal: AbortSignal.timeout(15_000),
   });
   const payload = await readJson(response);
   const token = typeof payload?.access_token === 'string' ? payload.access_token : '';
@@ -50,6 +95,7 @@ export async function findSnovDomainEmail(domain: string, userId: string, secret
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ domain }).toString(),
+    signal: AbortSignal.timeout(15_000),
   });
   const startPayload = await readJson(startResponse);
   const taskHash = startPayload?.meta?.task_hash || startPayload?.data?.task_hash;
@@ -109,7 +155,6 @@ function isCandidateDomain(value: string, leadName: string, title: string, snipp
 function hasValidatedEmail(result: ContactResearchResult): boolean {
   const email = result.email?.toLowerCase();
   return Boolean(email && result.records.some((record) =>
-    record.provider === 'zerobounce' &&
     record.email?.toLowerCase() === email &&
     record.emailStatus &&
     record.emailStatus !== 'unknown'
@@ -194,147 +239,133 @@ export async function researchContacts(
     };
   }
 
-  const snovUserId = (process.env.SNOV_API_USER_ID || process.env.SNOV_API_KEY)?.trim();
-  const snovSecret = (process.env.SNOV_API_SECRET || process.env.SNOV_USER_SECRET)?.trim();
-  if (!email && domain && usable(snovUserId) && usable(snovSecret)) {
-    if (providerCircuitOpen('snov')) {
-      records.push({ provider: 'snov', status: 'skipped', email: null, evidence: ['Snov.io temporarily skipped because its provider circuit is open after repeated failures.'], observedAt: now });
-    } else {
-    const reservation = tryReserve('snov', 1);
+  /** Breaker, budget and error handling shared by every paid lookup. */
+  const lookup = async <T>(provider: ContactRecord['provider'] & MeteredProvider, run: () => Promise<{ value: T; units: number; record: Partial<ContactRecord> }>): Promise<T | null> => {
+    const add = (status: ContactRecord['status'], evidence: string, extra: Partial<ContactRecord> = {}) => {
+      records.push({ provider, status, email: null, evidence: [evidence], observedAt: now, ...extra });
+    };
+    if (providerCircuitOpen(provider)) {
+      add('skipped', `${provider} is paused after repeated failures, a used-up plan or a rejected key.`);
+      return null;
+    }
+    const reservation = tryReserve(provider, 1);
     if (!reservation) {
-      records.push({ provider: 'snov', status: 'skipped', email: null, emailStatus: 'unknown', evidence: ['Snov.io lookup skipped because its monthly budget is exhausted.'], observedAt: now });
-    } else try {
-      const result = await findSnovDomainEmail(domain, snovUserId!, snovSecret!);
-      if (!result.completed) throw new Error('Snov domain search timed out while still in progress');
-      settleReservation(reservation, result.completed ? 1 : 0);
-      recordProviderSuccess('snov');
-      email = result.email;
-      emailStatus = result.emailStatus;
-      records.push({ provider: 'snov', status: 'completed', email, emailStatus, evidence: email ? [`Snov.io returned a public address for the confirmed domain ${domain}. The address remains unverified until a validation provider checks it.`] : [`Snov.io returned no usable email for ${domain}.`], observedAt: now });
+      add('skipped', `${provider} was skipped because its monthly budget is used up.`);
+      return null;
+    }
+    try {
+      const { value, units, record } = await run();
+      settleReservation(reservation, units);
+      records.push({ provider, status: 'completed', email: null, evidence: [], observedAt: now, ...record });
+      return value;
     } catch (err: any) {
       settleReservation(reservation, 0);
-      recordProviderFailure('snov');
-      logger.warn({ domain, err: err?.message || String(err) }, '[ContactResearch] Snov.io lookup failed');
-      records.push({ provider: 'snov', status: 'failed', email: null, emailStatus: 'unknown', evidence: ['Snov.io lookup failed; no email was inferred.'], observedAt: now });
+      if (!(err instanceof LookupFailed)) recordProviderFailure(provider);
+      const reason = err instanceof LookupFailed ? err.message : 'no usable answer';
+      logger.warn({ provider, domain, reason }, '[ContactResearch] Lookup failed');
+      add('failed', `${provider} lookup failed (${reason}); nothing was assumed from it.`);
+      return null;
     }
-    }
-  }
-  const hunterKey = process.env.HUNTER_API_KEY?.trim();
-  if (!email && domain && usable(hunterKey)) {
-    if (providerCircuitOpen('hunter')) {
-      records.push({ provider: 'hunter', status: 'skipped', email: null, evidence: ['Hunter temporarily skipped because its provider circuit is open after repeated failures.'], observedAt: now });
-    } else {
-    const reservation = tryReserve('hunter', 1);
-    if (!reservation) {
-      records.push({ provider: 'hunter', status: 'skipped', email: null, evidence: ['Hunter lookup skipped because its monthly budget is exhausted.'], observedAt: now });
-    } else try {
-      const response = await fetch(`https://api.hunter.io/v2/domain-search?domain=${encodeURIComponent(domain)}&api_key=${encodeURIComponent(hunterKey!)}`);
-      const payload = await readJson(response);
-      settleReservation(reservation, 1);
-      recordProviderResponse('hunter', response.status);
-      const emails = Array.isArray(payload?.data?.emails) ? payload.data.emails : [];
-      const candidate = emails.find((item: any) => typeof item?.value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.value));
-      email = candidate?.value?.toLowerCase() || null;
-      records.push({ provider: 'hunter', status: response.ok ? 'completed' : 'failed', email, evidence: email ? [`Hunter returned a public email for the confirmed domain ${domain}.`] : [`Hunter returned no usable public email for ${domain}.`], observedAt: now });
-    } catch (err: any) {
-      settleReservation(reservation, 0);
-      recordProviderFailure('hunter');
-      logger.warn({ domain, err: err?.message || String(err) }, '[ContactResearch] Hunter lookup failed');
-      records.push({ provider: 'hunter', status: 'failed', email: null, evidence: ['Hunter lookup failed; no email was inferred.'], observedAt: now });
-    }
-    }
-  }
-
-  const veriphoneKey = process.env.VERIPHONE_API_KEY?.trim();
-  let phoneValid: boolean | null = null;
-  let phoneNormalized: string | null = lead.contactVerification?.phoneNormalized || null;
-  if (phone && usable(veriphoneKey)) {
-    if (providerCircuitOpen('veriphone')) {
-      records.push({ provider: 'veriphone', status: 'skipped', phoneValid: null, phoneNormalized, evidence: ['Veriphone temporarily skipped because its provider circuit is open after repeated failures.'], observedAt: now });
-    } else {
-    const reservation = tryReserve('veriphone', 1);
-    if (!reservation) {
-      records.push({ provider: 'veriphone', status: 'skipped', phoneValid: null, phoneNormalized, evidence: ['Veriphone lookup skipped because its monthly budget is exhausted.'], observedAt: now });
-    } else try {
-      const response = await fetch(`https://api.veriphone.io/v3/verify?phone=${encodeURIComponent(phone)}&mode=static`, {
-        headers: { Authorization: `Bearer ${veriphoneKey}` },
-      });
-      const payload = await readJson(response);
-      const verified = response.ok && String(payload?.status || '').toLowerCase() === 'success';
-      settleReservation(reservation, verified ? 1 : 0);
-      recordProviderResponse('veriphone', response.status);
-      phoneValid = typeof payload?.phone_valid === 'boolean' ? payload.phone_valid : null;
-      phoneNormalized = typeof payload?.e164 === 'string' ? payload.e164 : phoneNormalized;
-      const rawType = String(payload?.phone_type || '').toLowerCase();
-      const phoneLineType = rawType === 'mobile' ? 'mobile' : rawType === 'fixed_line' || rawType === 'landline' ? 'landline' : rawType === 'voip' ? 'voip' : 'unknown';
-      records.push({ provider: 'veriphone', status: verified ? 'completed' : 'failed', phoneValid, phoneNormalized, carrier: payload?.carrier || null, phoneLineType, evidence: verified
-        ? [`Veriphone classified the number as ${phoneValid ? 'valid' : 'invalid'} with line type ${phoneLineType}. This does not prove current reachability or WhatsApp membership.`]
-        : [`Veriphone did not complete verification: ${payload?.message || 'provider error'}.`], observedAt: now });
-    } catch (err: any) {
-      settleReservation(reservation, 0);
-      recordProviderFailure('veriphone');
-      logger.warn({ phone, err: err?.message || String(err) }, '[ContactResearch] Veriphone lookup failed');
-      records.push({ provider: 'veriphone', status: 'failed', phoneValid: null, phoneNormalized, evidence: ['Veriphone lookup failed; phone validity and reachability remain unknown.'], observedAt: now });
-    }
-    }
-  }
+  };
 
   const zeroBounceKey = process.env.ZEROBOUNCE_API_KEY?.trim();
-  if (email && usable(zeroBounceKey)) {
-    if (providerCircuitOpen('zerobounce')) {
-      records.push({ provider: 'zerobounce', status: 'skipped', email, emailStatus: 'unknown', evidence: ['ZeroBounce temporarily skipped because its provider circuit is open after repeated failures.'], observedAt: now });
-    } else {
-    const reservation = tryReserve('zerobounce', 1);
-    if (!reservation) {
-      records.push({ provider: 'zerobounce', status: 'skipped', email, emailStatus: 'unknown', evidence: ['Email validation skipped because its monthly budget is exhausted.'], observedAt: now });
-    } else try {
-      const response = await fetch(`https://api.zerobounce.net/v2/validate?api_key=${encodeURIComponent(zeroBounceKey!)}&email=${encodeURIComponent(email)}`);
+  const checkEmail = async (address: string): Promise<EmailStatus> => {
+    if (!usable(zeroBounceKey)) return 'unknown';
+    return (await lookup<EmailStatus>('zerobounce', async () => {
+      const response = await fetch(`https://api.zerobounce.net/v2/validate?${new URLSearchParams({ api_key: zeroBounceKey!, email: address })}`, { signal: AbortSignal.timeout(30_000) });
       const payload = await readJson(response);
-      settleReservation(reservation, 1);
-      recordProviderResponse('zerobounce', response.status);
-      const status = String(payload?.status || '').toLowerCase();
-      emailStatus = status === 'valid' ? 'valid' : status === 'catch-all' ? 'catch_all' : status === 'do_not_mail' || status === 'spamtrap' ? 'invalid' : status === 'abuse' ? 'disposable' : 'unknown';
-      records.push({ provider: 'zerobounce', status: response.ok ? 'completed' : 'failed', email, emailStatus, evidence: [`Email validation returned status: ${status || 'unknown'}.`], observedAt: now });
-    } catch (err: any) {
-      settleReservation(reservation, 0);
-      recordProviderFailure('zerobounce');
-      logger.warn({ email, err: err?.message || String(err) }, '[ContactResearch] ZeroBounce validation failed');
-      records.push({ provider: 'zerobounce', status: 'failed', email, emailStatus: 'unknown', evidence: ['Email validation failed; deliverability remains unknown.'], observedAt: now });
-    }
-    }
+      assertAnswered('zerobounce', response, payload);
+      if (payload?.error || !payload?.status) {
+        // A bad key or an empty account answers 200 with an error field.
+        pauseProvider('zerobounce', 60 * 60_000, 'Key rejected or out of credits');
+        throw new LookupFailed(String(payload?.error || 'empty answer').slice(0, 160));
+      }
+      const status = String(payload.status).toLowerCase();
+      const subStatus = String(payload.sub_status || '').toLowerCase();
+      const mapped = mapZeroBounceStatus(status, subStatus);
+      // "unknown" answers are free at ZeroBounce.
+      return { value: mapped, units: mapped === 'unknown' ? 0 : 1, record: { email: address, emailStatus: mapped, evidence: [`Email check returned ${status}${subStatus ? ` (${subStatus})` : ''}.`] } };
+    })) || 'unknown';
+  };
+
+  const isBad = (status: ContactResearchResult['emailStatus']) => status === 'invalid' || status === 'disposable';
+
+  // 1. The address published by the business itself is the best evidence.
+  if (email) emailStatus = await checkEmail(email);
+
+  // 2. Hunter, when the site published none or the published one is dead.
+  const adopt = async (found: { email: string; status: EmailStatus } | null) => {
+    if (!found || found.email === email) return;
+    const status = found.status === 'unknown' ? await checkEmail(found.email) : found.status;
+    if (email && isBad(status)) return;
+    email = found.email;
+    emailStatus = status;
+  };
+  const hunterKey = process.env.HUNTER_API_KEY?.trim();
+  if ((!email || isBad(emailStatus)) && domain && usable(hunterKey)) {
+    await adopt(await lookup('hunter', async () => {
+      const response = await fetch(`https://api.hunter.io/v2/domain-search?${new URLSearchParams({ domain: domain!, limit: '10', api_key: hunterKey! })}`, { signal: AbortSignal.timeout(20_000) });
+      const payload = await readJson(response);
+      assertAnswered('hunter', response, payload);
+      const emails = Array.isArray(payload?.data?.emails) ? payload.data.emails : [];
+      const best = pickHunterEmail(emails, domain!);
+      return { value: best, units: emails.length ? 1 : 0, record: { email: best?.email || null, emailStatus: best?.status || null, evidence: [best ? `Hunter lists this address for ${domain}.` : `Hunter has no usable address for ${domain}.`] } };
+    }));
   }
 
+  // 3. Snov last: its API needs a paid plan, and the search is slower.
+  const snovUserId = (process.env.SNOV_API_USER_ID || process.env.SNOV_API_KEY)?.trim();
+  const snovSecret = (process.env.SNOV_API_SECRET || process.env.SNOV_USER_SECRET)?.trim();
+  if ((!email || isBad(emailStatus)) && domain && usable(snovUserId) && usable(snovSecret)) {
+    await adopt(await lookup('snov', async () => {
+      const found = await findSnovDomainEmail(domain!, snovUserId!, snovSecret!);
+      if (!found.completed) throw new Error('Snov domain search did not finish in time');
+      recordProviderResponse('snov', 200);
+      return { value: found.email ? { email: found.email, status: found.emailStatus } : null, units: 1, record: { email: found.email, emailStatus: found.email ? found.emailStatus : null, evidence: [found.email ? `Snov.io lists this address for ${domain}.` : `Snov.io has no usable address for ${domain}.`] } };
+    }));
+  }
+
+  let phoneValid: boolean | null = null;
+  let phoneNormalized: string | null = lead.contactVerification?.phoneNormalized || null;
+  let phoneLineType: ContactResearchResult['phoneLineType'] = null;
+  const veriphoneKey = process.env.VERIPHONE_API_KEY?.trim();
+  if (phone && usable(veriphoneKey)) {
+    const checked = await lookup('veriphone', async () => {
+      const response = await fetch(`https://api.veriphone.io/v3/verify?${new URLSearchParams({ phone, mode: 'static' })}`, {
+        headers: { Authorization: `Bearer ${veriphoneKey}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const payload = await readJson(response);
+      assertAnswered('veriphone', response, payload);
+      if (String(payload?.status || '').toLowerCase() !== 'success') throw new LookupFailed(String(payload?.message || 'provider error').slice(0, 160));
+      const rawType = String(payload.phone_type || '').toLowerCase();
+      const lineType = rawType === 'mobile' ? 'mobile' as const : rawType === 'fixed_line' || rawType === 'landline' ? 'landline' as const : rawType === 'voip' ? 'voip' as const : 'unknown' as const;
+      const valid = typeof payload.phone_valid === 'boolean' ? payload.phone_valid : null;
+      const e164 = typeof payload.e164 === 'string' && payload.e164 ? payload.e164 : phoneNormalized;
+      return { value: { valid, e164, lineType }, units: 1, record: { phoneValid: valid, phoneNormalized: e164, carrier: payload.carrier || null, phoneLineType: lineType, evidence: [`Veriphone: number is ${valid ? 'valid' : 'not valid'}, line type ${lineType}. This does not prove that anyone answers it or that it has WhatsApp.`] } };
+    });
+    if (checked) ({ valid: phoneValid, e164: phoneNormalized, lineType: phoneLineType } = checked);
+  }
+
+  // Twilio charges per lookup, so it only settles what Veriphone left open.
   const twilioSid = process.env.TWILIO_ACCOUNT_SID?.trim();
   const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
-  // Do not send a locally formatted number to Twilio when the lead's country
-  // cannot be inferred. An international number with an explicit '+' is safe;
-  // an ambiguous national number is not.
-  if (phone && usable(twilioSid) && usable(twilioToken)) {
-    if (providerCircuitOpen('twilio')) {
-      records.push({ provider: 'twilio', status: 'skipped', phoneLineType: 'unknown', evidence: ['Twilio temporarily skipped because its provider circuit is open after repeated failures.'], observedAt: now });
-    } else {
-    const reservation = tryReserve('twilio', 1);
-    if (!reservation) {
-      records.push({ provider: 'twilio', status: 'skipped', phoneLineType: 'unknown', evidence: ['Phone lookup skipped because its monthly budget is exhausted.'], observedAt: now });
-    } else try {
+  const phoneSettled = phoneValid === false || (phoneLineType && phoneLineType !== 'unknown');
+  if (phone && !phoneSettled && usable(twilioSid) && usable(twilioToken)) {
+    const lineType = await lookup('twilio', async () => {
       const auth = Buffer.from(`${twilioSid}:${twilioToken}`).toString('base64');
-      const response = await fetch(`https://lookups.twilio.com/v2/PhoneNumbers/${encodeURIComponent(phone)}?Fields=line_type_intelligence`, { headers: { Authorization: `Basic ${auth}` } });
+      const response = await fetch(`https://lookups.twilio.com/v2/PhoneNumbers/${encodeURIComponent(phone)}?Fields=line_type_intelligence`, { headers: { Authorization: `Basic ${auth}` }, signal: AbortSignal.timeout(15_000) });
       const payload = await readJson(response);
-      settleReservation(reservation, 1);
-      recordProviderResponse('twilio', response.status);
+      assertAnswered('twilio', response, payload);
       const type = String(payload?.line_type_intelligence?.type || '').toLowerCase();
-      const phoneLineType = type.includes('mobile') ? 'mobile' : type.includes('landline') ? 'landline' : type.includes('voip') ? 'voip' : 'unknown';
-      records.push({ provider: 'twilio', status: response.ok ? 'completed' : 'failed', phoneLineType, evidence: [`Twilio line-type lookup returned: ${phoneLineType}. This does not prove WhatsApp availability or human reachability.`], observedAt: now });
-    } catch (err: any) {
-      settleReservation(reservation, 0);
-      recordProviderFailure('twilio');
-      logger.warn({ phone, err: err?.message || String(err) }, '[ContactResearch] Twilio lookup failed');
-      records.push({ provider: 'twilio', status: 'failed', phoneLineType: 'unknown', evidence: ['Phone line-type lookup failed; reachability remains unknown.'], observedAt: now });
-    }
-    }
+      const value = type.includes('mobile') ? 'mobile' as const : type.includes('landline') ? 'landline' as const : type.includes('voip') ? 'voip' as const : 'unknown' as const;
+      return { value, units: 1, record: { phoneLineType: value, evidence: [`Twilio: line type ${value}. This does not prove WhatsApp or that anyone answers it.`] } };
+    });
+    phoneLineType = lineType || phoneLineType;
   }
 
-  const result = { email, emailStatus, phoneValid, phoneNormalized, phoneLineType: records.find((record) => record.provider === 'veriphone')?.phoneLineType || records.find((record) => record.provider === 'twilio')?.phoneLineType || null, records };
-  setCachedContactResearch(cacheKey, result);
+  const result: ContactResearchResult = { email, emailStatus, phoneValid, phoneNormalized, phoneLineType, records };
+  // Failed lookups should be tried again next time, not remembered for two days.
+  if (!records.some((record) => record.status === 'failed')) setCachedContactResearch(cacheKey, result);
   return result;
 }

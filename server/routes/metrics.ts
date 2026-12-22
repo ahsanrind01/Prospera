@@ -1,3 +1,4 @@
+import { getServiceStatus } from '../../lib/telemetry/serviceStatus';
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
 import { logger } from '../../lib/core/logger';
@@ -80,7 +81,7 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
 metricsRouter.get('/providers/health', requireAdminAuth, async (_req: Request, res: Response) => {
   try {
     const telemetry = await db.listAgentTelemetry();
-    res.json({ generatedAt: new Date().toISOString(), reliability: buildProviderReliabilityMetrics(telemetry), circuits: getProviderCircuitSnapshot(), note: 'Telemetry-backed reliability is independent from budget usage. Providers without recorded attempts are omitted.' });
+    res.json({ generatedAt: new Date().toISOString(), reliability: buildProviderReliabilityMetrics(telemetry), circuits: getProviderCircuitSnapshot(), ...getServiceStatus(), note: 'Telemetry-backed reliability is independent from budget usage. Providers without recorded attempts are omitted.' });
   } catch (error: any) {
     res.status(500).json({ error: error?.message || 'Provider health unavailable' });
   }

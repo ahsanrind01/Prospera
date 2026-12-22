@@ -1,6 +1,7 @@
 import type { SearchProviderName } from '../../../src/types';
 import { logger } from '../../../lib/core/logger';
 import { settleReservation, tryReserve } from '../../../lib/budget/providerBudgetTracker';
+import { providerCircuitOpen, recordKeyOrPlanProblem, recordProviderResponse } from '../../../lib/budget/providerCircuitBreaker';
 
 export interface WebsitePageEvidence {
   url: string;
@@ -91,6 +92,7 @@ async function firecrawlScrape(apiKey: string, url: string, signal: AbortSignal)
       timeout: 15000,
     }),
   });
+  if (!recordKeyOrPlanProblem('firecrawl', response.status)) recordProviderResponse('firecrawl', response.status);
   if (!response.ok) {
     logger.warn({ url, status: response.status }, '[Firecrawl] Website scrape returned non-200');
     return null;
@@ -102,7 +104,7 @@ async function firecrawlScrape(apiKey: string, url: string, signal: AbortSignal)
 export async function crawlWebsiteWithFirecrawl(websiteUrl: string): Promise<FirecrawlWebsiteResult | null> {
   const apiKey = process.env.FIRECRAWL_API_KEY?.trim();
   const enabled = process.env.FIRECRAWL_ENRICHMENT_ENABLED !== 'false';
-  if (!enabled || !usableKey(apiKey)) return null;
+  if (!enabled || !usableKey(apiKey) || providerCircuitOpen('firecrawl')) return null;
 
   const maxPages = Math.max(1, Math.min(Number(process.env.FIRECRAWL_ENRICHMENT_MAX_PAGES || 4), 6));
   const reservation = tryReserve('firecrawl', maxPages);

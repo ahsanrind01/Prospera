@@ -84,7 +84,8 @@ export function getModelChain(
       else if (process.env.LLM_FALLBACK_ENABLED === 'true') chain.push({ provider: 'openai', model: process.env.OPENAI_FALLBACK_MODEL?.trim() || 'gpt-4o-mini' });
     }
   }
-  return chain;
+  // Benchmarks must not mix answers from different models.
+  return process.env.LLM_SINGLE_MODEL === 'true' ? chain.slice(0, 1) : chain;
 }
 
 /** First choice per tier, for display and older callers. */

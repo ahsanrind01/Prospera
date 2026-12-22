@@ -22,16 +22,16 @@ function cap(provider: MeteredProvider): number {
     browserless: 1000,
     // These are optional final-mile providers. A key is still required, and
     // the lead score gate in contactResearch.ts prevents broad usage.
-    hunter: 100,
+    hunter: 50,
     snov: 100,
     zerobounce: 100,
     twilio: 100,
-    veriphone: 100,
+    veriphone: 1000,
     lobstr: 100,
     // New signal-harvest external providers. Ceilings are monthly call counts
-    // sized conservatively so the free credits (Places ~$200/mo, PSI free tier,
+    // sized conservatively so the free allowances (Places 1,000 calls a month, PSI free tier,
     // WhoisXML free tier) cannot be overrun. Override with *_MONTHLY_CREDIT_CAP.
-    places: 5000,
+    places: 1000,
     pagespeed: 10000,
     whoisxml: 500,
   };
@@ -75,15 +75,18 @@ export function isProviderConfigured(provider: MeteredProvider): boolean {
     return keys.some((k) => isUsableToken(process.env[k]));
   }
 
-  const envMap: Record<Exclude<MeteredProvider, 'browserless'>, string[]> = {
+  // These need two values; one alone cannot make a request.
+  const has = (...names: string[]) => names.some((name) => isUsableToken(process.env[name]));
+  if (provider === 'snov') return has('SNOV_API_USER_ID', 'SNOV_API_KEY') && has('SNOV_API_SECRET', 'SNOV_USER_SECRET');
+  if (provider === 'twilio') return has('TWILIO_ACCOUNT_SID') && has('TWILIO_AUTH_TOKEN');
+  if (provider === 'pagespeed') return has('PAGESPEED_API_KEY') || (process.env.PAGESPEED_INSIGHTS_ENABLED === 'true' && has('PAGESPEED_INSIGHTS_API_KEY'));
+
+  const envMap: Record<Exclude<MeteredProvider, 'browserless' | 'snov' | 'twilio' | 'pagespeed'>, string[]> = {
     tavily: ['TAVILY_API_KEY'],
     firecrawl: ['FIRECRAWL_API_KEY'],
     serpapi: ['SERPAPI_KEY', 'SERPAPI_API_KEY'],
-    pagespeed: ['PAGESPEED_API_KEY', 'PAGESPEED_INSIGHTS_API_KEY', 'GOOGLE_API_KEY'],
     hunter: ['HUNTER_API_KEY'],
-    snov: ['SNOV_API_KEY', 'SNOV_API_USER_ID'],
     zerobounce: ['ZEROBOUNCE_API_KEY'],
-    twilio: ['TWILIO_AUTH_TOKEN', 'TWILIO_API_KEY'],
     veriphone: ['VERIPHONE_API_KEY'],
     lobstr: ['LOBSTR_API_KEY'],
     places: ['GOOGLE_PLACES_API_KEY', 'GOOGLE_MAPS_API_KEY'],

@@ -13,6 +13,8 @@ export const ALLOWED_DERIVED_FROM_METRICS = new Set<string>([
   'wa_link_in_bio', 'no_website_or_dead', 'missing_response_badge',
   'demo_viewed', 'demo_engaged', 'demo_booking_intent',
   // Deterministic computations & audits
+  'googleRating',
+  'googleReviewCount',
   'reviewsNeededForTarget',
   'cohortBenchmark',
   'websiteAuditScore',
@@ -79,7 +81,7 @@ export function validateProofFacts(
     // harvest. Only the named deterministic computations are valid without a
     // corresponding signal row.
     const isDeterministic = new Set([
-      'reviewsNeededForTarget', 'cohortBenchmark', 'websiteAuditScore',
+      'googleRating', 'googleReviewCount', 'reviewsNeededForTarget', 'cohortBenchmark', 'websiteAuditScore',
       'pageSpeed', 'adLibraryActiveCount', 'responseRate', 'daysSinceLastReview',
       'unansweredReviewCount', 'sentimentDistribution', 'estimatedLostRevenue',
       'estimatedLostInquiries', 'leadScore', 'monthlyBookingPotential',

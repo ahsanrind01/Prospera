@@ -8,6 +8,7 @@ import {
   RawLeadData,
   RunRecord,
 } from '../src/types';
+import { aiUnavailableUntil } from '../lib/telemetry/serviceStatus';
 import { activeExecutingRunIds, emitTrace, flushTraceWrites } from './telemetryEvents';
 import { discoverAndQualifyCandidates } from './candidateDiscovery';
 import { processCandidateWork, LeadProcessingState } from './leadProcessor';
@@ -272,6 +273,22 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
       while (true) {
         const candidateIndex = nextCandidateIndex++;
         if (candidateIndex >= freshCandidates.length) return;
+        const aiBackAt = aiUnavailableUntil();
+        if (aiBackAt) {
+          // Without AI a lead would be saved half-checked. Left unsaved, the
+          // next search for this market finds it again.
+          const left = freshCandidates.length - candidateIndex;
+          nextCandidateIndex = freshCandidates.length;
+          state.heldCount += left;
+          emitTrace({
+            runId,
+            agent: 'human_gate',
+            status: 'info',
+            message: `Stopped with ${left} lead(s) not checked: every AI model has reached its limit. Search again after ${aiBackAt}.`,
+            data: { stage: 'ai_quota', notChecked: left, readyAt: aiBackAt },
+          });
+          return;
+        }
         await processCandidate(freshCandidates[candidateIndex], candidateIndex);
       }
     };

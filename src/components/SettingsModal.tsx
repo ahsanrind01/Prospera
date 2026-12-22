@@ -289,21 +289,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span className="text-[12px] text-[#736B60] block">{configStatus?.persistenceMode === 'postgresql' ? 'PostgreSQL' : 'Leads are lost when the server restarts'}</span>
               </div>
 
-              {[
-                ['Browserless', 'hasBrowserlessKey'],
-                ['Firecrawl', 'hasFirecrawlKey'],
-                ['Tavily', 'hasTavilyKey'],
-                ['SerpAPI', 'hasSerpApiKey'],
-              ].map(([label, key]) => (
-                <div key={label} className="p-3.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] space-y-1.5">
-                  <span className="text-[11px] text-[#857C70] block">{label}</span>
-                  <span className={`${configStatus?.[key] ? 'text-[#5B7F63]' : 'text-[#A8763F]'} font-medium flex items-center gap-1`}>
-                    {configStatus?.[key] ? <><Check className="h-3.5 w-3.5" /> Connected</> : <><AlertCircle className="h-3.5 w-3.5" /> Not set</>}
-                  </span>
-                  <span className="text-[12px] text-[#736B60] block">Optional</span>
-                </div>
-              ))}
-
               <div className="p-3.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] space-y-1.5">
                 <span className="text-[11px] text-[#857C70] block">Social pages</span>
                 <span className={`${configStatus?.instaloaderEnabled || configStatus?.apifySocialEnrichmentEnabled ? 'text-[#5B7F63]' : 'text-[#A8763F]'} font-medium flex items-center gap-1`}>
@@ -312,6 +297,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span className="text-[12px] text-[#736B60] block">Optional</span>
               </div>
             </div>
+
+            {(providerHealth?.warnings || []).length > 0 && (
+              <ul className="rounded-xl border border-[#EAD9BD] dark:border-[#5a4520] bg-[#FBF5EA] dark:bg-[#2b2111] p-3 space-y-1.5 text-[12px] text-[#7A5527] dark:text-[#e3b341]">
+                {providerHealth.warnings.map((warning: string) => <li key={warning} className="break-words">{warning}</li>)}
+              </ul>
+            )}
+
+            {(providerHealth?.services || []).length > 0 && (
+              <div className="space-y-2 text-[12px]">
+                <p className="text-[#736B60]">Who does each job. The first one is tried first; the next one is used when it cannot answer.</p>
+                <div className="divide-y divide-[#F0EBE0] dark:divide-[#30363d] rounded-xl border border-[#F0EBE0]">
+                  {providerHealth.services.map((group: any) => (
+                    <div key={group.job} className="p-3 sm:grid sm:grid-cols-[9.5rem_1fr] sm:gap-3">
+                      <span className="block font-medium text-[#58524A] mb-1 sm:mb-0">{group.job}</span>
+                      <ol className="space-y-1">
+                        {group.steps.map((step: any, index: number) => (
+                          <li key={step.name} className="flex items-baseline justify-between gap-3">
+                            <span className={step.state === 'not_set' ? 'text-[#857C70]' : 'text-[#2C2924]'}>{index + 1}. {step.name}</span>
+                            <span className={`shrink-0 text-right ${step.state === 'ready' ? 'text-[#5B7F63]' : step.state === 'not_set' ? 'text-[#857C70]' : 'text-[#A8763F]'}`}>
+                              {{ ready: 'Ready', paused: 'Paused', used_up: 'Used up', not_set: 'No key', not_installed: 'Not installed' }[step.state as string]}{step.detail ? ` · ${step.detail}` : ''}
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Agent Pipeline Breakdown */}

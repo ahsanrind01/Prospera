@@ -362,7 +362,7 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
       leadName: `${category} in ${city}`,
       agent: 'finder',
       status: 'info',
-      message: `Apify Maps: ${apifyRowsWithEmail}/${apifyRowsTotal} rows carry a published email. Set includeContacts if this is < 25%.`,
+      message: `Apify Maps: ${apifyRowsWithEmail}/${apifyRowsTotal} places came with an email. Emails for the rest are looked up on their websites.`,
       data: {
         apifyRowsTotal,
         apifyRowsWithEmail,
