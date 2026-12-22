@@ -5,7 +5,6 @@ import { LiveTraceFeed } from './components/LiveTraceFeed';
 import { DisagreementShowcase } from './components/DisagreementShowcase';
 import { LeadBoard } from './components/LeadBoard';
 import { BulkPreflightDialog, BulkResultReportDialog, BulkResultItem } from './components/BulkActionModals';
-import { LeadDetailErrorBoundary } from './components/LeadDetailErrorBoundary';
 const LeadDetailModal = lazy(() => import('./components/LeadDetailModal').then((module) => ({ default: module.LeadDetailModal })));
 const SalesDashboardModal = lazy(() => import('./components/SalesDashboardModal').then((module) => ({ default: module.SalesDashboardModal })));
 const PipelineDataFlowModal = lazy(() => import('./components/PipelineDataFlowModal').then((module) => ({ default: module.PipelineDataFlowModal })));
@@ -1227,8 +1226,6 @@ export default function App() {
 
       {/* Lead Detail & Agent Audit Trail Modal with Queue Navigation */}
       <Suspense fallback={null}>
-        <div key={selectedLeadId || 'no-lead'}>
-        <LeadDetailErrorBoundary onClose={handleCloseLeadDetail}>
           <LeadDetailModal
             lead={selectedLead}
             isOpen={isDetailOpen}
@@ -1243,8 +1240,6 @@ export default function App() {
             leadsQueue={activeFilteredLeads}
             onNavigateLead={handleSelectLead}
           />
-        </LeadDetailErrorBoundary>
-        </div>
 
       {/* Sales Analytics Dashboard Modal */}
         <SalesDashboardModal

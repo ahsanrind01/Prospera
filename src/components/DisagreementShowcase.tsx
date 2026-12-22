@@ -87,7 +87,7 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
     if (openFolders[group.dateKey] !== undefined) {
       return openFolders[group.dateKey];
     }
-    return group.isToday;
+    return group.dateKey === dateGroups[0]?.dateKey;
   };
 
   const toggleFolder = (dateKey: string, isCurrentlyOpen: boolean) => {
@@ -98,7 +98,13 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
   };
 
   if (disagreedLeads.length === 0) {
-    return null;
+    if (compact) return null;
+    return (
+      <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-10 text-center" id="disagreement-showcase-panel">
+        <p className="text-[14px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">No scores were changed</p>
+        <p className="mt-1 text-[12.5px] text-[#736B60] dark:text-[#8b949e]">Every score is checked a second time. A lead shows up here when the second check gives it a different score.</p>
+      </div>
+    );
   }
 
   return (
@@ -112,23 +118,21 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className={`${compact ? 'text-[15px]' : 'text-[16px]'} font-serif font-medium text-[#2C2924] dark:text-[#f0f6fc]`}>
-                Second opinion worth a look
+                Leads that were re-scored
               </h3>
               <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff]">
                 {disagreedLeads.length} {disagreedLeads.length === 1 ? 'lead' : 'leads'}
               </span>
             </div>
-            {!compact && (
-              <p className="text-[13px] text-[#736B60] dark:text-[#8b949e] mt-1">
-                A second, more skeptical pass revised the score on these leads. Organized by discovery date folders.
-              </p>
-            )}
+            <p className="text-[13px] text-[#736B60] dark:text-[#8b949e] mt-1">
+                Every score is checked a second time. These are the leads where the second check gave a different score.
+            </p>
           </div>
         </div>
       </div>
 
       {/* Scrollable Container with Organized Date Folders */}
-      <div className="max-h-[580px] overflow-y-auto pr-1 space-y-4 custom-scrollbar">
+      <div className="space-y-4">
         {dateGroups.map((group) => {
           const open = isFolderOpen(group);
 
@@ -140,6 +144,7 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
               {/* Date Folder Header */}
               <button
                 type="button"
+                aria-expanded={open}
                 onClick={() => toggleFolder(group.dateKey, open)}
                 className="w-full px-4 py-3.5 flex items-center justify-between bg-[#F7F4EE] dark:bg-[#1e242c] hover:bg-[#F0ECE4] dark:hover:bg-[#262c36] text-left transition-colors cursor-pointer border-b border-[#E6E0D4] dark:border-[#30363d]"
               >
@@ -155,17 +160,12 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                     <span className="text-[13.5px] font-medium text-[#2C2924] dark:text-[#f0f6fc]">
                       {group.displayLabel}
                     </span>
-                    {group.isToday && (
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.16)] text-[#4B6B53] dark:text-[#7ee787]">
-                        Active Today
-                      </span>
-                    )}
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2">
                   <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-medium px-2 py-0.5 rounded-full bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d]">
-                    {group.leads.length} {group.leads.length === 1 ? 'revision' : 'revisions'}
+                    {group.leads.length} {group.leads.length === 1 ? 'lead' : 'leads'}
                   </span>
                   {open ? (
                     <ChevronDown className="h-4 w-4 text-[#736B60] dark:text-[#8b949e]" />
@@ -179,7 +179,7 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
               {open && (
                 <div className="p-4 space-y-3.5 bg-[#FAF8F4] dark:bg-[#11161d]">
                   {group.leads.map((lead) => {
-                    const initialScore = lead.scoring?.score ?? 50;
+                    const initialScore = lead.scoring?.score ?? 0;
                     const adjustedScore = lead.arbiter?.adjustedScore ?? lead.finalScore ?? initialScore;
                     const delta = adjustedScore - initialScore;
 
@@ -207,7 +207,7 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                             onClick={() => onSelectLead(lead.id)}
                             className="inline-flex items-center gap-1.5 text-[12px] text-[#7A6683] dark:text-[#d2a8ff] hover:text-[#5c4a63] dark:hover:text-white bg-[#FAF8F4] dark:bg-[#21262d] hover:bg-[#F0ECE4] dark:hover:bg-[#262c36] px-3 py-1 rounded-full border border-[#E6E0D4] dark:border-[#30363d] transition-colors cursor-pointer shrink-0"
                           >
-                            <span>See full review</span>
+                            <span>Open lead</span>
                             <ArrowUpRight className="h-3 w-3" />
                           </button>
                         </div>
@@ -219,10 +219,10 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                             <div className="flex items-center justify-between">
                               <span className="text-[12px] font-medium text-[#A8763F] dark:text-[#e3b341] flex items-center gap-1.5">
                                 <Sparkles className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                                <span>First pass</span>
+                                <span>First score</span>
                                 {lead.scoring?.evidenceConfidence !== undefined && (
                                   <span className="text-[11px] text-[#857C70] dark:text-[#8b949e] font-normal">
-                                    ({lead.scoring.evidenceConfidence}% conf.)
+                                    (evidence {lead.scoring.evidenceConfidence}/100)
                                   </span>
                                 )}
                               </span>
@@ -231,7 +231,7 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                               </span>
                             </div>
                             <p className="text-[12px] text-[#58524A] dark:text-[#c9d1d9] italic line-clamp-2 leading-relaxed break-words">
-                              {lead.scoring?.reasoning || 'Evaluated the commercial opportunity.'}
+                              {lead.scoring?.reasoning || 'No reason was saved.'}
                             </p>
                           </div>
 
@@ -258,14 +258,14 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                             <div className="flex items-center justify-between">
                               <span className="text-[12px] font-medium text-[#7A6683] dark:text-[#d2a8ff] flex items-center gap-1.5">
                                 <ShieldCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-                                <span>Second, skeptical pass</span>
+                                <span>Second check</span>
                               </span>
                               <span className="text-[12px] font-semibold text-[#7A6683] dark:text-[#d2a8ff]">
                                 {adjustedScore}/100
                               </span>
                             </div>
                             <p className="text-[12px] text-[#58524A] dark:text-[#f0f6fc] line-clamp-2 leading-relaxed break-words">
-                              {lead.arbiter?.reasoning || 'Revised the score after weighing risk factors.'}
+                              {lead.arbiter?.reasoning || 'No reason was saved.'}
                             </p>
                           </div>
                         </div>

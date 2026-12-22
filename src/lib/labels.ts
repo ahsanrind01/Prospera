@@ -134,3 +134,15 @@ export function approvalBlocker(lead: LeadRecord): string | null {
   if (lead.raw?.contactVerification?.email === 'invalid') return 'The email address is not valid, so the draft cannot be approved.';
   return null;
 }
+
+/** Shows any stored value as readable text instead of raw JSON. */
+export function formatValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return 'None';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'string') return /^[a-z0-9]+(_[a-z0-9]+)+$/.test(value) ? humanize(value) : value;
+  if (typeof value === 'number') return String(value);
+  if (Array.isArray(value)) return value.map(formatValue).join(', ') || 'None';
+  return Object.entries(value as Record<string, unknown>)
+    .map(([key, entry]) => `${humanize(key.replace(/([A-Z])/g, ' $1').toLowerCase())}: ${formatValue(entry)}`)
+    .join(' · ');
+}
