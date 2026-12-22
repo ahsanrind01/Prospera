@@ -701,6 +701,7 @@ export interface CompetitiveContext {
 }
 
 export interface EnrichmentOutput {
+  researchOnly?: boolean;
   // Existing fields for 100% backward compatibility
   hasWebsite: boolean;
   websiteQuality: WebsiteQuality;
@@ -750,6 +751,9 @@ export interface EnrichmentOutput {
     provider: 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | 'tavily' | 'firecrawl';
     status: 'completed' | 'skipped' | 'failed';
     email?: string | null;
+    rawStatus?: string;
+    subStatus?: string;
+    expiresAt?: string;
     emailStatus?: 'unknown' | 'valid' | 'invalid' | 'catch_all' | 'disposable' | null;
     phoneValid?: boolean | null;
     phoneNormalized?: string | null;
@@ -1360,6 +1364,8 @@ export interface OutreachTouch {
 }
 
 export interface DraftingOutput {
+  recipient?: string;
+  reviewEvidence?: { observation: string; sourceUrl: string; role: string; confirmedAt: string };
   channel: OutreachChannel;
   sequence: {
     touch1: OutreachTouch;
@@ -1583,6 +1589,8 @@ export interface DiscoveryCell {
 }
 
 export interface RunRecord {
+  researchOnly?: boolean;
+  minQualifyingScore?: number;
   id: string;
   category: string;
   city: string;
@@ -1616,6 +1624,7 @@ export interface OrchestratorRunRequest {
   city: string;
   country: string;
   limit?: number;
+  researchOnly?: boolean;
   minQualifyingScore?: number;
   mode?: LeadGenMode;
   idempotencyKey?: string;

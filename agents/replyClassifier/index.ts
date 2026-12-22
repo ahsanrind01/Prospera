@@ -1,3 +1,5 @@
+import { markDoNotContact } from '../../server/services/outreach/suppressionAndOutcomeStore';
+import { normalizeEmail } from '../../src/lib/emailEvidence';
 import { randomUUID } from 'node:crypto';
 import { LLMClient } from '../../lib/core/llmClient';
 import { MODEL } from '../../lib/models';
@@ -42,20 +44,21 @@ const FAST_RULE_PATTERNS: Array<{
   pattern: RegExp;
   sentiment: 'positive' | 'neutral' | 'negative';
 }> = [
-  { category: 'unsubscribe', pattern: /\b(unsubscribe|remove me|stop emailing|opt out|take me off|do not email|do not contact|stop)\b/i, sentiment: 'negative' },
+  { category: 'unsubscribe', pattern: /\b(unsubscribe|remove me|band karo|mat bhejo|rok do|stop (?:emailing|contacting|sending|messaging|texting)|opt[ -]out|take me off|(?:do not|don't|never) (?:email|contact|message|call)|no thanks|no thank you)\b|^(?:please\s+)?stop[.!\s]*$/im, sentiment: 'negative' },
   { category: 'bounce_notification', pattern: /\b(550|554|user unknown|mailbox not found|no such user|address rejected|recipient address rejected|delivery failed|mailbox full|temporarily unavailable)\b/i, sentiment: 'negative' },
   { category: 'auto_reply', pattern: /\b(out of the office|out of office|auto-reply|automatic reply|on leave|maternity leave|annual leave|away from my desk)\b/i, sentiment: 'neutral' },
   { category: 'hostile', pattern: /\b(never contact|leave me alone|harassment|spam|screw off|go away)\b/i, sentiment: 'negative' },
   { category: 'not_interested', pattern: /\b(not interested|no thank you|no thanks|pass on this|we are not looking|not for us|not currently looking)\b/i, sentiment: 'negative' },
   { category: 'wrong_person', pattern: /\b(wrong person|no longer with|left the company|not the right person|not responsible for)\b/i, sentiment: 'neutral' },
-  { category: 'interested', pattern: /\b(demo|calendar link|schedule a call|book a time|hop on a call|speak next|call next|available at|let's chat|let's talk|set up a time|zoom|interested)\b/i, sentiment: 'positive' },
-  { category: 'question', pattern: /\b(more details|send over details|pricing|more info|more information|how much does|what does it cost|brochure|tell me more|send me details|send information|\?)\b/i, sentiment: 'positive' },
-  { category: 'referral', pattern: /\b(speak with|forwarded to|reach out to|contact my colleague|talk to our|head of|director of|manager is|forwarding this)\b/i, sentiment: 'neutral' },
   { category: 'not_now', pattern: /\b(reach back out|follow up in|next quarter|next month|check back later|busy right now|circle back)\b/i, sentiment: 'neutral' },
+  { category: 'not_interested', pattern: /already have .*demo|demo .*elsewhere/i, sentiment: 'negative' },
+  { category: 'interested', pattern: /\b((?:send|see|schedule|book|arrange|show|want|request) (?:me )?(?:your |a |the )?demo|calendar link|schedule a call|book a time|hop on a call|speak next|call next|available at|let's chat|let's talk|set up a time|zoom|interested)\b/i, sentiment: 'positive' },
+  { category: 'question', pattern: /\?|\b(more details|send over details|pricing|more info|more information|how much does|what does it cost|brochure|tell me more|send me details|send information)\b/i, sentiment: 'positive' },
+  { category: 'referral', pattern: /\b(speak with|forwarded to|reach out to|contact my colleague|talk to our|head of|director of|manager is|forwarding this)\b/i, sentiment: 'neutral' },
 ];
 
 export async function classifyInboundMessage(text: string): Promise<ReplyClassificationResult> {
-  const trimmed = (text || '').trim();
+  const trimmed = (text || '').split(/^(?:\s*>|On .+ wrote:|From:\s|--\s*$|-+\s*Original Message\s*-+)/im)[0].trim();
   if (!trimmed) {
     return {
       category: 'auto_reply',
@@ -163,9 +166,12 @@ export async function processInboundReply(input: {
   channel?: string;
   senderContact?: string | null;
 }): Promise<InboundReply> {
+  const matched = input.leadId ? await db.getLead(input.leadId) : null;
+  // Unmatched replies have a durable inbox record but no run for a trace FK.
+  input = { ...input, leadId: matched?.id || null, runId: matched?.runId || null };
   const classification = await classifyInboundMessage(input.messageText);
-  emitTrace({
-    runId: input.runId || undefined,
+  if (input.runId) emitTrace({
+    runId: input.runId,
     leadId: input.leadId || undefined,
     agent: 'human_gate',
     status: 'info',
@@ -177,7 +183,8 @@ export async function processInboundReply(input: {
   const slaDurationMs = CATEGORY_SLAS_MS[classification.category] || 0;
   const slaTargetAt = slaDurationMs > 0 ? new Date(now + slaDurationMs).toISOString() : null;
 
-  const requiresHumanReview = [
+  let requiresHumanReview = [
+    'bounce_notification',
     'interested',
     'question',
     'referral',
@@ -190,29 +197,29 @@ export async function processInboundReply(input: {
 
   // Execute immediate automated policies
   if (classification.category === 'unsubscribe' || classification.category === 'hostile') {
-    initialStatus = 'suppressed';
-    actionTaken = `Suppressed lead entity due to ${classification.category}`;
-    if (input.leadId) {
-      try {
-        const lead = await db.getLead(input.leadId);
-        const entityKey = lead?.raw?.website || lead?.placeId || input.senderContact || input.leadId;
-        if (entityKey) {
-          await db.setSuppression(entityKey, true, `Inbound reply: ${classification.category}`);
-        }
-        await db.updateLead(input.leadId, {
-          deliveryStatus: 'suppressed',
-          status: 'rejected',
-          rejectionReason: `Inbound reply classification: ${classification.category}`,
-        });
-      } catch (e: any) {
-        logger.error({ err: e?.message }, '[ReplyClassifier] Failed to suppress lead');
-      }
+    try {
+      const sender = input.senderContact?.trim();
+      const email = normalizeEmail(sender);
+      const phone = sender && /^\+?[\d\s()-]{7,}$/.test(sender) ? sender : null;
+      const reason = `Inbound reply: ${classification.category}`;
+      // Protect the sender independently of lead matching or state transitions.
+      if (email || phone) await markDoNotContact({ email, phone, reason });
+      const lead = matched;
+      if (lead) {
+        await markDoNotContact({ leadId: lead.id, website: lead.raw.website, phone: lead.raw.phone,
+          email: lead.enrichment?.detectedEmail || lead.raw.email, reason });
+        await db.updateLead(lead.id, { deliveryStatus: 'suppressed' });
+      } else if (!email && !phone) throw new Error('No recipient to suppress');
+      initialStatus = 'suppressed';
+      actionTaken = 'Suppression confirmed';
+    } catch (error) {
+      requiresHumanReview = true;
+      actionTaken = 'Urgent review required. Suppression could not be confirmed.';
+      logger.error({ error }, '[ReplyClassifier] Suppression failed');
     }
-  } else if (classification.category === 'auto_reply' || classification.category === 'bounce_notification') {
+  } else if (classification.category === 'auto_reply') {
     initialStatus = 'auto_handled';
-    actionTaken = classification.category === 'auto_reply'
-      ? `Auto-responder logged; follow-up paused until return${classification.returnDate ? ` (${classification.returnDate})` : ''}`
-      : 'Bounce notification logged; delivery retry/backoff required';
+    actionTaken = 'Auto-responder logged. Follow-up paused.';
   }
 
   const replyRecord: InboundReply = {
@@ -233,7 +240,7 @@ export async function processInboundReply(input: {
     handledAt: initialStatus === 'suppressed' || initialStatus === 'auto_handled' ? createdAt : null,
     actionTaken,
     notes: classification.suggestedAction,
-    urgency: classification.category === 'interested' ? 'now' : classification.category === 'question' || classification.category === 'referral' ? 'today' : classification.category === 'not_now' || classification.category === 'wrong_person' ? 'this_week' : null,
+    urgency: (requiresHumanReview && !slaTargetAt) || classification.category === 'interested' ? 'now' : classification.category === 'question' || classification.category === 'referral' ? 'today' : classification.category === 'not_now' || classification.category === 'wrong_person' ? 'this_week' : null,
     extractedFacts: { intent: classification.extractedIntent, returnDate: classification.returnDate || null },
     receivedAt: createdAt,
     respondedAt: null,
@@ -241,8 +248,8 @@ export async function processInboundReply(input: {
   };
 
   const saved = await db.saveInboundReply(replyRecord);
-  emitTrace({
-    runId: input.runId || undefined,
+  if (input.runId) emitTrace({
+    runId: input.runId,
     leadId: input.leadId || undefined,
     agent: 'human_gate',
     status: 'completed',

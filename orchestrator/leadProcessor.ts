@@ -1,9 +1,12 @@
 import { db } from '../server/db/database';
 import { containsPromptInjection, runEnrichmentAgent, assessContactVerification } from '../agents/enrichment';
+import { checkLeadSuppression } from '../server/services/outreach/suppressionAndOutcomeStore';
+import { safeFirstContact } from '../server/services/outreach/firstContact';
 import { runVisualAuditAgent } from '../agents/visualAudit';
 import { extractVerifiedDecisionMaker, runBuyerIntelligenceAgent } from '../agents/buyerIntelligence';
 import { buildManualOutreachAsset, runContactStrategyAgent } from '../agents/contactStrategy';
 import { runScoringAgent, calculateSalesPriority, computeEvidenceTier, classifyLeadDisposition, isGovOrEnterprise } from '../agents/scoring';
+import { reviewableEmail, verifiedEmail, emailEvidence } from '../src/lib/emailEvidence';
 import { hasColdEmailRoute } from '../agents/contactStrategy/classifier';
 import { runArbiterAgent } from '../agents/arbiter';
 import { runDraftingAgent } from '../agents/drafting';
@@ -141,7 +144,7 @@ export async function processCandidateWork(
 ): Promise<void> {
   const runId = run.id;
   await ensureActive();
-  if (!processAllCandidates && state.contactReadyCount + state.manualReadyCount >= targetQualified) {
+  if (!processAllCandidates && !run.researchOnly && state.contactReadyCount >= targetQualified) {
     emitTrace({
       runId,
       agent: 'human_gate',
@@ -562,7 +565,7 @@ export async function processCandidateWork(
           status: 'info',
           message,
           data,
-        }));
+        }), run.researchOnly);
       },
       {
         agentName: 'enrichment',
@@ -647,7 +650,7 @@ export async function processCandidateWork(
         : null;
       return platform ? { platform, url, source: 'website' as const } : null;
     }).filter(Boolean) as NonNullable<RawLeadData['socialLinks']>;
-    if (websiteSocialLinks.length > 0) {
+    if (!enrichment.researchOnly && websiteSocialLinks.length > 0) {
       raw.socialLinks = Array.from(new Map([...(raw.socialLinks || []), ...websiteSocialLinks].map((link) => [`${link.platform}:${link.url}`, link])).values());
       const socialUpdated = await enrichLeadWithApifySocial(raw, { priority: (raw.prequalificationScore || 0) >= 75 ? 'P1' : 'P2' });
       Object.assign(raw, socialUpdated);
@@ -684,6 +687,7 @@ export async function processCandidateWork(
       );
       if (categoryEvidence.isMatch && !categoryEvidence.isDisqualified) {
         raw.categoryUnverified = false;
+        raw.categoryMatchStatus = 'matched';
         raw.categoryConfidence = Math.max(raw.categoryConfidence || 0, categoryEvidence.confidence);
         raw.categoryMatchedTerms = Array.from(new Set([
           ...(raw.categoryMatchedTerms || []),
@@ -732,50 +736,11 @@ export async function processCandidateWork(
     // Browser + vision work is intentionally after the identity/category
     // gate. A deep visual audit can take over a minute and must not run for a
     // lead that is about to be held for verification.
-    let visualAudit = raw.visualAudit;
-    if (!visualAudit) {
-      if (shouldPerformDeepVisualAudit(raw, enrichment)) {
-        visualAudit = await runVisualAuditAgent(raw, enrichment);
-      } else {
-        visualAudit = {
-          status: 'skipped',
-          analyzedAt: new Date().toISOString(),
-          websiteUrl: raw.website || 'none',
-          screenshotPaths: {},
-          visualQuality: 'unknown',
-          visualQualityReason: 'Deep visual inspection skipped (unambiguous crawl or low-yield candidate)',
-          maintenanceStatus: 'unknown',
-          maintenanceReason: 'Visual audit skipped to conserve resources',
-          layoutUsabilityIssues: [],
-          mobileSpecificProblems: [],
-          textBakedIntoImages: [],
-          photographyType: 'unknown',
-          photographyReason: 'Visual audit skipped',
-          brandingConsistency: 'unknown',
-          brandingReason: 'Visual audit skipped',
-          visualTrustBadges: [],
-          visualDeficiencies: [],
-          evidenceSummary: 'Visual audit skipped to conserve browser and vision LLM resources.',
-        };
-      }
-    }
-    raw.visualAudit = visualAudit;
-    await updateLeadChecked(leadId, { raw, enrichment, visualAudit });
-    emitTrace({
-      runId,
-      leadId,
-      leadName: raw.name,
-      agent: 'enrichment',
-      status: 'info',
-      message: `Visual website audit ${visualAudit.status} for "${raw.name}".`,
-      data: { visualAudit },
-    });
-
     // ----------------------------------------------------
     // 2b. CONTACT & DECISION-MAKER RESEARCH (Prior to Buyer Intel & Scoring)
     // ----------------------------------------------------
     await ensureActive();
-    if (!raw.decisionMakerResearch) {
+    if (!enrichment.researchOnly && !raw.decisionMakerResearch) {
       try {
         const researchedDecisionMaker = await researchDecisionMaker(raw);
         if (researchedDecisionMaker) {
@@ -795,11 +760,11 @@ export async function processCandidateWork(
       agent: 'contact_strategy',
       status: 'info',
       message: `Researching contact routes for "${raw.name}" (official-site evidence first, paid fallbacks only when eligible).`,
-      data: { provider: 'contact_research', score: raw.prequalificationScore || 50, minimumScore: Number(process.env.CONTACT_RESEARCH_MIN_SCORE || 55) },
+      data: { provider: 'contact_research', score: raw.prequalificationScore || 50, minimumScore: Number(process.env.CONTACT_RESEARCH_MIN_SCORE || 35) },
     });
 
     // ----------------------------------------------------
-    // 2c. EMAIL-SEARCH PIPELINE (deep-crawl → social-bio → inferred SMTP role)
+    // 2c. EMAIL-SEARCH PIPELINE (published contact pages and profiles)
     // Runs BEFORE the paid Hunter/Snov path so the cheaper free strategies get
     // a chance first. Each new channel appends to contactDiscovery so the
     // truth-claim builder records the provenance.
@@ -841,23 +806,13 @@ export async function processCandidateWork(
     }
     await ensureActive();
     const persistedContactResearch = existingResumeLead?.enrichment?.contactResearch;
-    const persistedResearchEmail = [...(persistedContactResearch || [])]
-      .reverse()
-      .find((record) => typeof record.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(record.email));
-    const currentResearchEmail = enrichment.detectedEmail || persistedResearchEmail?.email || null;
-    const persistedEmailValidated = Boolean(currentResearchEmail && persistedContactResearch?.some((record) =>
-      record.provider === 'zerobounce' &&
-      record.email?.toLowerCase() === currentResearchEmail.toLowerCase() &&
-      record.emailStatus &&
-      record.emailStatus !== 'unknown'
-    ));
-    const reusablePersistedResearch = persistedContactResearch?.some((record) => record.status === 'completed' || Boolean(record.email) || typeof record.phoneValid === 'boolean') &&
-      (!currentResearchEmail || persistedEmailValidated);
+    const selected = emailEvidence(raw, enrichment);
+    const reusablePersistedResearch = Boolean(persistedContactResearch?.length && selected.state === 'valid');
     const contactResearch: ContactResearchResult = reusablePersistedResearch
       ? {
           records: persistedContactResearch!,
-          email: enrichment.detectedEmail || persistedResearchEmail?.email || null,
-          emailStatus: persistedResearchEmail?.emailStatus || null,
+          email: selected.email,
+          emailStatus: 'valid',
           phoneLineType: raw.contactVerification.phoneLineType || null,
           phoneValid: raw.contactVerification.phoneValid ?? null,
           phoneNormalized: raw.contactVerification.phoneNormalized || null,
@@ -879,17 +834,21 @@ export async function processCandidateWork(
       enrichment.contactResearch = reusablePersistedResearch
         ? persistedContactResearch!
         : [...(enrichment.contactResearch || []), ...contactResearch.records];
-      if (contactResearch.email && !enrichment.detectedEmail) {
+      if (contactResearch.email && contactResearch.email !== enrichment.detectedEmail) {
         enrichment.detectedEmail = contactResearch.email;
         const emailProvider = contactResearch.records.find((record) => record.email === contactResearch.email)?.provider || 'contact research provider';
         enrichment.emailEvidence = [...(enrichment.emailEvidence || []), `Email discovered by ${emailProvider} for the confirmed business domain; validation status: ${contactResearch.emailStatus || 'unknown'}.`];
         enrichment.contactDiscovery = enrichment.contactDiscovery || { emails: [], phones: [], contactPages: [], contactForms: [], whatsappLinks: [], researchedAt: new Date().toISOString() };
         enrichment.contactDiscovery.emails.push({ value: contactResearch.email, kind: 'email', sourceUrl: raw.website || '', source: 'search', observedAt: new Date().toISOString(), match: 'official_domain' });
       }
-      const providerEmail = contactResearch.emailStatus === 'valid';
-      if (providerEmail) raw.contactVerification.email = 'provider_verified';
-      if (contactResearch.emailStatus === 'invalid' || contactResearch.emailStatus === 'disposable') raw.contactVerification.email = 'invalid';
-      if (contactResearch.email) raw.contactVerification.hasUsablePath = true;
+      const evidence = emailEvidence(raw, enrichment);
+      raw.contactVerification.email = evidence.state === 'valid' ? 'provider_verified'
+        : evidence.state === 'invalid' ? 'invalid' : evidence.email ? 'present_unverified' : 'missing';
+      if (evidence.email) {
+        raw.email = evidence.email;
+        raw.contactVerification.emailDomain = evidence.email.split('@')[1];
+      }
+      if (evidence.state === 'valid') raw.contactVerification.hasUsablePath = true;
       if (contactResearch.phoneLineType) raw.contactVerification.phoneLineType = contactResearch.phoneLineType;
       if (contactResearch.phoneNormalized) raw.contactVerification.phoneNormalized = contactResearch.phoneNormalized;
       if (typeof contactResearch.phoneValid === 'boolean') {
@@ -898,9 +857,7 @@ export async function processCandidateWork(
         raw.contactVerification.phoneReachability = contactResearch.phoneValid ? 'likely_valid' : 'unknown';
         if (contactResearch.phoneValid) raw.contactVerification.hasUsablePath = true;
       }
-      const providerVerifiedEmail = contactResearch.emailStatus === 'valid' || contactResearch.records.some((record) => record.email === enrichment.detectedEmail && record.emailStatus === 'valid');
-      const providerVerifiedPhone = contactResearch.phoneValid === true;
-      raw.contactVerification.hasActuallyVerifiedPath = raw.contactVerification.hasActuallyVerifiedPath || providerVerifiedEmail || providerVerifiedPhone;
+      raw.contactVerification.hasActuallyVerifiedPath = Boolean(verifiedEmail(raw, enrichment)) || contactResearch.phoneValid === true;
       const refreshedClaims = buildLeadTruthClaims(leadId, raw, enrichment).filter((claim) => !truthClaims.some((existing) => existing.id === claim.id));
       if (refreshedClaims.length) {
         truthClaims = [...truthClaims, ...refreshedClaims];
@@ -911,6 +868,64 @@ export async function processCandidateWork(
     await updateLeadChecked(leadId, { raw, enrichment });
 
     // ----------------------------------------------------
+    const blocked = await checkLeadSuppression({ ...initialLead, raw, enrichment });
+    if (blocked.isSuppressed) {
+      await updateLeadStatusChecked(leadId, 'verification_required', {
+        deliveryStatus: blocked.doNotContact ? 'suppressed' : 'not_sent',
+        errorMessage: blocked.reason || 'Contact control review required.',
+      });
+      state.heldCount++;
+      return;
+    }
+    if (run.researchOnly || enrichment.researchOnly) {
+      const evidence = emailEvidence(raw, enrichment);
+      const reason = verifiedEmail(raw, enrichment)
+        ? 'Confirm the intake role and one callback observation to prepare a first email.'
+        : `Email evidence is ${evidence.state.replace(/_/g, ' ')}. Check the official site and verify a relevant address.`;
+      await updateLeadStatusChecked(leadId, 'verification_required', { raw, enrichment, errorMessage: reason });
+      state.researchOnlyCount++;
+      return;
+    }
+
+    let visualAudit = raw.visualAudit;
+    if (!visualAudit) {
+      if (process.env.ENABLE_SHORTLIST_VISION === 'true' && shouldPerformDeepVisualAudit(raw, enrichment)) {
+        visualAudit = await runVisualAuditAgent(raw, enrichment);
+      } else {
+        visualAudit = {
+          status: 'skipped',
+          analyzedAt: new Date().toISOString(),
+          websiteUrl: raw.website || 'none',
+          screenshotPaths: {},
+          visualQuality: 'unknown',
+          visualQualityReason: 'Deep visual inspection skipped (unambiguous crawl or low-yield candidate)',
+          maintenanceStatus: 'unknown',
+          maintenanceReason: 'Visual audit skipped to conserve resources',
+          layoutUsabilityIssues: [],
+          mobileSpecificProblems: [],
+          textBakedIntoImages: [],
+          photographyType: 'unknown',
+          photographyReason: 'Visual audit skipped',
+          brandingConsistency: 'unknown',
+          brandingReason: 'Visual audit skipped',
+          visualTrustBadges: [],
+          visualDeficiencies: [],
+          evidenceSummary: 'Visual audit skipped to conserve browser and vision LLM resources.',
+        };
+      }
+    }
+    raw.visualAudit = visualAudit;
+    await updateLeadChecked(leadId, { raw, enrichment, visualAudit });
+    emitTrace({
+      runId,
+      leadId,
+      leadName: raw.name,
+      agent: 'enrichment',
+      status: 'info',
+      message: `Visual website audit ${visualAudit.status} for "${raw.name}".`,
+      data: { visualAudit },
+    });
+
     // 2. SIGNAL HARVEST + MONEY/PAIN GATES (before expensive LLM agents)
     // ----------------------------------------------------
     const mode = (run.mode || request.mode || DEFAULT_MODE) as LeadGenMode;
@@ -1542,7 +1557,7 @@ export async function processCandidateWork(
 
     if (getModeDefinition(offerMode).manualSendOnly) {
       const manualOutreachAsset = buildManualOutreachAsset(raw, enrichment, contactStrategy, truthClaims);
-      await updateLeadStatusChecked(leadId, manualOutreachAsset ? 'awaiting_approval' : 'qualified_no_contact', {
+      await updateLeadStatusChecked(leadId, manualOutreachAsset ? 'verification_required' : 'qualified_no_contact', {
         finalScore, raw, contactStrategy, manualOutreachAsset,
         outreachBundle: {
           recommendedChannel: contactStrategy.recommendedChannel,
@@ -1707,7 +1722,7 @@ export async function processCandidateWork(
     const draftCheck = canDraftLead(raw, enrichment, contactStrategy, scoring);
     if (!draftCheck.allowed) {
       const manualOutreachAsset = buildManualOutreachAsset(raw, enrichment, contactStrategy, truthClaims);
-      await updateLeadStatusChecked(leadId, manualOutreachAsset ? 'awaiting_approval' : 'qualified_no_contact', {
+      await updateLeadStatusChecked(leadId, manualOutreachAsset ? 'verification_required' : 'qualified_no_contact', {
         finalScore,
         raw,
         contactStrategy,
@@ -1757,7 +1772,7 @@ export async function processCandidateWork(
       targetChannel = 'whatsapp';
     } else {
       const manualOutreachAsset = buildManualOutreachAsset(raw, enrichment, contactStrategy, truthClaims);
-      await updateLeadStatusChecked(leadId, manualOutreachAsset ? 'awaiting_approval' : 'qualified_no_contact', {
+      await updateLeadStatusChecked(leadId, manualOutreachAsset ? 'verification_required' : 'qualified_no_contact', {
         finalScore,
         raw,
         contactStrategy,
@@ -1815,14 +1830,14 @@ export async function processCandidateWork(
     let demoAgentUrl: string | undefined;
     let caseStudySnippet: string | undefined;
     const publicBaseUrl = process.env.PUBLIC_BASE_URL || 'http://localhost:3000';
-    if (offerAssessment?.proofAssetSpec?.assetType === 'demo_agent_transcript') {
+    if (process.env.AUTO_PROOF_ASSETS === 'true' && offerAssessment?.proofAssetSpec?.assetType === 'demo_agent_transcript') {
       try {
         const demoAgent = await buildDemoAgent({ leadId });
         demoAgentUrl = `${publicBaseUrl}/demo/${demoAgent.slug}`;
       } catch (error: any) {
         logger.warn({ leadId, err: error.message }, 'Demo proof generation failed; drafting without demo link');
       }
-    } else if (offerAssessment?.proofAssetSpec?.assetType) {
+    } else if (process.env.AUTO_PROOF_ASSETS === 'true' && offerAssessment?.proofAssetSpec?.assetType) {
       try {
         const proofAsset = await renderProofAsset({ leadId, assetType: offerAssessment.proofAssetSpec.assetType });
         proofAssetUrl = `${publicBaseUrl}/proof/${proofAsset.slug}`;
@@ -1873,6 +1888,7 @@ export async function processCandidateWork(
     // ----------------------------------------------------
     // 6. HUMAN APPROVAL GATE (Awaiting Approval)
     // ----------------------------------------------------
+    if (draft.channel === 'email') draft.recipient = verifiedEmail(raw, enrichment) || undefined;
     draft.truthClaimIds = truthClaims.map((claim) => claim.id);
     draft.evidenceClaimIds = truthClaims
       .filter((claim) => evidenceIdsForText(`${draft.sequence.touch1.message} ${draft.sequence.touch2.message} ${draft.sequence.touch3.message}`, [claim]).length > 0)
@@ -1889,6 +1905,15 @@ export async function processCandidateWork(
         hasActionableRoute: true,
         freshnessBlocked: false,
       });
+      const ready = reviewableEmail({ ...initialLead, raw, enrichment, draft }) &&
+        safeFirstContact(draft.sequence.touch1.subject, draft.sequence.touch1.message);
+      if (!ready) {
+        await updateLeadStatusChecked(leadId, 'verification_required', {
+          raw, enrichment, contactStrategy, errorMessage: 'Confirm a verified recipient and one factual opening before review.',
+        });
+        state.researchOnlyCount++;
+        return;
+      }
       await updateLeadStatusChecked(leadId, reconciled.status || 'awaiting_approval', {
         draft,
         contactStrategy,
@@ -1929,7 +1954,7 @@ export async function processCandidateWork(
     });
 
     state.leadsProcessed++;
-    state.contactReadyCount++;
+    if ((await db.getLead(leadId))?.status === 'awaiting_approval' && draft.channel === 'email') state.contactReadyCount++;
   } catch (leadError: any) {
     if (await db.isRunCancelled(runId)) throw leadError;
     logger.error({ err: leadError.message, lead: raw.name, runId }, 'Error processing lead');

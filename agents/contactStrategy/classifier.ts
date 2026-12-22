@@ -9,6 +9,7 @@ import {
 } from '../../src/types';
 import { normalizeE164Phone } from '../../lib/leadEngine/dedupe';
 import { DEFAULT_STALENESS_DAYS } from '../../server/services/outreach/suppressionAndOutcomeStore';
+import { emailEvidence, verifiedEmail } from '../../src/lib/emailEvidence';
 import { EmailEvidenceStatus } from './types';
 
 /**
@@ -175,38 +176,18 @@ export function hasPhone(raw: RawLeadData): boolean {
 }
 
 export function getEmailEvidenceStatus(raw: RawLeadData, enrichment: EnrichmentOutput): EmailEvidenceStatus {
-  const email = enrichment.detectedEmail || raw.email;
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return 'invalid';
-  if (raw.contactVerification?.email === 'invalid') return 'invalid';
-  const website = raw.website || '';
-  if (website) {
-    try {
-      const websiteHost = new URL(website.startsWith('http') ? website : `https://${website}`).hostname.replace(/^www\./i, '').toLowerCase();
-      const emailHost = email.split('@')[1]?.toLowerCase() || '';
-      const free = /^(gmail|yahoo|hotmail|outlook|icloud|aol|mail|zoho|protonmail)\.com$/.test(emailHost);
-      if (!free && websiteHost && emailHost !== websiteHost && !emailHost.endsWith(`.${websiteHost}`)) return 'invalid';
-    } catch { return 'invalid'; }
-  }
-  const validation = [...(enrichment.contactResearch || [])]
-    .reverse()
-    .find((record) => record.email?.toLowerCase() === email.toLowerCase() && record.emailStatus && record.emailStatus !== 'unknown');
-  if (!validation) return 'unknown';
-  if (validation.emailStatus === 'valid') return 'deliverable';
-  if (validation.emailStatus === 'invalid' || validation.emailStatus === 'disposable') return 'invalid';
+  const { state } = emailEvidence(raw, enrichment);
+  if (state === 'valid' && raw.contactVerification?.email !== 'invalid') return 'deliverable';
+  if (['invalid', 'missing', 'domain_mismatch', 'inferred'].includes(state) || raw.contactVerification?.email === 'invalid') return 'invalid';
   return 'unknown';
 }
 
 export function hasEmail(raw: RawLeadData, enrichment: EnrichmentOutput): boolean {
-  const status = getEmailEvidenceStatus(raw, enrichment);
-  // Unknown is usable for research/drafting, but provider-invalid and
-  // domain-conflicted addresses must never become the primary route.
-  return ['unknown', 'syntax_valid', 'deliverable', 'official_domain', 'role_based'].includes(status) && status !== 'invalid';
+  return getEmailEvidenceStatus(raw, enrichment) !== 'invalid';
 }
 
-/** Cold-email readiness is intentionally stricter than general reachability. */
 export function hasColdEmailRoute(raw: RawLeadData, enrichment: EnrichmentOutput): boolean {
-  const email = enrichment.detectedEmail || raw.email;
-  return Boolean(email && getEmailEvidenceStatus(raw, enrichment) !== 'invalid' && hasEmail(raw, enrichment));
+  return Boolean(verifiedEmail(raw, enrichment));
 }
 
 export function hasSocial(raw: RawLeadData, platform: 'instagram' | 'facebook' | 'linkedin'): boolean {

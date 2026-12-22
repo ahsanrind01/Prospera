@@ -1,3 +1,4 @@
+import { operational } from '../../../lib/telemetry/operationalLead';
 import { db } from '../../db/database';
 import {
   CalibrationReport,
@@ -42,7 +43,7 @@ export async function recomputeCalibration(options: RecomputeCalibrationOptions 
   const windowStart = options.windowStart || new Date(now.getTime() - windowDays * 24 * 60 * 60 * 1000).toISOString();
   const windowEnd = options.windowEnd || now.toISOString();
 
-  const leads = await db.listLeads();
+  const leads = (await db.listLeads()).filter(operational);
   const activeClients = await db.listClients({ includeDemo: false });
 
   // Filter leads within window

@@ -67,8 +67,7 @@ export function generateEmailPatterns(domain: string): EmailPatternCandidate[] {
 
 /**
  * Resolves the MX records for a domain. Returns an array sorted by priority
- * (lower priority = preferred). Empty array means the domain does NOT accept
- * email and inferred candidates for that domain will NEVER be deliverable.
+ * (lower priority = preferred). An empty array is inconclusive.
  *
  * Uses the native DNS resolver in Node 20+ which respects the system
  * `/etc/resolv.conf`. No third-party call. No API key.
@@ -79,18 +78,15 @@ export async function resolveMxRecords(domain: string): Promise<DnsMxRecord[]> {
   if (cached !== undefined) return cached as DnsMxRecord[];
 
   try {
-    const records = await dnsPromises.resolveMx(domain).catch((err: any) => {
-      logger.debug({ domain, err: err?.message || err?.code }, '[EmailFinder] resolveMx threw');
-      return [];
-    });
+    const records = await dnsPromises.resolveMx(domain);
     const sorted = records
       .filter((r) => typeof r?.exchange === 'string' && typeof r?.priority === 'number')
       .sort((a, b) => a.priority - b.priority);
-    cacheSet(`mx:${domain}`, sorted, 60 * 60 * 1000);
+    if (sorted.length) cacheSet(`mx:${domain}`, sorted, 60 * 60 * 1000);
     return sorted;
   } catch (err: any) {
     logger.debug({ domain, err: err.message }, '[EmailFinder] DNS resolve failed');
-    cacheSet(`mx:${domain}`, [], 5 * 60 * 1000);
+
     return [];
   }
 }
@@ -115,12 +111,10 @@ export async function probeSmtpRcptTo(email: string, opts?: { timeoutMs?: number
 
   const timeoutMs = Math.max(2000, Number(opts?.timeoutMs || 6000));
 
-  // Step 1: MX records. If none, the domain CANNOT receive email.
+  // Missing MX can indicate an implicit MX or a temporary resolver failure.
   const mx = await resolveMxRecords(domain);
-  if (mx.length === 0) {
-    const result: EmailVerificationResult = { email, status: 'undeliverable', source: 'dns_mx', details: `No MX records found for ${domain}` };
-    cacheSet(`smtp:${email}`, result, 30 * 60 * 1000);
-    return result;
+  if (!mx.length || !mx[0].exchange) {
+    return { email, status: 'unknown', source: 'dns_mx', details: 'No usable MX response' };
   }
 
   // Step 2: SMTP probe. Disabled in tests because sandboxed environments

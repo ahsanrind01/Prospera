@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 interface SearchFormProps {
-  onStartRun: (category: string, city: string, country: string, limit: number, minQualifyingScore?: number) => Promise<void>;
+  onStartRun: (category: string, city: string, country: string, limit: number, minQualifyingScore?: number, researchOnly?: boolean) => Promise<void>;
   onCancelRun?: () => void;
   isLoading: boolean;
   progressMessage?: string;
@@ -123,7 +123,7 @@ const COUNTRIES_AND_CITIES: Record<
 
 export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun, isLoading, progressMessage, compact }) => {
   const [selectedIndustry, setSelectedIndustry] = useState(
-    HIGH_CONVERTING_INDUSTRIES[0].items[0].name
+    'Plumbers'
   );
   const [customIndustry, setCustomIndustry] = useState('');
   const [isCustomIndustry, setIsCustomIndustry] = useState(false);
@@ -136,6 +136,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
   const [isCustomCity, setIsCustomCity] = useState(false);
 
   const [limit, setLimit] = useState(4);
+  const [researchOnly, setResearchOnly] = useState(true);
   const [minQualifyingScore, setMinQualifyingScore] = useState(60);
 
   // When country changes, reset city dropdown to the first city of that country
@@ -171,7 +172,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
 
     if (!categoryToSend || !cityToSend || isLoading) return;
 
-    onStartRun(categoryToSend, cityToSend, selectedCountry, limit, minQualifyingScore);
+    onStartRun(categoryToSend, cityToSend, selectedCountry, limit, minQualifyingScore, researchOnly);
   };
 
   return (
@@ -325,6 +326,10 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
             )}
           </div>
 
+          <label className="col-span-full flex items-start gap-2 text-xs leading-5 text-[#58524A] dark:text-[#c9d1d9]">
+            <input className="mt-1" type="checkbox" checked={researchOnly} disabled={isLoading} onChange={e => setResearchOnly(e.target.checked)} />
+            <span><strong>Callback research</strong> · Check Maps, business websites and contacts. Confirm one inquiry or callback detail before drafting. Uncheck for full scoring and analysis.</span>
+          </label>
           {/* 4. Batch Limit Dropdown */}
           <div className={`${compact ? 'w-full' : 'md:col-span-2'} space-y-1`}>
             <label className="flex items-center justify-between text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9]">
@@ -351,9 +356,9 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
 
           <div className={`${compact ? 'w-full' : 'md:col-span-2'} space-y-1`}>
             <label className="flex items-center justify-between text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9]">
-              <span>Minimum score</span><span className="text-[#5B7F63] dark:text-[#7ee787] font-bold">{minQualifyingScore}</span>
+              <span>Full analysis score</span><span className="text-[#5B7F63] dark:text-[#7ee787] font-bold">{minQualifyingScore}</span>
             </label>
-            <select value={minQualifyingScore} onChange={(e) => setMinQualifyingScore(Number(e.target.value))} className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] outline-none cursor-pointer" disabled={isLoading}>
+            <select value={minQualifyingScore} onChange={(e) => setMinQualifyingScore(Number(e.target.value))} className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] outline-none cursor-pointer disabled:opacity-50" disabled={isLoading || researchOnly}>
               <option value={0}>Any score</option><option value={45}>45+ · broad</option><option value={60}>60+ · qualified</option><option value={75}>75+ · strong</option>
             </select>
           </div>
@@ -371,9 +376,9 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
           <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200/60 dark:border-slate-800">
             <span className="flex items-center gap-1">
               <ShieldCheck className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
-              <span>Discovery Cell Guard (§8): 14d cooldown &amp; 90d cap (250 leads)</span>
+              <span>Market cooldowns and outreach limits apply</span>
             </span>
-            <span className="font-semibold text-emerald-600 dark:text-emerald-400">Reviews Mode Default</span>
+            <span className="font-semibold text-emerald-600 dark:text-emerald-400">{researchOnly ? 'Callback research' : 'Full analysis'}</span>
           </div>
         </div>
         {isLoading && progressMessage && (

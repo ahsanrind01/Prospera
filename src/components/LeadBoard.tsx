@@ -1,3 +1,4 @@
+import { verifiedEmail, reviewableEmail } from '../lib/emailEvidence';
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   Users,
@@ -399,11 +400,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
 
       // Contact readiness: MUST require an actual supported verified route
       const verification: any = lead.raw.contactVerification;
-      const hasVerifiedRoute = Boolean(
-        lead.raw.contactVerification?.hasActuallyVerifiedPath ||
-        ((verification?.email === 'provider_verified' || verification?.email === 'operator_verified') && (lead.enrichment?.detectedEmail || lead.raw.email)) ||
-        ((verification?.phone === 'provider_verified' || verification?.phone === 'operator_verified') && (verification?.phoneNormalized || lead.raw.phone))
-      );
+      const hasVerifiedRoute = Boolean(verifiedEmail(lead.raw, lead.enrichment) && lead.deliveryStatus !== 'suppressed');
       const matchesContact = contactFilter === 'all' || (contactFilter === 'ready' ? hasVerifiedRoute : !hasVerifiedRoute);
 
       // Yield filter
@@ -540,7 +537,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     const start = (currentPage - 1) * pageSize;
     return filteredAndSortedLeads.slice(start, start + pageSize);
   }, [filteredAndSortedLeads, currentPage, pageSize]);
-  const selectedEmailLeads = useMemo(() => leads.filter((lead) => selectedLeadIds.has(lead.id) && lead.status === 'approved' && lead.draft?.channel === 'email'), [leads, selectedLeadIds]);
+  const selectedEmailLeads = useMemo(() => leads.filter((lead) => selectedLeadIds.has(lead.id) && lead.status === 'approved' && reviewableEmail(lead)), [leads, selectedLeadIds]);
 
   // Robust multi-field duplicate detection (placeId, normalized phone, website domain, name+city)
   const duplicateKeys = useMemo(() => {
@@ -775,8 +772,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
 
             <select aria-label="Filter by contact readiness" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as 'all' | 'ready' | 'missing')} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
               <option value="all">All contact</option>
-              <option value="ready">Verified Route</option>
-              <option value="missing">Unverified Route</option>
+              <option value="ready">Verified email</option>
+              <option value="missing">Needs email check</option>
             </select>
 
             <select aria-label="Filter by yield band" value={yieldFilter} onChange={(e) => setYieldFilter(e.target.value as any)} className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1 text-[#58524A] focus:outline-none focus:border-[#5B7F63]">
@@ -1136,7 +1133,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
 
                               {/* Concise Signals row */}
                               <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
-                                {lead.status === 'awaiting_approval' && (
+                                {lead.status === 'awaiting_approval' && reviewableEmail(lead) && (
                                   <span className="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-900 font-bold">
                                     Email approval queue
                                   </span>
@@ -1302,7 +1299,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                             </div>
 
                             {/* Quick Action Footer */}
-                            {lead.status === 'awaiting_approval' && (
+                            {lead.status === 'awaiting_approval' && reviewableEmail(lead) && (
                               <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] flex items-center gap-2 mt-2">
                                 <button
                                   onClick={(e) => {
@@ -1554,7 +1551,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                             </div>
 
                             {/* Quick Action Footer */}
-                            {lead.status === 'awaiting_approval' && (
+                            {lead.status === 'awaiting_approval' && reviewableEmail(lead) && (
                               <div className="pt-1.5 border-t border-[#F0EBE0] dark:border-[#30363d] flex items-center gap-1.5">
                                 <button
                                   onClick={(e) => {
@@ -1658,7 +1655,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                   const isDuplicate = checkIsDuplicate(lead);
                   const isSuppressed = Boolean(lead.contactStrategy?.suppressionState?.isSuppressed || lead.raw.suppressionState?.isSuppressed);
                   const verification = lead.raw.contactVerification as any;
-                  const hasVerified = Boolean(verification?.hasActuallyVerifiedPath || ((verification?.email === 'provider_verified' || verification?.email === 'operator_verified') && (lead.enrichment?.detectedEmail || lead.raw.email)));
+                  const hasVerified = Boolean(verifiedEmail(lead.raw, lead.enrichment) && lead.deliveryStatus !== 'suppressed');
 
                   return (
                     <tr
@@ -1733,7 +1730,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                       </td>
                       <td className="py-3 px-3">
                         <span className={`px-2 py-0.5 rounded-full text-[10.5px] border ${hasVerified ? 'bg-[#E9F0E9] text-[#3F5A45] border-[#CDDCC9]' : 'bg-[#FAF8F4] text-[#8C8478] border-[#E6E0D4]'}`}>
-                          {hasVerified ? 'Verified' : 'Observed only'}
+                          {hasVerified ? 'Email verified' : 'Observed only'}
                         </span>
                       </td>
                       <td className="py-3 px-3">
@@ -1828,7 +1825,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             </div>
             <div className="p-5 overflow-y-auto space-y-3">
               {selectedEmailLeads.length === 0 ? (
-                <p className="text-[13px] text-[#A85F4F]">No selected leads are approved with email drafts ready to send.</p>
+                <p className="text-[13px] text-[#A85F4F]">No selected leads are approved with verified email drafts to simulate.</p>
               ) : selectedEmailLeads.map((lead) => (
                 <div key={lead.id} className="rounded-xl border border-[#E6E0D4] bg-[#FAF8F4] p-3">
                   <div className="flex items-center justify-between gap-3">
@@ -1843,11 +1840,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             <div className="p-5 border-t border-[#F0EBE0] bg-[#FAF8F4] space-y-3">
               <label className="flex items-start gap-2 text-[12px] text-[#58524A]">
                 <input type="checkbox" checked={emailDispatchEnabled} onChange={(event) => setEmailDispatchEnabled(event.target.checked)} className="mt-0.5 accent-[#5B7F63]" />
-                <span>I reviewed these email previews and enable dispatch for the selected approved leads. Consent, suppression, approval, and duplicate-send checks still apply.</span>
+                <span>Simulate only. No message will be transmitted or recorded as sent.</span>
               </label>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setShowEmailPreview(false)} className="px-4 py-2 rounded-full text-[12px] text-[#58524A] border border-[#E6E0D4]">Cancel</button>
-                <button type="button" disabled={!emailDispatchEnabled || selectedEmailLeads.length === 0} onClick={() => { onBulkSend?.(selectedEmailLeads.map((lead) => lead.id)); setShowEmailPreview(false); setEmailDispatchEnabled(false); clearSelection(); }} className="px-4 py-2 rounded-full text-[12px] font-semibold bg-[#5C7690] text-white disabled:opacity-40 disabled:cursor-not-allowed"><Send className="inline h-3.5 w-3.5 mr-1" /> Send {selectedEmailLeads.length} approved emails</button>
+                <button type="button" disabled={!emailDispatchEnabled || selectedEmailLeads.length === 0} onClick={() => { onBulkSend?.(selectedEmailLeads.map((lead) => lead.id)); setShowEmailPreview(false); setEmailDispatchEnabled(false); clearSelection(); }} className="px-4 py-2 rounded-full text-[12px] font-semibold bg-[#5C7690] text-white disabled:opacity-40 disabled:cursor-not-allowed"><Send className="inline h-3.5 w-3.5 mr-1" /> Simulate {selectedEmailLeads.length} emails</button>
               </div>
             </div>
           </div>

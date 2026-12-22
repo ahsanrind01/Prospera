@@ -2,8 +2,6 @@ import { logger } from '../core/logger';
 import type { EnrichmentOutput, RawLeadData } from '../../src/types';
 import {
   domainFromLead,
-  generateEmailPatterns,
-  inferBestRoleEmail,
   probeSmtpRcptTo,
   resolveBestEmail,
   type EmailVerificationResult,
@@ -22,14 +20,7 @@ import { extractSocialBiosEmails, type SocialScanResult } from './socialBioScan'
  *   2. If a deep contact-page crawl is allowed, run it on /contact,
  *      /about, /team, etc. and union the result.
  *   3. If the lead has social profiles, scan the platform bios.
- *   4. If we have a domain but no email, generate the common SMTP-tested
- *      role patterns (info@, hello@, contact@, …) and pick the first one
- *      whose RCPT TO succeeds.
- *
- * The orchestrator NEVER mutates `enrichment.detectedEmail` if a value is
- * already present and consistent. It only emits a `prosperaEmailProvenance`
- * trail that downstream agents can read to understand where the answer
- * came from.
+ * Only observed addresses are eligible for selection.
  */
 
 export interface EmailSearchOutcome {
@@ -70,7 +61,7 @@ export async function runEmailSearch(input: {
   }
   if (input.enrichment.contactDiscovery?.emails?.length) {
     for (const item of input.enrichment.contactDiscovery.emails) {
-      if (!item?.value || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.value)) continue;
+      if (item?.source === 'prospera_inference' || !item?.value || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.value)) continue;
       observed.push({ email: item.value, source: 'scrape' });
     }
   }
@@ -103,16 +94,11 @@ export async function runEmailSearch(input: {
     if (!unique.has(o.email)) unique.set(o.email, o.source);
   }
 
-  // Verify and pick best.
-  const inferredPatterns = domain ? generateEmailPatterns(domain) : [];
-  const inferredEmails = inferredPatterns.map((p) => p.email);
-  outcomes.inferred.tested = inferredEmails.slice(0, 5);
-
   const resolved = await resolveBestEmail({
     domain,
-    scrapedEmails: [...unique.entries()].filter(([, src]) => src === 'scrape').map(([email]) => email),
+    scrapedEmails: [...unique.entries()].filter(([, src]) => src !== 'social_bio').map(([email]) => email),
     socialEmails: [...unique.entries()].filter(([, src]) => src === 'social_bio').map(([email]) => email),
-    inferredCandidates: inferredPatterns,
+    inferredCandidates: [],
   });
 
   if (resolved.email) {
@@ -147,7 +133,7 @@ export function enrichWithEmailSearch(
 ): EnrichmentOutput {
   const result: EnrichmentOutput = {
     ...enrichment,
-    detectedEmail: outcome.detectedEmail || enrichment.detectedEmail,
+    detectedEmail: outcome.provenance === 'smtp_inferred' ? enrichment.detectedEmail : outcome.detectedEmail || enrichment.detectedEmail,
   };
   // Anchor evidence onto contactDiscovery so the truth-claims builder
   // reads it correctly.
@@ -157,8 +143,8 @@ export function enrichWithEmailSearch(
   const observedAt = new Date().toISOString();
   const detectSource = (email: string): 'prospera_inference' | 'prospera_deep_crawl' | 'prospera_social_bio' | 'official_site' | 'directory' | 'search' | 'web_search' => {
     if (outcome.provenance === 'smtp_inferred' && email === outcome.detectedEmail) return 'prospera_inference';
-    if (outcome.provenance === 'contact_page') return 'prospera_deep_crawl';
-    if (outcome.provenance === 'social_bio') return 'prospera_social_bio';
+    if (outcome.contactPages?.emailsFound.includes(email)) return 'prospera_deep_crawl';
+    if (outcome.socialBios?.emailsFound.includes(email)) return 'prospera_social_bio';
     return (discovery.emails.find((e) => e.value === email)?.source as any) || 'official_site';
   };
   const newEmails = Array.from(new Set([
@@ -168,7 +154,7 @@ export function enrichWithEmailSearch(
   ])).filter((v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v));
   result.contactDiscovery = {
     ...discovery,
-    emails: newEmails.map((value) => ({
+    emails: newEmails.map((value) => discovery.emails.find(e => e.value === value) || ({
       value,
       kind: 'email' as const,
       observedAt,

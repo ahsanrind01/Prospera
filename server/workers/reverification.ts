@@ -16,7 +16,7 @@ export async function runScheduledReverification(): Promise<void> {
   const limit = Math.max(1, Math.min(25, Number(process.env.VERIFICATION_RECHECK_BATCH_SIZE || 10)));
   const leads = (await db.listLeads())
     .filter((lead) => lead.status === 'verification_required' && !lead.isSynthetic && due(lead, now))
-    .filter((lead) => !lead.enrichment?.promptInjectionDetected)
+    .filter((lead) => !lead.enrichment?.promptInjectionDetected && !lead.enrichment?.researchOnly && lead.deliveryStatus !== 'suppressed')
     .filter((lead) => !(lead.raw.verificationReasons || []).some((reason) => /prompt injection|instruction-like|external.*metadata/i.test(reason)))
     .slice(0, limit);
 

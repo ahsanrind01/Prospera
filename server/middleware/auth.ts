@@ -19,7 +19,9 @@ export function isConfiguredSecret(value: unknown): value is string {
 
 export function parseCookie(header: string | undefined, name: string): string | null {
   const value = header?.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name}=`));
-  return value ? decodeURIComponent(value.slice(name.length + 1)) : null;
+  if (!value) return null;
+  try { return decodeURIComponent(value.slice(name.length + 1)); }
+  catch { return null; }
 }
 
 export function safeTokenMatch(provided: string | null, expected: string | undefined): boolean {
@@ -33,12 +35,22 @@ export function sessionCookie(name: string, token: string, secure = process.env.
   return `${name}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=28800${secure ? '; Secure' : ''}`;
 }
 
-export const requireAdminAuth = (_req: Request, _res: Response, next: NextFunction) => {
-  return next();
+export function accessGranted(req: Request, admin = false) {
+  const secret = admin ? process.env.ADMIN_TOKEN : process.env.APP_ACCESS_TOKEN;
+  if (!isConfiguredSecret(secret)) return process.env.NODE_ENV !== 'production';
+  const cookie = parseCookie(req.headers.cookie, admin ? 'prospera_admin' : 'prospera_app');
+  const header = admin ? req.get('X-Admin-Token') : req.get('Authorization')?.replace(/^Bearer /i, '');
+  return safeTokenMatch(cookie, secret) || safeTokenMatch(header || null, secret);
+}
+
+export const requireAdminAuth = (req: Request, res: Response, next: NextFunction) => {
+  if (accessGranted(req, true)) return next();
+  res.status(401).json({ error: 'Operator sign-in required.' });
 };
 
-export const requireAppAccess = (_req: Request, _res: Response, next: NextFunction) => {
-  return next();
+export const requireAppAccess = (req: Request, res: Response, next: NextFunction) => {
+  if (accessGranted(req)) return next();
+  res.status(401).json({ error: 'Sign in to Prospera.' });
 };
 
 export const runLimiter = rateLimit({

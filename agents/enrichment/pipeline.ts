@@ -29,7 +29,8 @@ import { auditInquiryPaths } from './lib/inquiryPathAudit';
 export async function runEnrichmentAgent(
   lead: RawLeadData,
   retryFeedback?: string,
-  onProgress?: (message: string, data?: Record<string, unknown>) => void
+  onProgress?: (message: string, data?: Record<string, unknown>) => void,
+  researchOnly = false
 ): Promise<EnrichmentOutput> {
   onProgress?.(`Website audit started for "${lead.name}" using native fetch plus headless browser verification.`, { provider: 'native+playwright', website: lead.website || null });
   const cachedDiscoveryEvidence = lead.discoveryWebsiteEvidence &&
@@ -136,11 +137,11 @@ export async function runEnrichmentAgent(
     // Fix 2/5 — render the inquiry page in a real browser (desktop + mobile) to
     // confirm the form actually works. Enabled when the site fetched OK; can be
     // disabled via env for constrained environments.
-    enableRenderProbe: process.env.INQUIRY_RENDER_PROBE !== 'false' && scraped.fetchSucceeded === true && Boolean(lead.website),
+    enableRenderProbe: !researchOnly && process.env.INQUIRY_RENDER_PROBE !== 'false' && scraped.fetchSucceeded === true && Boolean(lead.website),
     primaryInquiryUrl: scraped.contactDiscovery?.contactPages?.find((page: string) => /contact|book|appoint|enquir|inquir/i.test(page)) || lead.website || null,
   });
   scraped.socialPlatformCount = scraped.detectedSocials.length;
-  if (lead.website && scraped.fetchSucceeded) {
+  if (!researchOnly && lead.website && scraped.fetchSucceeded) {
     const pageSpeed = await fetchPageSpeedInsights(lead.website);
     if (pageSpeed) scraped.pageSpeed = pageSpeed;
   }
@@ -483,9 +484,21 @@ CLASSIFICATION CRITERIA (websiteQuality)
     ],
   };
 
-  const rawResult = await LLMClient.generate<EnrichmentOutput>('enrichment', prompt, schema, {
-    temperature: 0.15,
-  });
+  let rawResult: Partial<EnrichmentOutput> = {};
+  if (!researchOnly) {
+    try {
+      rawResult = await LLMClient.generate<EnrichmentOutput>('enrichment', prompt, schema, { temperature: 0.15 });
+    } catch {
+      onProgress?.('Summary unavailable. Preserving observed website evidence for manual review.');
+      researchOnly = true;
+    }
+  }
+  if (researchOnly) {
+    rawResult = {
+      summary: 'Website research recorded without an AI summary. Confirm the inquiry path manually.',
+      signals: scraped.heuristicFlags.length ? scraped.heuristicFlags : [`Website inspection: ${scraped.websiteExistenceStatus}`],
+    };
+  }
   const modelOutputInjectionDetected = sanitizeUntrustedText(JSON.stringify(rawResult), 12000).injectionDetected;
 
   const validQualities: WebsiteQuality[] = ['none', 'poor', 'decent', 'good', 'excellent'];
@@ -615,6 +628,15 @@ CLASSIFICATION CRITERIA (websiteQuality)
     jsonLdData: scraped.jsonLdData || null,
     linkHubWebsite: scraped.linkHubWebsite || null,
   };
+  if (researchOnly) {
+    output.researchOnly = true;
+    output.reviewIntelligence = analyzeReviewIntelligence(lead);
+    output.commercialGaps = output.trustGaps = output.seoGaps = output.conversionGaps = [];
+    output.recommendedImprovements = [];
+    output.websiteOpportunitySummary = 'Confirm how the business handles new inquiries.';
+    if (!output.signals.length) output.signals = [output.summary];
+    return output;
+  }
   const externalSources = await fetchExternalSourceEnrichment(lead);
   if (externalSources.sourcesEvaluated.length > 0) {
     output.externalSources = externalSources;

@@ -1,3 +1,4 @@
+import { operational } from '../../lib/telemetry/operationalLead';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { eq, desc, and, sql, inArray } from 'drizzle-orm';
 import pg from 'pg';
@@ -109,6 +110,67 @@ function validatePersistedLead(row: any): any {
   if (result.success) return row;
   logger.warn({ leadId: row.id, issues: result.error.issues.slice(0, 5) }, '[Database] Legacy or malformed lead envelope detected; applying safe defaults');
   return { ...row, raw: row.raw && typeof row.raw === 'object' ? row.raw : { placeId: row.placeId || '', name: 'Unknown business', address: '', phone: '', website: null } };
+}
+
+function mapLead(row: typeof leads.$inferSelect): LeadRecord {
+  const l = validatePersistedLead(row);
+  return {
+    id: l.id,
+    runId: l.runId,
+    placeId: l.placeId || l.raw?.placeId || undefined,
+    status: l.status as LeadStatus,
+    disposition: (l as any).disposition || undefined,
+    contactabilityGrade: (l as any).contactabilityGrade || undefined,
+    identityConfidence: (l as any).identityConfidence ?? undefined,
+    commercialFit: (l as any).commercialFit ?? undefined,
+    painEvidence: (l as any).painEvidence ?? undefined,
+    contactability: (l as any).contactability || undefined,
+    nurtureReason: (l as any).nurtureReason ?? null,
+    recheckAfter: (l as any).recheckAfter ?? null,
+    contactRoutes: (l as any).contactRoutes || undefined,
+    nextReviewAt: (l as any).nextReviewAt || null,
+    currentTrigger: (l as any).currentTrigger || null,
+    decisionSummary: (l as any).decisionSummary || undefined,
+    raw: l.raw,
+    isSynthetic: l.isSynthetic,
+    categoryUnverified: Boolean(l.raw?.categoryUnverified),
+    verificationStatus: l.raw?.verificationStatus,
+    verificationReasons: l.raw?.verificationReasons,
+    entityType: l.raw?.entityType,
+    commercialEligibility: l.raw?.commercialEligibility,
+    eligibilityConfidence: l.raw?.eligibilityConfidence,
+    eligibilityReasons: l.raw?.eligibilityReasons,
+    eligibilityEvidence: l.raw?.eligibilityEvidence,
+    enrichment: l.enrichment || undefined,
+    visualAudit: l.visualAudit || l.raw?.visualAudit || undefined,
+    buyerIntelligence: l.buyerIntelligence || undefined,
+    scoring: l.scoring || undefined,
+    arbiter: l.arbiter || undefined,
+    mode: (l.mode as LeadGenMode) || undefined,
+    moneyScore: l.moneyScore ?? undefined,
+    painScore: l.painScore ?? undefined,
+    signalHarvest: l.signalHarvest || undefined,
+    offerAssessment: l.offerAssessment || undefined,
+    finalScore: l.finalScore !== null ? l.finalScore : undefined,
+    tier: (l.tier as any) || undefined,
+    priority: (l.priority as any) || l.scoring?.priority || undefined,
+    possibleDuplicateUnresolved: l.possibleDuplicateUnresolved,
+    yieldScore: l.yieldScore ?? undefined,
+    yieldBand: l.yieldBand ?? undefined,
+    contactStrategy: l.contactStrategy || l.outreachBundle?.strategy,
+    draft: l.draft || undefined,
+    manualOutreachAsset: l.manualOutreachAsset || undefined,
+    outreachBundle: l.outreachBundle || undefined,
+    salesOutcome: l.salesOutcome || undefined,
+    approvedAt: l.approvedAt,
+    sentAt: l.sentAt,
+    deliveryStatus: (l as any).deliveryStatus || 'not_sent',
+    deliveryAttemptKey: (l as any).deliveryAttemptKey || null,
+    rejectedAt: l.rejectedAt,
+    errorMessage: l.errorMessage,
+    createdAt: l.createdAt,
+    updatedAt: l.updatedAt,
+  };
 }
 
 function cosineSimilarityHelper(a: number[], b: number[]): number {
@@ -534,6 +596,10 @@ class DatabaseService {
           -- Lead-gen modes, money/pain signal harvest, and the offer decider.
           -- Additive only; defaults preserve the current website mode behaviour.
           ALTER TABLE runs ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'reviews';
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS min_qualifying_score REAL;
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS research_only BOOLEAN NOT NULL DEFAULT FALSE;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS contact_strategy JSONB;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS decision_summary JSONB;
           ALTER TABLE runs ALTER COLUMN mode SET DEFAULT 'reviews';
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS mode TEXT;
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS money_score INTEGER;
@@ -1135,6 +1201,8 @@ class DatabaseService {
         city: run.city,
         country: run.country,
         mode: run.mode || 'website',
+        minQualifyingScore: run.minQualifyingScore,
+        researchOnly: run.researchOnly,
         limit: run.limit,
         status: run.status,
         totalLeadsFound: run.totalLeadsFound,
@@ -1362,6 +1430,8 @@ class DatabaseService {
         city: r.city,
         country: r.country || '',
         mode: (r.mode as LeadGenMode) || 'website',
+        minQualifyingScore: r.minQualifyingScore ?? undefined,
+        researchOnly: r.researchOnly,
         limit: r.limit,
         status: r.status as any,
         totalLeadsFound: r.totalLeadsFound,
@@ -1450,6 +1520,8 @@ class DatabaseService {
         city: r.city,
         country: r.country || '',
         mode: (r.mode as LeadGenMode) || 'website',
+        minQualifyingScore: r.minQualifyingScore ?? undefined,
+        researchOnly: r.researchOnly,
         limit: r.limit,
         status: r.status as any,
         totalLeadsFound: r.totalLeadsFound,
@@ -1479,25 +1551,21 @@ class DatabaseService {
   }
 
   // --- Leads ---
-  async getSeenPlaceIds(): Promise<Set<string>> {
+  // Previous research alone is not a reason to exclude a business forever.
+  async getProtectedPlaceIds(since: string): Promise<Set<string>> {
     await this.init();
-    if (this.useMemoryFallback || !this.db) {
-      const ids = Object.values(this.memoryFallback.leads)
-        .map((l) => l.placeId || l.raw?.placeId)
-        .filter(Boolean) as string[];
-      return new Set(ids);
+    const protectedIds = new Set<string>();
+    const rows = this.useMemoryFallback || !this.db ? Object.values(this.memoryFallback.leads)
+      : await this.db.select({placeId: leads.placeId, status: leads.status, updatedAt: leads.updatedAt,
+        deliveryStatus: leads.deliveryStatus}).from(leads);
+    for (const row of rows) {
+      if (!row.placeId) continue;
+      if (row.deliveryStatus === 'suppressed' || ['won', 'approved', 'meeting_booked', 'proposal_sent', 'interested'].includes(row.status)
+        || (row.updatedAt >= since && ['awaiting_approval', 'sent', 'contacted', 'replied', 'rejected', 'not_interested', 'lost'].includes(row.status))) {
+        protectedIds.add(row.placeId);
+      }
     }
-
-    try {
-      const rows = await this.db.select({ placeId: leads.placeId }).from(leads);
-      return new Set(rows.map((r) => r.placeId).filter(Boolean) as string[]);
-    } catch (err: any) {
-      logger.error({ err: err.message }, 'Error fetching seen place IDs from PostgreSQL');
-      const ids = Object.values(this.memoryFallback.leads)
-        .map((l) => l.placeId || l.raw?.placeId)
-        .filter(Boolean) as string[];
-      return new Set(ids);
-    }
+    return protectedIds;
   }
 
   async getRecentLeadActivity(name: string, city: string, since: string): Promise<{ status: LeadStatus; createdAt: string } | null> {
@@ -1614,6 +1682,9 @@ class DatabaseService {
         finalScore: lead.finalScore,
         tier,
         priority: lead.priority || lead.scoring?.priority || null,
+        contactStrategy: lead.contactStrategy,
+        manualOutreachAsset: lead.manualOutreachAsset,
+        outreachBundle: lead.outreachBundle,
         draft: lead.draft,
         salesOutcome: lead.salesOutcome || null,
         approvedAt: lead.approvedAt || null,
@@ -1847,9 +1918,9 @@ class DatabaseService {
 
     if (this.useMemoryFallback || !this.db || !this.pool) {
       for (const lead of Object.values(this.memoryFallback.leads)) {
-        if (filters.since && lead.createdAt < filters.since) continue;
+        if (!operational(lead) || (filters.since && lead.createdAt < filters.since)) continue;
         const mode = ((lead as any).mode as LeadGenMode) || this.memoryFallback.runs[lead.runId]?.mode || 'website';
-        tally(mode, lead.status, lead.finalScore, lead.salesOutcome?.contactedAt);
+        tally(mode, lead.deliveryStatus === 'simulated' && lead.status === 'sent' ? 'approved' : lead.status, lead.finalScore, lead.salesOutcome?.contactedAt);
       }
       return MODES.map((mode) => buckets[mode]);
     }
@@ -1859,12 +1930,13 @@ class DatabaseService {
       if (filters.since) { params.push(filters.since); where = 'WHERE l.created_at >= $1'; }
       // Legacy null-mode leads attribute to the run's mode, else the default 'website'.
       const result = await this.pool.query(
-        `SELECT COALESCE(l.mode, r.mode, 'website') AS mode, l.status AS status, l.final_score AS "finalScore", l.sales_outcome AS "salesOutcome"
+        `SELECT l.id, l.is_synthetic AS "isSynthetic", l.raw, l.delivery_status AS "deliveryStatus", COALESCE(l.mode, r.mode, 'website') AS mode, l.status AS status, l.final_score AS "finalScore", l.sales_outcome AS "salesOutcome"
          FROM leads l JOIN runs r ON l.run_id = r.id ${where}`,
         params
       );
       for (const row of result.rows) {
-        tally((row.mode as LeadGenMode) || 'website', row.status, row.finalScore, row.salesOutcome?.contactedAt ?? null);
+        if (!operational(row)) continue;
+        tally((row.mode as LeadGenMode) || 'website', row.deliveryStatus === 'simulated' && row.status === 'sent' ? 'approved' : row.status, row.finalScore, row.salesOutcome?.contactedAt ?? null);
       }
       return MODES.map((mode) => buckets[mode]);
     } catch (err: any) {
@@ -2226,60 +2298,7 @@ class DatabaseService {
     try {
       const results = await this.db.select().from(leads).where(eq(leads.id, leadId)).limit(1);
       if (results.length === 0) return null;
-      const l = validatePersistedLead(results[0]);
-      return {
-        id: l.id,
-        runId: l.runId,
-        placeId: l.placeId || l.raw?.placeId || undefined,
-        status: l.status as LeadStatus,
-        disposition: (l as any).disposition || undefined,
-        contactabilityGrade: (l as any).contactabilityGrade || undefined,
-        identityConfidence: (l as any).identityConfidence ?? undefined,
-        commercialFit: (l as any).commercialFit ?? undefined,
-        painEvidence: (l as any).painEvidence ?? undefined,
-        contactability: (l as any).contactability || undefined,
-        nurtureReason: (l as any).nurtureReason ?? null,
-        recheckAfter: (l as any).recheckAfter ?? null,
-        contactRoutes: (l as any).contactRoutes || undefined,
-        nextReviewAt: (l as any).nextReviewAt || null,
-        currentTrigger: (l as any).currentTrigger || null,
-        decisionSummary: (l as any).decisionSummary || undefined,
-        raw: l.raw,
-        isSynthetic: l.isSynthetic,
-        categoryUnverified: Boolean(l.raw?.categoryUnverified),
-        verificationStatus: l.raw?.verificationStatus,
-        verificationReasons: l.raw?.verificationReasons,
-        entityType: l.raw?.entityType,
-        commercialEligibility: l.raw?.commercialEligibility,
-        eligibilityConfidence: l.raw?.eligibilityConfidence,
-        eligibilityReasons: l.raw?.eligibilityReasons,
-        eligibilityEvidence: l.raw?.eligibilityEvidence,
-        enrichment: l.enrichment || undefined,
-        visualAudit: l.visualAudit || l.raw?.visualAudit || undefined,
-        buyerIntelligence: l.buyerIntelligence || undefined,
-        scoring: l.scoring || undefined,
-        arbiter: l.arbiter || undefined,
-        mode: (l.mode as LeadGenMode) || undefined,
-        moneyScore: l.moneyScore ?? undefined,
-        painScore: l.painScore ?? undefined,
-        signalHarvest: l.signalHarvest || undefined,
-        offerAssessment: l.offerAssessment || undefined,
-        finalScore: l.finalScore !== null ? l.finalScore : undefined,
-        tier: (l.tier as any) || undefined,
-        priority: (l.priority as any) || l.scoring?.priority || undefined,
-        draft: l.draft || undefined,
-        manualOutreachAsset: l.manualOutreachAsset || undefined,
-        outreachBundle: l.outreachBundle || undefined,
-        salesOutcome: l.salesOutcome || undefined,
-        approvedAt: l.approvedAt,
-        sentAt: l.sentAt,
-        deliveryStatus: (l as any).deliveryStatus || 'not_sent',
-        deliveryAttemptKey: (l as any).deliveryAttemptKey || null,
-        rejectedAt: l.rejectedAt,
-        errorMessage: l.errorMessage,
-        createdAt: l.createdAt,
-        updatedAt: l.updatedAt,
-      };
+      return mapLead(results[0]);
     } catch (err: any) {
       logger.error({ err: err.message, leadId }, 'Error getting lead from PostgreSQL');
       if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Lead lookup', err);
@@ -2329,9 +2348,11 @@ class DatabaseService {
       if (updates.finalScore !== undefined) updateData.finalScore = updates.finalScore;
       if (updates.tier !== undefined) updateData.tier = updates.tier;
       if (updates.priority !== undefined) updateData.priority = updates.priority;
+      if (updates.decisionSummary !== undefined) updateData.decisionSummary = updates.decisionSummary;
+      if (updates.contactStrategy !== undefined) updateData.contactStrategy = updates.contactStrategy;
       if (updates.draft !== undefined) updateData.draft = updates.draft;
-      if (updates.manualOutreachAsset !== undefined) updateData.manual_outreach_asset = updates.manualOutreachAsset;
-      if (updates.outreachBundle !== undefined) updateData.outreach_bundle = updates.outreachBundle;
+      if (updates.manualOutreachAsset !== undefined) updateData.manualOutreachAsset = updates.manualOutreachAsset;
+      if (updates.outreachBundle !== undefined) updateData.outreachBundle = updates.outreachBundle;
       if (updates.salesOutcome !== undefined) updateData.salesOutcome = updates.salesOutcome;
       if (updates.approvedAt !== undefined) updateData.approvedAt = updates.approvedAt;
       if (updates.sentAt !== undefined) updateData.sentAt = updates.sentAt;
@@ -2745,118 +2766,13 @@ class DatabaseService {
   async hasRecentOutreach(contactKey: string, since: string): Promise<boolean> {
     await this.init();
     if (this.useMemoryFallback || !this.db || !this.pool) {
-      return this.memoryFallback.outreachAttempts.some((attempt) => attempt.contactKey === contactKey && attempt.createdAt >= since && attempt.status !== 'failed');
+      return this.memoryFallback.outreachAttempts.some((attempt) => attempt.contactKey === contactKey && attempt.createdAt >= since && !['failed', 'simulated'].includes(attempt.status));
     }
     const result = await this.pool.query(
-      'SELECT 1 FROM outreach_attempts WHERE contact_key = $1 AND created_at >= $2 AND status <> \'failed\' LIMIT 1',
+      'SELECT 1 FROM outreach_attempts WHERE contact_key = $1 AND created_at >= $2 AND status NOT IN (\'failed\', \'simulated\') LIMIT 1',
       [contactKey, since]
     );
     return result.rowCount > 0;
-  }
-
-  async claimOutreachAttempt(idempotencyKey: string, contactKey: string, leadId: string, channel: string): Promise<{ claimed: boolean; existing?: any }> {
-    await this.init();
-    const now = new Date().toISOString();
-    if (this.useMemoryFallback || !this.db || !this.pool) {
-      const existing = this.memoryFallback.outreachAttempts.find((attempt) => attempt.idempotencyKey === idempotencyKey);
-      if (existing) return { claimed: false, existing };
-      const attempt = { idempotencyKey, contactKey, leadId, channel, status: 'simulated', createdAt: now };
-      this.memoryFallback.outreachAttempts.push(attempt);
-      return { claimed: true, existing: attempt };
-    }
-    const result = await this.pool.query(
-      `INSERT INTO outreach_attempts (idempotency_key, contact_key, lead_id, channel, status, created_at)
-       VALUES ($1, $2, $3, $4, 'simulated', $5)
-       ON CONFLICT (idempotency_key) DO NOTHING
-       RETURNING idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt"`,
-      [idempotencyKey, contactKey, leadId, channel, now]
-    );
-    if (result.rowCount) return { claimed: true, existing: result.rows[0] };
-    const existing = await this.pool.query('SELECT idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt" FROM outreach_attempts WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey]);
-    return { claimed: false, existing: existing.rows[0] };
-  }
-
-  /** Claims an outreach idempotency key and moves the lead to sent atomically. */
-  async claimAndMarkOutreachSent(idempotencyKey: string, contactKey: string, leadId: string, channel: string, extra: Partial<LeadRecord>): Promise<{ claimed: boolean; transitioned: boolean; blocked?: 'suppressed' | 'cooldown'; existing?: any; updated?: LeadRecord | null }> {
-    await this.init();
-    const now = new Date().toISOString();
-    if (this.useMemoryFallback || !this.db || !this.pool) {
-      const existing = this.memoryFallback.outreachAttempts.find((attempt) => attempt.idempotencyKey === idempotencyKey);
-      if (existing) return { claimed: false, transitioned: false, existing };
-      const control = this.memoryFallback.outreachControls[contactKey];
-      if (control?.suppressed) return { claimed: false, transitioned: false, blocked: 'suppressed' };
-      const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-      if (this.memoryFallback.outreachAttempts.some((attempt) => attempt.contactKey === contactKey && attempt.status !== 'failed' && new Date(attempt.createdAt).getTime() >= cutoff)) {
-        return { claimed: false, transitioned: false, blocked: 'cooldown' };
-      }
-      const lead = this.memoryFallback.leads[leadId];
-      if (!lead || lead.status !== 'approved') return { claimed: false, transitioned: false };
-      const attempt = { idempotencyKey, contactKey, leadId, channel, status: 'simulated', createdAt: now };
-      this.memoryFallback.outreachAttempts.push(attempt);
-      const updated = { ...lead, ...extra, status: 'sent' as LeadStatus, updatedAt: now };
-      this.memoryFallback.leads[leadId] = updated;
-      this.memoryFallback.statusTransitions.push({ id: `transition_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, leadId, fromStatus: 'approved', toStatus: 'sent', source: 'outreach_send', metadata: extra as Record<string, unknown>, changedAt: now });
-      return { claimed: true, transitioned: true, existing: attempt, updated };
-    }
-
-    const result = await this.db.transaction(async (tx) => {
-      // Re-check inside the transaction. The preflight check in the HTTP
-      // handler is advisory; this is the send-time safety boundary.
-      const controlRows = await tx.execute(sql`
-        SELECT suppressed
-        FROM outreach_contact_controls
-        WHERE contact_key = ${contactKey}
-        FOR UPDATE
-      `);
-      if ((controlRows as any).rows?.[0]?.suppressed === true) {
-        return { claimed: false, transitioned: false, blocked: 'suppressed' as const };
-      }
-      const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-      const recentRows = await tx.execute(sql`
-        SELECT 1
-        FROM outreach_attempts
-        WHERE contact_key = ${contactKey}
-          AND created_at >= ${cutoff}
-          AND status <> 'failed'
-        LIMIT 1
-      `);
-      if ((recentRows as any).rows?.length) {
-        return { claimed: false, transitioned: false, blocked: 'cooldown' as const };
-      }
-      const claim = await tx.insert(outreachAttempts).values({
-        idempotencyKey,
-        contactKey,
-        leadId,
-        channel,
-        status: 'simulated',
-        createdAt: now,
-      }).onConflictDoNothing().returning();
-      if (!claim.length) {
-        const existing = await tx.select().from(outreachAttempts).where(eq(outreachAttempts.idempotencyKey, idempotencyKey)).limit(1);
-        return { claimed: false, transitioned: false, existing: existing[0] };
-      }
-      const leadRows = await tx.select().from(leads).where(and(eq(leads.id, leadId), eq(leads.status, 'approved'))).limit(1);
-      if (!leadRows.length) {
-        await tx.delete(outreachAttempts).where(eq(outreachAttempts.idempotencyKey, idempotencyKey));
-        return { claimed: false, transitioned: false };
-      }
-      const changed = await tx.update(leads).set({ status: 'sent', updatedAt: now, ...(extra || {}) as any }).where(and(eq(leads.id, leadId), eq(leads.status, 'approved'))).returning({ id: leads.id });
-      if (!changed.length) {
-        await tx.delete(outreachAttempts).where(eq(outreachAttempts.idempotencyKey, idempotencyKey));
-        return { claimed: false, transitioned: false };
-      }
-      await tx.insert(leadStatusTransitions).values({
-        id: `transition_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        leadId,
-        fromStatus: 'approved',
-        toStatus: 'sent',
-        source: 'outreach_send',
-        metadata: extra as Record<string, unknown>,
-        changedAt: now,
-      });
-      return { claimed: true, transitioned: true, existing: claim[0] };
-    });
-    return { ...result, updated: result.transitioned ? await this.getLead(leadId) : undefined };
   }
 
   async listLeads(runId?: string): Promise<LeadRecord[]> {
@@ -2873,53 +2789,7 @@ class DatabaseService {
         : this.db.select().from(leads).orderBy(desc(leads.createdAt));
 
       const results = await query;
-      return results.map((row) => { const l = validatePersistedLead(row); return ({
-        id: l.id,
-        runId: l.runId,
-        placeId: l.placeId || l.raw?.placeId || undefined,
-        status: l.status as LeadStatus,
-        disposition: (l as any).disposition || undefined,
-        contactabilityGrade: (l as any).contactabilityGrade || undefined,
-        identityConfidence: (l as any).identityConfidence ?? undefined,
-        commercialFit: (l as any).commercialFit ?? undefined,
-        painEvidence: (l as any).painEvidence ?? undefined,
-        contactability: (l as any).contactability || undefined,
-        nurtureReason: (l as any).nurtureReason ?? null,
-        recheckAfter: (l as any).recheckAfter ?? null,
-        contactRoutes: (l as any).contactRoutes || undefined,
-        nextReviewAt: (l as any).nextReviewAt || null,
-        currentTrigger: (l as any).currentTrigger || null,
-        decisionSummary: (l as any).decisionSummary || undefined,
-        raw: l.raw,
-        isSynthetic: l.isSynthetic,
-        categoryUnverified: Boolean(l.raw?.categoryUnverified),
-        verificationStatus: l.raw?.verificationStatus,
-        verificationReasons: l.raw?.verificationReasons,
-        entityType: l.raw?.entityType,
-        commercialEligibility: l.raw?.commercialEligibility,
-        eligibilityConfidence: l.raw?.eligibilityConfidence,
-        eligibilityReasons: l.raw?.eligibilityReasons,
-        eligibilityEvidence: l.raw?.eligibilityEvidence,
-        enrichment: l.enrichment || undefined,
-        buyerIntelligence: l.buyerIntelligence || undefined,
-        scoring: l.scoring || undefined,
-        arbiter: l.arbiter || undefined,
-        finalScore: l.finalScore !== null ? l.finalScore : undefined,
-        tier: (l.tier as any) || undefined,
-        priority: (l.priority as any) || l.scoring?.priority || undefined,
-        draft: l.draft || undefined,
-        manualOutreachAsset: l.manualOutreachAsset || undefined,
-        outreachBundle: l.outreachBundle || undefined,
-        salesOutcome: l.salesOutcome || undefined,
-        approvedAt: l.approvedAt,
-        sentAt: l.sentAt,
-        deliveryStatus: (l as any).deliveryStatus || 'not_sent',
-        deliveryAttemptKey: (l as any).deliveryAttemptKey || null,
-        rejectedAt: l.rejectedAt,
-        errorMessage: l.errorMessage,
-        createdAt: l.createdAt,
-        updatedAt: l.updatedAt,
-      }); });
+      return results.map(mapLead);
     } catch (err: any) {
       logger.error({ err: err.message }, 'Error listing leads from PostgreSQL');
       throw new Error(`Lead listing failed: ${err.message}`);

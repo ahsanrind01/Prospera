@@ -7,7 +7,8 @@ import { emitTrace } from '../../orchestrator/runOrchestrator';
 import { requireAdminAuth, outreachLimiter } from '../middleware/auth';
 import { OutreachChannel, LeadStatus, SalesOutcome } from '../../src/types';
 import { listDueManualFollowUps } from '../services/outreach/followUpScheduler';
-import { hasColdEmailRoute } from '../../agents/contactStrategy/classifier';
+import { reviewableEmail } from '../../src/lib/emailEvidence';
+import { checkLeadSuppression } from '../services/outreach/suppressionAndOutcomeStore';
 
 export const outreachRouter = Router();
 
@@ -41,8 +42,8 @@ function normalizeOutreachContact(value: unknown, channel: OutreachChannel): str
 function getLeadOutreachContact(lead: any): { channel: OutreachChannel; contact: string } | null {
   const channel = lead.draft?.channel as OutreachChannel;
   if (channel !== 'email' && channel !== 'whatsapp') return null;
-  if (channel === 'email' && !hasColdEmailRoute(lead.raw, lead.enrichment || {})) return null;
-  const rawContact = channel === 'email' ? lead.enrichment?.detectedEmail : lead.raw?.phone;
+  if (channel === 'email' && !reviewableEmail(lead)) return null;
+  const rawContact = channel === 'email' ? reviewableEmail(lead) : lead.raw?.phone;
   const contact = normalizeOutreachContact(rawContact, channel);
   return contact ? { channel, contact } : null;
 }
@@ -58,21 +59,33 @@ outreachRouter.post('/outreach/consent', requireAdminAuth, outreachLimiter, asyn
   res.json({ ok: true, control });
 });
 
-outreachRouter.post('/outreach/opt-out', outreachLimiter, async (req: Request, res: Response) => {
+export async function optOut(req: Request, res: Response) {
   const channel = req.body?.channel as OutreachChannel;
   const contact = normalizeOutreachContact(req.body?.contact, channel);
   if (!contact || (channel !== 'email' && channel !== 'whatsapp')) {
     return res.status(400).json({ error: 'Valid contact and channel are required.' });
   }
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 200) : 'recipient_opt_out';
-  const control = await db.suppressOutreachContact(`${channel}:${contact}`, channel, reason);
+  let control;
+  try {
+    const key = `${channel}:${contact}`;
+    await db.suppressOutreachContact(key, channel, reason);
+    control = await db.getOutreachControl(key);
+    if (!control?.suppressed) throw new Error();
+  } catch {
+    return res.status(503).json({ error: 'Could not confirm opt-out. Urgent review required.' });
+  }
   res.json({ ok: true, suppressed: true, control });
-});
+}
 
 outreachRouter.post('/leads/:id/manual-outreach', requireAdminAuth, outreachLimiter, async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
-  const allowedChannels = ['email', 'phone', 'whatsapp', 'instagram', 'facebook', 'linkedin', 'contact_form'];
+  if (lead.isSynthetic || lead.raw.isSynthetic || lead.deliveryStatus === 'suppressed'
+    || (await checkLeadSuppression(lead, 0)).isSuppressed || (await db.listInboundReplies({leadId: lead.id})).length) {
+    return res.status(409).json({error: 'Manual outreach is blocked for this lead.'});
+  }
+  const allowedChannels = ['phone', 'whatsapp', 'instagram', 'facebook', 'linkedin', 'contact_form'];
   const channel = String(req.body?.channel || lead.contactStrategy?.recommendedChannel || '');
   if (!allowedChannels.includes(channel)) return res.status(400).json({ error: 'Unsupported manual outreach channel.' });
   const contact = String(req.body?.contact || lead.raw.phone || lead.raw.website || lead.raw.socialProfile?.linkedWebsiteOrContact || lead.raw.socialProfile?.handle || lead.raw.name).trim().slice(0, 500);
@@ -119,6 +132,7 @@ outreachRouter.post('/leads/:id/send', requireAdminAuth, outreachLimiter, async 
   }
 
   const contactKey = `${destination.channel}:${destination.contact}`;
+  if ((await checkLeadSuppression(lead)).isSuppressed) return res.status(403).json({error: 'Suppression or cooldown is active.'});
   const control = await db.getOutreachControl(contactKey);
   if (!control || control.consentStatus !== 'opted_in' || control.suppressed) {
     return res.status(403).json({
@@ -132,38 +146,16 @@ outreachRouter.post('/leads/:id/send', requireAdminAuth, outreachLimiter, async 
     return res.status(409).json({ error: 'This contact already has a recent outreach attempt.' });
   }
 
-  const idempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || `lead:${lead.id}:sequence`);
-  const deliveryExtra = {
-    sentAt: new Date().toISOString(),
-    deliveryStatus: 'simulated' as const,
-    deliveryAttemptKey: idempotencyKey,
-  };
-  const send = await db.claimAndMarkOutreachSent(idempotencyKey, contactKey, lead.id, destination.channel, deliveryExtra);
-  if (!send.claimed) {
-    if (send.blocked === 'suppressed') {
-      return res.status(403).json({ error: 'Recipient is suppressed at send time.', code: 'contact_suppressed' });
-    }
-    if (send.blocked === 'cooldown') {
-      return res.status(409).json({ error: 'This contact already has a recent outreach attempt.', code: 'contact_cooldown' });
-    }
-    return res.status(409).json({ error: send.existing ? 'This outreach attempt was already recorded.' : 'Lead send state changed concurrently', code: send.existing ? 'IDEMPOTENCY_CONFLICT' : 'STATE_CONFLICT', attempt: send.existing });
-  }
-  if (!send.transitioned) return res.status(409).json({ error: 'Lead send state changed concurrently', code: 'STATE_CONFLICT' });
-  const updated = send.updated;
-
   emitTrace({
     runId: lead.runId,
     leadId: lead.id,
     leadName: lead.raw.name,
     agent: 'human_gate',
     status: 'completed',
-    message: `📨 DISPATCHED (SIMULATED): Message marked as sent for "${
-      lead.raw.name
-    }" via ${lead.draft?.channel.toUpperCase()}. (No external message transmitted)`,
-    data: { leadId: lead.id, sentAt: updated?.sentAt, simulated: true, deliveryStatus: 'simulated', contactKey },
+    message: 'Simulation only. No attempt, delivery, cooldown or sales change.',
+    data: { leadId: lead.id, simulated: true },
   });
-
-  res.json(updated);
+  res.json({ ...lead, simulation: true });
 });
 
 outreachRouter.post('/leads/:id/outcome', requireAdminAuth, async (req: Request, res: Response) => {
