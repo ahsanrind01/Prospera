@@ -220,7 +220,7 @@ export const CalibrationPanel: React.FC = () => {
                               <td className="py-2.5 px-4 text-center text-slate-500 font-mono">{p.currentWeight}</td>
                               <td className="py-2.5 px-4 text-center font-mono font-bold text-indigo-600 dark:text-indigo-400">
                                 {p.proposedWeight}
-                                <span className={`text-[10px] ml-1 ${isUp ? 'text-emerald-500' : 'text-rose-500'}`}>
+                                <span className={`text-[11px] ml-1 ${isUp ? 'text-emerald-500' : 'text-rose-500'}`}>
                                   ({isUp ? '+' : ''}{p.proposedWeight - p.currentWeight})
                                 </span>
                               </td>
@@ -249,7 +249,7 @@ export const CalibrationPanel: React.FC = () => {
                       <div className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
                         Operator Approval Required
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <div className="text-[12px] text-slate-500 dark:text-slate-400">
                         Signal weight proposals must be reviewed and signed off by a human operator before taking effect.
                       </div>
                     </div>
@@ -319,13 +319,13 @@ export const CalibrationPanel: React.FC = () => {
                   >
                     <div className="flex-1">
                       <div className="flex items-center gap-2 mb-1">
-                        <span className="text-[11px] font-bold px-2 py-0.5 bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 rounded">
+                        <span className="text-[12px] font-bold px-2 py-0.5 bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 rounded">
                           {cs.category} • {cs.city}
                         </span>
                         {cs.isActive ? (
-                          <span className="text-[10px] text-emerald-600 font-bold">ACTIVE IN COLD COPY</span>
+                          <span className="text-[11px] text-emerald-600 font-bold">ACTIVE IN COLD COPY</span>
                         ) : (
-                          <span className="text-[10px] text-slate-400">AWAITING APPROVAL</span>
+                          <span className="text-[11px] text-slate-400">AWAITING APPROVAL</span>
                         )}
                       </div>
                       <p className="text-xs text-slate-800 dark:text-slate-200 font-sans italic">

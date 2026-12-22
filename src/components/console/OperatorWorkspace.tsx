@@ -117,7 +117,7 @@ export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLea
             Approval Queue
             {pendingCount > 0 && (
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                className={`px-1.5 py-0.2 rounded-full text-[11px] font-bold ${
                   currentView === 'approvals' ? 'bg-white text-indigo-700' : 'bg-rose-500 text-white'
                 }`}
               >
@@ -132,7 +132,7 @@ export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLea
           >
             <ClipboardCheck className="w-4 h-4" />
             Prospect Review
-            {pendingProspectsCount > 0 && <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${currentView === 'prospects' ? 'bg-white text-indigo-700' : 'bg-indigo-500 text-white'}`}>{pendingProspectsCount}</span>}
+            {pendingProspectsCount > 0 && <span className={`px-1.5 py-0.2 rounded-full text-[11px] font-bold ${currentView === 'prospects' ? 'bg-white text-indigo-700' : 'bg-indigo-500 text-white'}`}>{pendingProspectsCount}</span>}
           </button>
 
           <button
@@ -147,7 +147,7 @@ export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLea
             Reply SLA Queue
             {pendingRepliesCount > 0 && (
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                className={`px-1.5 py-0.2 rounded-full text-[11px] font-bold ${
                   currentView === 'replies' ? 'bg-white text-indigo-700' : 'bg-amber-500 text-white'
                 }`}
               >

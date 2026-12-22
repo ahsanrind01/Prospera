@@ -114,12 +114,12 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
               <h3 className={`${compact ? 'text-[15px]' : 'text-[16px]'} font-serif font-medium text-[#2C2924] dark:text-[#f0f6fc]`}>
                 Second opinion worth a look
               </h3>
-              <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff]">
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff]">
                 {disagreedLeads.length} {disagreedLeads.length === 1 ? 'lead' : 'leads'}
               </span>
             </div>
             {!compact && (
-              <p className="text-[13px] text-[#8C8478] dark:text-[#8b949e] mt-1">
+              <p className="text-[13px] text-[#736B60] dark:text-[#8b949e] mt-1">
                 A second, more skeptical pass revised the score on these leads. Organized by discovery date folders.
               </p>
             )}
@@ -156,7 +156,7 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                       {group.displayLabel}
                     </span>
                     {group.isToday && (
-                      <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.16)] text-[#4B6B53] dark:text-[#7ee787]">
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.16)] text-[#4B6B53] dark:text-[#7ee787]">
                         Active Today
                       </span>
                     )}
@@ -164,13 +164,13 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="text-[11.5px] text-[#8C8478] dark:text-[#8b949e] font-medium px-2 py-0.5 rounded-full bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d]">
+                  <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-medium px-2 py-0.5 rounded-full bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d]">
                     {group.leads.length} {group.leads.length === 1 ? 'revision' : 'revisions'}
                   </span>
                   {open ? (
-                    <ChevronDown className="h-4 w-4 text-[#8C8478] dark:text-[#8b949e]" />
+                    <ChevronDown className="h-4 w-4 text-[#736B60] dark:text-[#8b949e]" />
                   ) : (
-                    <ChevronRight className="h-4 w-4 text-[#8C8478] dark:text-[#8b949e]" />
+                    <ChevronRight className="h-4 w-4 text-[#736B60] dark:text-[#8b949e]" />
                   )}
                 </div>
               </button>
@@ -195,10 +195,10 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                             <span className="text-[13.5px] font-medium text-[#2C2924] dark:text-[#f0f6fc] truncate">
                               {lead.raw.name}
                             </span>
-                            <span className="text-[12px] text-[#8C8478] dark:text-[#8b949e] truncate">
+                            <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] truncate">
                               · {lead.raw.city || lead.raw.address}
                             </span>
-                            <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] text-[#8C8478] dark:text-[#8b949e] border border-[#E6E0D4] dark:border-[#30363d] shrink-0">
+                            <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] text-[#736B60] dark:text-[#8b949e] border border-[#E6E0D4] dark:border-[#30363d] shrink-0">
                               {lead.raw.category}
                             </span>
                           </div>
@@ -217,11 +217,11 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                           {/* Scoring Agent (Optimistic) */}
                           <div className="md:col-span-5 bg-[#FAF8F4] dark:bg-[#1e242c] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl p-3 space-y-1 min-w-0">
                             <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-medium text-[#A8763F] dark:text-[#e3b341] flex items-center gap-1.5">
+                              <span className="text-[12px] font-medium text-[#A8763F] dark:text-[#e3b341] flex items-center gap-1.5">
                                 <Sparkles className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
                                 <span>First pass</span>
                                 {lead.scoring?.evidenceConfidence !== undefined && (
-                                  <span className="text-[9.5px] text-[#B3AA9C] dark:text-[#8b949e] font-normal">
+                                  <span className="text-[11px] text-[#857C70] dark:text-[#8b949e] font-normal">
                                     ({lead.scoring.evidenceConfidence}% conf.)
                                   </span>
                                 )}
@@ -239,11 +239,11 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                           <div className="md:col-span-2 flex flex-col items-center justify-center text-center py-1">
                             <div className="flex items-center gap-1.5 text-[12.5px] font-medium">
                               <span className="text-[#A8763F] dark:text-[#e3b341]">{initialScore}</span>
-                              <ArrowRight className="h-3.5 w-3.5 text-[#B3AA9C] dark:text-[#6e7681]" />
+                              <ArrowRight className="h-3.5 w-3.5 text-[#857C70] dark:text-[#6e7681]" />
                               <span className="text-[#7A6683] dark:text-[#d2a8ff]">{adjustedScore}</span>
                             </div>
                             <span
-                              className={`mt-1 text-[10px] font-medium px-2 py-0.5 rounded-full ${
+                              className={`mt-1 text-[11px] font-medium px-2 py-0.5 rounded-full ${
                                 delta > 0
                                   ? 'bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.16)] text-[#4B6B53] dark:text-[#7ee787]'
                                   : 'bg-[#F5E9E5] dark:bg-[rgba(248,81,73,0.15)] text-[#A85F4F] dark:text-[#ff7b72]'
@@ -256,7 +256,7 @@ export const DisagreementShowcase: React.FC<DisagreementShowcaseProps> = ({ lead
                           {/* Arbiter Agent (Skeptical Override) */}
                           <div className="md:col-span-5 bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] border border-[#D9CADD] dark:border-[rgba(187,128,247,0.38)] rounded-xl p-3 space-y-1 min-w-0">
                             <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-medium text-[#7A6683] dark:text-[#d2a8ff] flex items-center gap-1.5">
+                              <span className="text-[12px] font-medium text-[#7A6683] dark:text-[#d2a8ff] flex items-center gap-1.5">
                                 <ShieldCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
                                 <span>Second, skeptical pass</span>
                               </span>

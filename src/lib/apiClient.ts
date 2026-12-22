@@ -138,14 +138,16 @@ export function combineSignals(
   };
 }
 
-const jsonObject = z.object({}).passthrough();
+// Default contract when a caller passes no schema: any JSON object or array.
+// List endpoints (clients, conversations, pending messages...) return arrays.
+const jsonPayload = z.union([z.object({}).passthrough(), z.array(z.any())]);
 
 export async function requestJson<T>(
   input: RequestInfo | URL,
   init?: RequestOptions,
   fallbackSchema?: z.ZodType<T>
 ): Promise<T> {
-  const schema = init?.schema || fallbackSchema || (jsonObject as unknown as z.ZodType<T>);
+  const schema = init?.schema || fallbackSchema || (jsonPayload as unknown as z.ZodType<T>);
   const timeoutMs = init?.timeoutMs ?? 30000;
   const requestId = init?.requestId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 

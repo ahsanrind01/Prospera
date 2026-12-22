@@ -31,7 +31,7 @@ export class LeadDetailErrorBoundary extends React.Component<Props, State> {
           <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#A85F4F]">Lead details unavailable</p>
           <h2 className="mt-2 text-lg font-serif font-semibold">This lead has incomplete detail data</h2>
           <p className="mt-2 text-sm text-[#6D665C]">The rest of the workspace is safe. Close this panel and continue reviewing other leads.</p>
-          <p className="mt-3 break-words rounded-lg bg-[#FFF4F1] p-2 text-[11px] text-[#9A493D]">{this.state.error.message}</p>
+          <p className="mt-3 break-words rounded-lg bg-[#FFF4F1] p-2 text-[12px] text-[#9A493D]">{this.state.error.message}</p>
           <button type="button" onClick={this.onClose} className="mt-4 rounded-xl bg-[#5B7F63] px-4 py-2 text-sm font-medium text-white">Close details</button>
         </section>
       </div>

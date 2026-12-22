@@ -191,14 +191,14 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span
-                      className={`text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full border ${getCategoryBadge(
+                      className={`text-[12px] font-bold uppercase px-2.5 py-0.5 rounded-full border ${getCategoryBadge(
                         reply.category
                       )}`}
                     >
                       {reply.category.replace('_', ' ')}
                     </span>
                     <span
-                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
                         reply.sentiment === 'positive'
                           ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
                           : reply.sentiment === 'negative'
@@ -240,7 +240,7 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-500 gap-2">
+                <div className="flex flex-wrap items-center justify-between text-[12px] text-slate-500 gap-2">
                   <div className="flex items-center gap-3">
                     {reply.senderContact && (
                       <span className="font-semibold text-slate-700 dark:text-slate-300">

@@ -110,7 +110,7 @@ export const ModePerformanceBoard: React.FC = () => {
                       className="absolute left-0 right-0 border-b-2 border-amber-300 dark:border-amber-400 flex justify-center"
                       title={`Wilson 95% Lower Bound: ${lowerBoundPct}%`}
                     >
-                      <span className="text-[9px] bg-black text-amber-300 px-1 py-0.2 rounded -translate-y-4 font-mono opacity-0 group-hover:opacity-100 transition">
+                      <span className="text-[11px] bg-black text-amber-300 px-1 py-0.2 rounded -translate-y-4 font-mono opacity-0 group-hover:opacity-100 transition">
                         CI: {lowerBoundPct}%
                       </span>
                     </div>
@@ -163,11 +163,11 @@ export const ModePerformanceBoard: React.FC = () => {
                 </td>
                 <td className="py-3 px-4 text-center">
                   {st.sufficientSample ? (
-                    <span className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950 text-emerald-600 text-[10px] font-bold rounded-full">
+                    <span className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950 text-emerald-600 text-[11px] font-bold rounded-full">
                       Sufficient (n≥30)
                     </span>
                   ) : (
-                    <span className="px-2 py-0.5 bg-amber-50 dark:bg-amber-950 text-amber-600 text-[10px] font-bold rounded-full flex items-center justify-center gap-1">
+                    <span className="px-2 py-0.5 bg-amber-50 dark:bg-amber-950 text-amber-600 text-[11px] font-bold rounded-full flex items-center justify-center gap-1">
                       <AlertTriangle className="w-3 h-3" />
                       Low Sample (n&lt;30)
                     </span>

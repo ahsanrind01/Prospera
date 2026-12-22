@@ -45,7 +45,7 @@ export class AppErrorBoundary extends React.Component<Props, State> {
           <p className="mt-2 text-sm text-[#6D665C] leading-relaxed">
             A live search update could not be displayed safely. Your saved leads are still on the server.
           </p>
-          {this.state.message && <p className="mt-3 text-xs text-[#8C8478] break-words">{this.state.message}</p>}
+          {this.state.message && <p className="mt-3 text-xs text-[#736B60] break-words">{this.state.message}</p>}
           <button type="button" onClick={this.handleRetry} className="mt-5 rounded-xl bg-[#5B7F63] px-4 py-2 text-sm font-medium text-white hover:bg-[#4B6B53]">
             Return to workspace
           </button>

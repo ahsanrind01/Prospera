@@ -4,10 +4,10 @@ import {
   Globe2,
   MapPin,
   Sliders,
+  Gauge,
   Play,
   Loader2,
   ShieldCheck,
-  TrendingUp,
   Sparkles,
   ChevronDown,
   Square,
@@ -24,7 +24,7 @@ interface SearchFormProps {
 // Research-backed high-converting B2B niches ranked by cold email reply rates & deal size
 const HIGH_CONVERTING_INDUSTRIES = [
   {
-    group: 'Common Local Business Searches',
+    group: 'Local businesses',
     items: [
       { name: 'Clinics', tag: 'Healthcare', avgDeal: 'Local service' },
       { name: 'Dentists', tag: 'Healthcare', avgDeal: 'High LTV' },
@@ -39,7 +39,7 @@ const HIGH_CONVERTING_INDUSTRIES = [
     ],
   },
   {
-    group: '1. Staffing & Recruiting Agencies',
+    group: 'Staffing & Recruiting Agencies',
     items: [
       { name: 'Staffing & Recruiting Agencies', tag: 'High Volume · 15-22% Reply Rate', avgDeal: '$5k-$25k' },
       { name: 'Healthcare Staffing Agencies', tag: 'High Margin · 18-24% Reply Rate', avgDeal: '$10k-$40k' },
@@ -49,27 +49,27 @@ const HIGH_CONVERTING_INDUSTRIES = [
     ],
   },
   {
-    group: '2. Non-Medical Home Care Agencies',
+    group: 'Non-Medical Home Care Agencies',
     items: [
       { name: 'Non-Medical Home Care Agencies', tag: 'Private Duty · 17-23% Reply Rate', avgDeal: '$8k-$35k' },
       { name: 'In-Home Senior & Companion Care', tag: 'Direct Pay · 16-22% Reply Rate', avgDeal: '$6k-$25k' },
     ],
   },
   {
-    group: '3. Freight Brokerages & Logistics',
+    group: 'Freight Brokerages & Logistics',
     items: [
       { name: 'Freight Brokerages', tag: 'High Volume · 14-19% Reply Rate', avgDeal: '$10k-$50k' },
       { name: '3PL Logistics Companies', tag: 'Supply Chain · 13-18% Reply Rate', avgDeal: '$15k-$60k' },
     ],
   },
   {
-    group: '4. Property Management Companies',
+    group: 'Property Management Companies',
     items: [
       { name: 'Property Management Companies', tag: 'Long Retainers · 16-22% Reply Rate', avgDeal: '$12k-$45k' },
     ],
   },
   {
-    group: '5. Niche Law Practices',
+    group: 'Niche Law Practices',
     items: [
       { name: 'Immigration Attorneys', tag: 'High Demand · 15-20% Reply Rate', avgDeal: '$5k-$25k' },
       { name: 'Workers\' Compensation Attorneys', tag: 'High Case Value · 14-19% Reply Rate', avgDeal: '$8k-$40k' },
@@ -77,7 +77,7 @@ const HIGH_CONVERTING_INDUSTRIES = [
     ],
   },
   {
-    group: '6. Mortgage & Commercial Storage',
+    group: 'Mortgage & Commercial Storage',
     items: [
       { name: 'Mortgage Brokers', tag: 'High Commission · 12-17% Reply Rate', avgDeal: '$5k-$20k' },
       { name: 'Self-Storage Facilities', tag: 'Unit Occupancy · 11-16% Reply Rate', avgDeal: '$4k-$15k' },
@@ -183,8 +183,8 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
             {compact ? 'Find leads' : 'Find good leads'}
           </h2>
           {!compact && (
-            <p className="text-[13px] text-[#8C8478] dark:text-[#8b949e] mt-1.5 leading-relaxed max-w-2xl">
-              Choose a business type, location, and lead count. Prospera will find businesses, check their digital presence, and prepare a reviewable draft.
+            <p className="text-[13px] text-[#736B60] dark:text-[#8b949e] mt-1.5 leading-relaxed max-w-2xl">
+              Choose a business type, a place and how many leads you want. Prospera finds the businesses, checks their websites and writes a draft for you to review.
             </p>
           )}
         </div>
@@ -193,11 +193,11 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
           type="button"
           onClick={pickRandomNiche}
           disabled={isLoading}
-          className="px-2.5 py-1 rounded-full border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] hover:bg-[#F4F1EA] dark:hover:bg-[#30363d] text-[11px] font-medium text-[#58524A] dark:text-[#c9d1d9] flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
-          title="Pick another top converting niche"
+          className="px-2.5 py-1 rounded-full border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] hover:bg-[#F4F1EA] dark:hover:bg-[#30363d] text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9] flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
+          title="Pick a random industry for me"
         >
           <Sparkles className="h-3 w-3 text-[#5B7F63] dark:text-[#7ee787]" />
-          <span>Discover</span>
+          <span>Surprise me</span>
         </button>
       </div>
 
@@ -206,16 +206,17 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
           {/* 1. Industry / Category Dropdown */}
           <div className={`${compact ? 'w-full' : 'md:col-span-6'} space-y-1`}>
             <div className="flex items-center justify-between">
-              <label className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9] truncate">
-                <Building2 className="h-3.5 w-3.5 text-[#8C8478] dark:text-[#8b949e] shrink-0" strokeWidth={1.75} />
+              <label htmlFor={isCustomIndustry ? 'search-custom-category-input' : 'search-industry-select'} className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9] truncate">
+                <Building2 className="h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e] shrink-0" strokeWidth={1.75} />
                 <span>Industry</span>
               </label>
               <button
                 type="button"
                 onClick={() => setIsCustomIndustry(!isCustomIndustry)}
-                className="text-[10.5px] text-[#5B7F63] dark:text-[#7ee787] hover:underline shrink-0"
+                disabled={isLoading}
+                className="px-1 py-0.5 text-[12px] font-medium text-[#4B6B53] dark:text-[#7ee787] underline underline-offset-2 decoration-[#CDDCC9] hover:decoration-current disabled:opacity-50 cursor-pointer shrink-0"
               >
-                {isCustomIndustry ? 'List' : 'Custom'}
+                {isCustomIndustry ? 'Choose from list' : 'Type my own'}
               </button>
             </div>
 
@@ -225,8 +226,9 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
                 type="text"
                 value={customIndustry}
                 onChange={(e) => setCustomIndustry(e.target.value)}
-                placeholder="Custom niche (e.g. Tree Care)…"
-                className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] placeholder-[#B3AA9C] dark:placeholder-[#6e7681] transition-all outline-none"
+                placeholder="For example: tree care"
+                autoFocus
+                className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] placeholder-[#857C70] dark:placeholder-[#6e7681] transition-all outline-none"
                 disabled={isLoading}
                 required
               />
@@ -249,15 +251,15 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
                   </optgroup>
                 ))}
               </select>
-              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8C8478] dark:text-[#8b949e]" />
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e]" />
               </div>
             )}
           </div>
 
           {/* 2. Country Dropdown */}
           <div className={`${compact ? 'w-full' : 'md:col-span-3'} space-y-1`}>
-            <label className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9]">
-              <Globe2 className="h-3.5 w-3.5 text-[#8C8478] dark:text-[#8b949e] shrink-0" strokeWidth={1.75} />
+            <label htmlFor="search-country-select" className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9]">
+              <Globe2 className="h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e] shrink-0" strokeWidth={1.75} />
               <span>Country</span>
             </label>
             <div className="relative">
@@ -274,23 +276,24 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
                 </option>
               ))}
             </select>
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8C8478] dark:text-[#8b949e]" />
+            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e]" />
             </div>
           </div>
 
           {/* 3. City Dropdown */}
           <div className={`${compact ? 'w-full' : 'md:col-span-3'} space-y-1`}>
             <div className="flex items-center justify-between">
-              <label className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9]">
-                <MapPin className="h-3.5 w-3.5 text-[#8C8478] dark:text-[#8b949e] shrink-0" strokeWidth={1.75} />
+              <label htmlFor={isCustomCity ? 'search-custom-city-input' : 'search-city-select'} className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9]">
+                <MapPin className="h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e] shrink-0" strokeWidth={1.75} />
                 <span>City</span>
               </label>
               <button
                 type="button"
                 onClick={() => setIsCustomCity(!isCustomCity)}
-                className="text-[10.5px] text-[#5B7F63] dark:text-[#7ee787] hover:underline"
+                disabled={isLoading}
+                className="px-1 py-0.5 text-[12px] font-medium text-[#4B6B53] dark:text-[#7ee787] underline underline-offset-2 decoration-[#CDDCC9] hover:decoration-current disabled:opacity-50 cursor-pointer"
               >
-                {isCustomCity ? 'List' : 'Custom'}
+                {isCustomCity ? 'Choose from list' : 'Type my own'}
               </button>
             </div>
 
@@ -300,8 +303,9 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
                 type="text"
                 value={customCity}
                 onChange={(e) => setCustomCity(e.target.value)}
-                placeholder="Enter city…"
-                className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] placeholder-[#B3AA9C] dark:placeholder-[#6e7681] transition-all outline-none"
+                placeholder={selectedCountry === 'United Kingdom' ? 'For example: Oxford' : 'For example: Portland, OR'}
+                autoFocus
+                className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] placeholder-[#857C70] dark:placeholder-[#6e7681] transition-all outline-none"
                 disabled={isLoading}
                 required
               />
@@ -320,64 +324,69 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
                   </option>
                 ))}
               </select>
-              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#8C8478] dark:text-[#8b949e]" />
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e]" />
               </div>
             )}
           </div>
 
           {/* 4. Batch Limit Dropdown */}
           <div className={`${compact ? 'w-full' : 'md:col-span-2'} space-y-1`}>
-            <label className="flex items-center justify-between text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9]">
-              <span className="flex items-center gap-1.5">
-                <Sliders className="h-3.5 w-3.5 text-[#8C8478] dark:text-[#8b949e] shrink-0" strokeWidth={1.75} />
-                <span>Target leads</span>
-              </span>
-              <span className="text-[#5B7F63] dark:text-[#7ee787] font-bold">{limit >= 10 ? 'MAX' : limit}</span>
+            <label htmlFor="search-limit-select" className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9]">
+              <Sliders className="h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e] shrink-0" strokeWidth={1.75} />
+              <span>How many leads</span>
             </label>
-            <select
-              id="search-limit-select"
-              value={limit}
-              onChange={(e) => setLimit(Number(e.target.value))}
-              className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] transition-all outline-none cursor-pointer"
-              disabled={isLoading}
-            >
-              <option value={2}>2 leads</option>
-              <option value={4}>4 leads</option>
-              <option value={6}>6 leads</option>
-              <option value={8}>8 leads</option>
-              <option value={10}>MAX · all usable leads</option>
-            </select>
+            <div className="relative">
+              <select
+                id="search-limit-select"
+                value={limit}
+                onChange={(e) => setLimit(Number(e.target.value))}
+                className="w-full appearance-none bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl pl-3 pr-9 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] transition-all outline-none cursor-pointer truncate"
+                disabled={isLoading}
+              >
+                <option value={2}>2 leads</option>
+                <option value={4}>4 leads</option>
+                <option value={6}>6 leads</option>
+                <option value={8}>8 leads</option>
+                <option value={10}>As many as possible</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e]" />
+            </div>
           </div>
 
           <div className={`${compact ? 'w-full' : 'md:col-span-2'} space-y-1`}>
-            <label className="flex items-center justify-between text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9]">
-              <span>Minimum score</span><span className="text-[#5B7F63] dark:text-[#7ee787] font-bold">{minQualifyingScore}</span>
+            <label htmlFor="search-min-score-select" className="flex items-center gap-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9]">
+              <Gauge className="h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e] shrink-0" strokeWidth={1.75} />
+              <span>Lowest score to accept</span>
             </label>
-            <select value={minQualifyingScore} onChange={(e) => setMinQualifyingScore(Number(e.target.value))} className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] outline-none cursor-pointer" disabled={isLoading}>
-              <option value={0}>Any score</option><option value={45}>45+ · broad</option><option value={60}>60+ · qualified</option><option value={75}>75+ · strong</option>
-            </select>
+            <div className="relative">
+              <select
+                id="search-min-score-select"
+                value={minQualifyingScore}
+                onChange={(e) => setMinQualifyingScore(Number(e.target.value))}
+                className="w-full appearance-none bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl pl-3 pr-9 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] transition-all outline-none cursor-pointer truncate"
+                disabled={isLoading}
+              >
+                <option value={0}>Any score</option>
+                <option value={45}>45 or more (wide)</option>
+                <option value={60}>60 or more (recommended)</option>
+                <option value={75}>75 or more (only the best)</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e]" />
+            </div>
           </div>
         </div>
 
-        {/* Informative High-Converting Target Banner */}
-        <div className="bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] rounded-xl p-2.5 space-y-1.5 text-[11.5px] text-[#58524A] dark:text-[#c9d1d9] leading-normal">
-          <div className="flex items-start gap-2">
-            <TrendingUp className="h-3.5 w-3.5 text-[#5B7F63] dark:text-[#7ee787] shrink-0 mt-0.5" />
-            <span className="break-words">
-              Searching for <strong>{isCustomIndustry ? customIndustry || 'a custom category' : selectedIndustry}</strong> in <strong>{isCustomCity ? customCity || 'a custom city' : selectedCity}</strong>
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-500 dark:text-slate-400 pt-1.5 border-t border-slate-200/60 dark:border-slate-800">
-            <span className="flex items-center gap-1">
-              <ShieldCheck className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
-              <span>Discovery Cell Guard (§8): 14d cooldown &amp; 90d cap (250 leads)</span>
-            </span>
-            <span className="font-semibold text-emerald-600 dark:text-emerald-400">Reviews Mode Default</span>
-          </div>
+        {/* What will be searched */}
+        <div className="bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] rounded-xl p-2.5 space-y-1.5 text-[12px] text-[#58524A] dark:text-[#c9d1d9] leading-normal">
+          <p className="break-words">
+            {isLoading ? 'Searching for' : 'Will search for'} <strong>{isCustomIndustry ? customIndustry.trim() || 'your industry' : selectedIndustry}</strong> in <strong>{isCustomCity ? customCity.trim() || 'your city' : selectedCity}</strong>.
+          </p>
+          <p className="text-[#736B60] dark:text-[#8b949e]">
+            Businesses already checked in an earlier search may be skipped.
+          </p>
         </div>
         {isLoading && progressMessage && (
-          <div className="flex items-start gap-2 rounded-xl border border-[#CAD8E2] dark:border-[#30363d] bg-[#F2F6F8] dark:bg-[#21262d] px-3 py-2 text-[11.5px] text-[#5C7690] dark:text-[#79c0ff]" aria-live="polite">
+          <div className="flex items-start gap-2 rounded-xl border border-[#CAD8E2] dark:border-[#30363d] bg-[#F2F6F8] dark:bg-[#21262d] px-3 py-2 text-[12px] text-[#5C7690] dark:text-[#79c0ff]" role="status">
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin mt-0.5" />
             <span>{progressMessage}</span>
           </div>
@@ -393,7 +402,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
                 className="flex-1 py-2.5 bg-[#5B7F63]/80 text-white text-[13px] font-medium rounded-xl flex items-center justify-center gap-2 shadow-xs cursor-wait"
               >
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Searching &amp; auditing…</span>
+                <span>Searching…</span>
               </button>
               {onCancelRun && (
                 <button
@@ -419,9 +428,9 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
             </button>
           )}
 
-          <div className="text-[10.5px] text-[#8C8478] dark:text-[#8b949e] flex items-center justify-center gap-1.5 text-center">
+          <div className="text-[11px] text-[#736B60] dark:text-[#8b949e] flex items-center justify-center gap-1.5 text-center">
             <ShieldCheck className="h-3 w-3 text-[#5B7F63] dark:text-[#7ee787] shrink-0" strokeWidth={1.75} />
-            <span>You approve every message before it can be sent</span>
+            <span>Nothing is sent without your approval</span>
           </div>
         </div>
       </form>

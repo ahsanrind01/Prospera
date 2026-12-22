@@ -108,7 +108,7 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
             />
           </div>
 
-          <div className="flex gap-1 overflow-x-auto pb-1 text-[11px] font-medium text-slate-500">
+          <div className="flex gap-1 overflow-x-auto pb-1 text-[12px] font-medium text-slate-500">
             {['all', 'active', 'escalated', 'waiting_client', 'closed'].map((st) => (
               <button
                 key={st}
@@ -155,12 +155,12 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
                         {c.customerName || c.customerPhone || 'Anonymous'}
                       </span>
                       {isEscalated && (
-                        <span className="px-1.5 py-0.2 bg-rose-100 dark:bg-rose-950 text-rose-600 text-[9px] font-bold rounded">
+                        <span className="px-1.5 py-0.2 bg-rose-100 dark:bg-rose-950 text-rose-600 text-[11px] font-bold rounded">
                           ESCALATED
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    <p className="text-[12px] text-slate-500 dark:text-slate-400 truncate">
                       {c.channelId.split('_')[0]} • {c.state}
                     </p>
                   </div>

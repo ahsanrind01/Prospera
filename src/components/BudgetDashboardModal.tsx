@@ -177,11 +177,11 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                 <h2 id="budget-modal-title" className="text-lg font-serif font-semibold text-slate-900 dark:text-white">
                   Provider Budgets &amp; Credit Governance
                 </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
                   Free-Tier Guard Active
                 </span>
               </div>
-              <p className="text-xs text-[#8C8478] dark:text-[#8b949e] mt-0.5">
+              <p className="text-xs text-[#736B60] dark:text-[#8b949e] mt-0.5">
                 Real-time usage tracking, account rotation failovers, and monthly free-tier budget caps.
               </p>
             </div>
@@ -235,14 +235,14 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                 </span>
               </div>
               {renderProgressBar(apifyTotals.used, apifyTotals.cap)}
-              <div className="mt-2 flex justify-between text-[11px] text-slate-500">
+              <div className="mt-2 flex justify-between text-[12px] text-slate-500">
                 <span>{((apifyTotals.used / Math.max(1, apifyTotals.cap)) * 100).toFixed(1)}% used</span>
                 <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                   ${apifyTotals.remaining.toFixed(2)} left
                 </span>
               </div>
               {(apifyTotals.unattributed > 0 || apifyTotals.inactiveAccountSpend > 0) && (
-                <p className="mt-2 text-[10px] leading-tight text-amber-700 dark:text-amber-300">
+                <p className="mt-2 text-[11px] leading-tight text-amber-700 dark:text-amber-300">
                   Includes ${(
                     apifyTotals.unattributed + apifyTotals.inactiveAccountSpend
                   ).toFixed(2)} historical/unattributed spend not assigned to active account cards.
@@ -262,7 +262,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                 </span>
                 <span className="text-xs text-slate-500">USD active</span>
               </div>
-              <p className="mt-2 text-[11px] text-slate-500 leading-tight">
+              <p className="mt-2 text-[12px] text-slate-500 leading-tight">
                 Temporary budget hold during active pipeline sourcing tasks.
               </p>
             </div>
@@ -279,7 +279,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                 </span>
                 <span className="text-xs text-slate-500">Apify failovers</span>
               </div>
-              <p className="mt-2 text-[11px] text-slate-500 leading-tight">
+              <p className="mt-2 text-[12px] text-slate-500 leading-tight">
                 Failover rotation active. Caps are local safeguards, not Apify-reported balances.
               </p>
             </div>
@@ -296,7 +296,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                 </span>
                 <span className="text-xs text-slate-500">services configured</span>
               </div>
-              <p className="mt-2 text-[11px] text-slate-500 leading-tight">
+              <p className="mt-2 text-[12px] text-slate-500 leading-tight">
                 Only authenticated &amp; active APIs appear here.
               </p>
             </div>
@@ -376,19 +376,19 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                               Account {acc.account}
                             </span>
                           </div>
-                          <span className="text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300">
+                          <span className="text-[12px] font-mono font-semibold text-slate-700 dark:text-slate-300">
                             ${acc.used.toFixed(2)} / ${acc.cap.toFixed(2)} USD
                           </span>
                         </div>
 
                         {renderProgressBar(acc.used, acc.cap)}
 
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                        <div className="flex items-center justify-between text-[12px] text-slate-500 pt-1">
                           <span>${acc.remaining.toFixed(2)} remaining</span>
                           {acc.reserved > 0 && (
                             <span className="text-amber-600 font-mono">${acc.reserved.toFixed(2)} reserved</span>
                           )}
-                          <span className="text-[10px] text-slate-400">Order #{index + 1}</span>
+                          <span className="text-[11px] text-slate-400">Order #{index + 1}</span>
                         </div>
                       </div>
                     );
@@ -445,18 +445,18 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                         <span className="font-bold text-xs capitalize text-slate-900 dark:text-white truncate">
                           {label}
                         </span>
-                        <span className="text-[10.5px] font-mono text-slate-600 dark:text-slate-400 shrink-0">
+                        <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400 shrink-0">
                           ${b.used.toFixed(2)} / ${b.cap.toFixed(2)}
                         </span>
                       </div>
 
-                      <p className="text-[10.5px] text-slate-500 leading-tight">
+                      <p className="text-[11px] text-slate-500 leading-tight">
                         {desc}
                       </p>
 
                       {renderProgressBar(b.used, b.cap)}
 
-                      <div className="flex items-center justify-between text-[10.5px] text-slate-500 pt-0.5">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
                         <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                           ${b.remaining.toFixed(2)} left
                         </span>
@@ -509,18 +509,18 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                               {info.label}
                             </span>
                           </div>
-                          <span className="text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300 shrink-0">
+                          <span className="text-[12px] font-mono font-semibold text-slate-700 dark:text-slate-300 shrink-0">
                             {p.used} / {p.cap} credits
                           </span>
                         </div>
 
-                        <p className="text-[10.5px] text-slate-500 leading-tight">
+                        <p className="text-[11px] text-slate-500 leading-tight">
                           {info.description}
                         </p>
 
                         {renderProgressBar(p.used, p.cap)}
 
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+                        <div className="flex items-center justify-between text-[12px] text-slate-500 pt-0.5">
                           <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                             {p.remaining} remaining
                           </span>
@@ -537,7 +537,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
           )}
 
           {/* Footer note */}
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-400">
             <span>
               Last updated: {updatedAt ? new Date(updatedAt).toLocaleTimeString() : 'Just now'} · All caps reset automatically at the beginning of each calendar month.
             </span>

@@ -97,25 +97,25 @@ export const ClientRoiReport: React.FC<ClientRoiReportProps> = ({ clientId, clie
         <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
           <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Customer Inquiries</div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{convs}</div>
-          <div className="text-[11px] text-slate-500 mt-1">Measured conversations only</div>
+          <div className="text-[12px] text-slate-500 mt-1">Measured conversations only</div>
         </div>
 
         <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
           <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Confirmed Bookings</div>
           <div className="text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">{bookings}</div>
-          <div className="text-[11px] text-slate-500 mt-1">{convs > 0 ? `${Math.round((bookings / convs) * 100)}% measured conversion` : 'No measured conversion data'}</div>
+          <div className="text-[12px] text-slate-500 mt-1">{convs > 0 ? `${Math.round((bookings / convs) * 100)}% measured conversion` : 'No measured conversion data'}</div>
         </div>
 
         <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
           <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Off-Hours Capture</div>
           <div className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1">{offHoursPct == null ? '—' : `${offHoursPct}%`}</div>
-          <div className="text-[11px] text-slate-500 mt-1">Measured night & weekend inquiries</div>
+          <div className="text-[12px] text-slate-500 mt-1">Measured night & weekend inquiries</div>
         </div>
 
         <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
           <div className="text-xs text-slate-500 dark:text-slate-400 font-medium">Median Response Speed</div>
           <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{medianRespSec == null ? '—' : `${medianRespSec}s`}</div>
-          <div className="text-[11px] text-slate-500 mt-1">Measured first response</div>
+          <div className="text-[12px] text-slate-500 mt-1">Measured first response</div>
         </div>
       </div>
 

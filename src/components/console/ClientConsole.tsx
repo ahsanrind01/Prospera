@@ -189,7 +189,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
         {/* Mode Switch & Checklist Drawer */}
         <div className="flex items-center gap-3">
           <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-right">
-            <div className="text-[11px] text-slate-400 font-semibold uppercase">Operating Mode</div>
+            <div className="text-[12px] text-slate-400 font-semibold uppercase">Operating Mode</div>
             <div className="text-sm font-bold text-slate-900 dark:text-white capitalize flex items-center justify-end gap-1">
               {client.agentMode === 'auto' ? (
                 <span className="text-emerald-600 dark:text-emerald-400 font-black">AUTO (Autonomous)</span>
@@ -373,7 +373,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                     <span className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
                       <Phone className="w-3.5 h-3.5" /> Missed-Call SMS
                     </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
                       Active
                     </span>
                   </div>
@@ -381,7 +381,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                   <p className="text-xs text-slate-500">
                     Immediately texts callers when a phone call goes unanswered or busy, offering calendar booking links.
                   </p>
-                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] space-y-1">
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[12px] space-y-1">
                     <span className="text-slate-400 block font-semibold">Auto-Response Template:</span>
                     <p className="italic text-slate-700 dark:text-slate-300">
                       "Hi! Sorry we missed your call at {client.businessName}. How can we help you today? Reply here or book online."
@@ -389,7 +389,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                   </div>
                 </div>
 
-                <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="text-[12px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <span>Inbound Webhook: <code>/api/delivery/missed-call</code></span>
                 </div>
               </div>
@@ -401,7 +401,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                     <span className="text-xs font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400 flex items-center gap-1.5">
                       <Code className="w-3.5 h-3.5" /> Web Concierge
                     </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
                       Ready
                     </span>
                   </div>
@@ -409,9 +409,9 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                   <p className="text-xs text-slate-500">
                     AI chat assistant grounded in {knowledgeCount} knowledge items, qualifying leads directly on the client's site.
                   </p>
-                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] space-y-1.5">
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[12px] space-y-1.5">
                     <span className="text-slate-400 block font-semibold">HTML Embed Snippet:</span>
-                    <code className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 break-all block">
+                    <code className="text-[11px] font-mono text-indigo-600 dark:text-indigo-400 break-all block">
                       &lt;script src="https://cdn.prospera.ai/widget.js" data-client="{clientId}" defer&gt;&lt;/script&gt;
                     </code>
                     <button
@@ -420,7 +420,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                         setCopiedSnippet(true);
                         setTimeout(() => setCopiedSnippet(false), 2000);
                       }}
-                      className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-indigo-600 hover:text-indigo-800 mt-1"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 mt-1"
                     >
                       {copiedSnippet ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                       {copiedSnippet ? 'Copied to Clipboard!' : 'Copy Script Tag'}
@@ -428,7 +428,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                   </div>
                 </div>
 
-                <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="text-[12px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <span>Chat Endpoint: <code>/api/delivery/chat-message</code></span>
                 </div>
               </div>
@@ -440,7 +440,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                     <span className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
                       <Clock className="w-3.5 h-3.5" /> After-Hours Form
                     </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
                       9:00 AM Queue
                     </span>
                   </div>
@@ -448,7 +448,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                   <p className="text-xs text-slate-500">
                     Captures overnight form inquiries and queues them for high-priority 9:00 AM local callback/SMS delivery.
                   </p>
-                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] space-y-1">
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[12px] space-y-1">
                     <span className="text-slate-400 block font-semibold">Priority Callback Window:</span>
                     <p className="text-slate-700 dark:text-slate-300 font-medium">
                       09:00 AM - 10:00 AM Local Time ({client.city || 'Austin, TX'})
@@ -456,7 +456,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                   </div>
                 </div>
 
-                <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="text-[12px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <span>Form Endpoint: <code>/api/delivery/after-hours</code></span>
                 </div>
               </div>
@@ -580,10 +580,10 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                 <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-xs space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-slate-700 dark:text-slate-300">Simulator Output:</span>
-                    {simResult && <span className={`text-[10px] font-bold ${simResult.error ? 'text-rose-600' : 'text-emerald-600'}`}>{simResult.error ? 'Request failed' : 'Adapter response'}</span>}
+                    {simResult && <span className={`text-[11px] font-bold ${simResult.error ? 'text-rose-600' : 'text-emerald-600'}`}>{simResult.error ? 'Request failed' : 'Adapter response'}</span>}
                   </div>
                   {simResult ? (
-                    <pre className="p-3 bg-white dark:bg-slate-900 rounded-lg text-[11px] font-mono overflow-x-auto text-slate-800 dark:text-slate-200 border border-slate-100 dark:border-slate-800">
+                    <pre className="p-3 bg-white dark:bg-slate-900 rounded-lg text-[12px] font-mono overflow-x-auto text-slate-800 dark:text-slate-200 border border-slate-100 dark:border-slate-800">
                       {JSON.stringify(simResult, null, 2)}
                     </pre>
                   ) : (
@@ -700,7 +700,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                 >
                   <div>
                     <h4 className="font-bold text-xs text-slate-900 dark:text-white">{svc.name}</h4>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
+                    <p className="text-[12px] text-slate-500 mt-0.5">
                       {svc.durationMinutes} mins • {svc.price ? `${svc.currency || 'USD'} ${svc.price}` : 'Price upon inquiry'}
                     </p>
                   </div>

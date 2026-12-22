@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Header } from './components/Header';
 import { SearchForm } from './components/SearchForm';
 import { LiveTraceFeed } from './components/LiveTraceFeed';
@@ -13,7 +13,7 @@ const BudgetDashboardModal = lazy(() => import('./components/BudgetDashboardModa
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })));
 const OperatorWorkspace = lazy(() => import('./components/console/OperatorWorkspace').then((module) => ({ default: module.OperatorWorkspace })));
 import { LeadRecord, LeadStatus, RunRecord, TraceEvent, SalesOutcomeStatus } from './types';
-import { ShieldAlert, Search, Scale, Activity, X, Square, Sliders } from 'lucide-react';
+import { ShieldAlert, Search, Scale, Activity, X, Square, Headset, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { z } from 'zod';
 import {
   apiClient,
@@ -29,6 +29,8 @@ import {
   runDetailsSchema,
 } from './lib/apiClient';
 import { useDocumentVisibility } from './lib/useDocumentVisibility';
+import { useEscapeKey } from './lib/useEscapeKey';
+import { approvalBlocker, statusLabel } from './lib/labels';
 
 export default function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -37,10 +39,17 @@ export default function App() {
   const [boardLeads, setBoardLeads] = useState<LeadRecord[]>([]);
   const [boardEvents, setBoardEvents] = useState<TraceEvent[]>([]);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
-  const [workspaceRunId, setWorkspaceRunId] = useState<string>('all');
+  const [workspaceRunId, setWorkspaceRunId] = useState<string>(
+    () => new URLSearchParams(window.location.search).get('runId') || 'all'
+  );
+  // The newest search is picked once, on the first load. After that the
+  // operator's own choice stands, including "All searches".
+  const hasPickedInitialRun = useRef(false);
+  const [initialLoad, setInitialLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
+  const [liveUpdatesLost, setLiveUpdatesLost] = useState(false);
   const isDocumentVisible = useDocumentVisibility();
 
   // Bulk action preflight & results state
@@ -52,6 +61,7 @@ export default function App() {
     useGenericRejection: boolean;
   } | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkDoneId, setBulkDoneId] = useState(0);
   const [bulkResultReport, setBulkResultReport] = useState<{
     action: 'approve' | 'reject' | 'send';
     results: BulkResultItem[];
@@ -107,15 +117,19 @@ export default function App() {
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [activeFilteredLeads, setActiveFilteredLeads] = useState<LeadRecord[]>([]);
 
-  // Safety Gate: Pending Undo Toast Notification
-  const [pendingToast, setPendingToast] = useState<{
-    id: string;
-    message: string;
-    count: number;
-    type: 'approve' | 'reject' | 'send';
-    timeoutId: any;
-    undo: () => void;
-  } | null>(null);
+  // Short confirmation or error message for the last action.
+  const [toast, setToast] = useState<{ id: number; message: string; tone: 'success' | 'error' } | null>(null);
+  const notify = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
+    setToast({ id: Date.now(), message, tone });
+  }, []);
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), toast.tone === 'error' ? 10000 : 5000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // Asks the board to show one stage, e.g. from the header's "to review" count.
+  const [stageRequest, setStageRequest] = useState<{ stage: string; id: number } | null>(null);
 
   // Sales Analytics Dashboard Modal
   const [isDashboardOpen, setIsDashboardOpen] = useState(false);
@@ -194,7 +208,7 @@ export default function App() {
     try {
       const [runsData, leadsRes, eventsRes, configData] = await Promise.all([
         apiClient.get<any>('/api/runs', undefined, runListSchema).catch(() => null),
-        fetchAllLeads().catch(() => []),
+        fetchAllLeads().catch(() => null),
         apiClient.get('/api/trace-events?limit=100', undefined, traceEventsSchema).catch(() => []),
         apiClient.get<any>('/api/config-status', undefined, configStatusSchema).catch(() => null),
       ]);
@@ -207,15 +221,30 @@ export default function App() {
           setActiveRun(running);
           setActiveRunId(running.id);
           setIsLoading(true);
-          setWorkspaceRunId((current) => (current === 'all' ? running.id : current));
-        } else if (!runsList.some((r: RunRecord) => r.status === 'running')) {
+        } else {
           setIsLoading(false);
-          if (runsList[0]?.id) setWorkspaceRunId((current) => (current === 'all' ? runsList[0].id : current));
+        }
+        if (!hasPickedInitialRun.current) {
+          hasPickedInitialRun.current = true;
+          const preferred = running?.id || runsList[0]?.id || 'all';
+          setWorkspaceRunId((current) =>
+            current !== 'all' && runsList.some((r: RunRecord) => r.id === current) ? current : preferred
+          );
         }
       }
 
-      setLeads(leadsRes);
-      setBoardLeads(leadsRes);
+      // Keep what is already on screen when a refresh fails; an empty board
+      // would read as "you have no leads".
+      if (leadsRes) {
+        setLeads(leadsRes);
+        setBoardLeads(leadsRes);
+      }
+      if (leadsRes && runsData) {
+        setInitialLoad('ready');
+      } else {
+        setInitialLoad((current) => (current === 'ready' ? 'ready' : 'failed'));
+        setUiError('Could not load your leads from the server. Check that it is running, then try again.');
+      }
 
       const nextEvents = Array.isArray(eventsRes) ? eventsRes : [];
       setEvents(nextEvents);
@@ -226,7 +255,8 @@ export default function App() {
       }
     } catch (err) {
       console.error('[App] Error fetching initial data:', err);
-      setUiError('Could not load the latest workspace data. Please retry.');
+      setInitialLoad((current) => (current === 'ready' ? 'ready' : 'failed'));
+      setUiError('Could not load the latest data. Please try again.');
     }
   }, [fetchAllLeads]);
 
@@ -349,6 +379,7 @@ export default function App() {
 
       eventSource.onopen = () => {
         setSseConnected(true);
+        setLiveUpdatesLost(false);
       };
 
       eventSource.onmessage = (e) => {
@@ -383,7 +414,7 @@ export default function App() {
 
       eventSource.onerror = () => {
         setSseConnected(false);
-        setUiError('Live activity disconnected. Reconnecting…');
+        setLiveUpdatesLost(true);
         eventSource?.close();
         reconnectTimeout = setTimeout(connectSSE, 3000);
       };
@@ -447,7 +478,7 @@ export default function App() {
   }, [activeRunId, isLoading, isDocumentVisible]);
 
   // ----------------------------------------------------
-  // Actions with Safety Gate & Undo Buffering
+  // Actions
   // ----------------------------------------------------
   const handleStartRun = async (category: string, city: string, country: string, limit: number, minQualifyingScore?: number) => {
     setUiError(null);
@@ -566,14 +597,7 @@ export default function App() {
       leadSchema as unknown as z.ZodType<LeadRecord>
     );
     setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
-    setPendingToast({
-      id: `toast_${Date.now()}`,
-      message: `Approved "${updated.raw?.name || 'lead'}" for outreach`,
-      count: 1,
-      type: 'approve',
-      timeoutId: 0,
-      undo: () => setPendingToast(null),
-    });
+    notify(`Approved ${updated.raw?.name || 'lead'}. Find it under “Approved and sent”.`);
     return updated;
   };
 
@@ -585,14 +609,7 @@ export default function App() {
       leadSchema as unknown as z.ZodType<LeadRecord>
     );
     setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
-    setPendingToast({
-      id: `toast_${Date.now()}`,
-      message: `Passed on "${updated.raw?.name || 'lead'}"`,
-      count: 1,
-      type: 'reject',
-      timeoutId: 0,
-      undo: () => setPendingToast(null),
-    });
+    notify(`Rejected ${updated.raw?.name || 'lead'}. Find it under “Not a fit”.`);
     return updated;
   };
 
@@ -637,15 +654,25 @@ export default function App() {
       leadSchema as unknown as z.ZodType<LeadRecord>
     );
     setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
-    setPendingToast({
-      id: `toast_${Date.now()}`,
-      message: `Recorded simulated dispatch for "${updated.raw?.name || 'lead'}" (no external message transmitted)`,
-      count: 1,
-      type: 'send',
-      timeoutId: 0,
-      undo: () => setPendingToast(null),
-    });
+    notify(`Marked ${updated.raw?.name || 'lead'} as sent. Prospera did not deliver the message itself.`);
     return updated;
+  };
+
+  const handleReconcileLead = async (leadId: string) => {
+    const result = await apiClient.post<{ changed: boolean }>(`/api/leads/${leadId}/reconcile`, {});
+    if (!result.changed) {
+      notify('Checked again. The stage is already right.');
+      return;
+    }
+    const updated = await apiClient.get<LeadRecord>(`/api/leads/${encodeURIComponent(leadId)}`, undefined, leadSchema as unknown as z.ZodType<LeadRecord>);
+    setLeads((prev) => prev.map((lead) => (lead.id === leadId ? updated : lead)));
+    notify(`${updated.raw?.name || 'The lead'} moved to: ${statusLabel(updated.status)}.`);
+  };
+
+  // Card buttons on the board have no place of their own to show an error, so
+  // a refused action is reported as a message instead of doing nothing.
+  const runCardAction = (action: Promise<unknown>) => {
+    action.catch((error) => notify(error instanceof Error ? error.message : 'That did not work. Please try again.', 'error'));
   };
 
   // Bulk Actions Handlers with Preflight and Result Reporting
@@ -658,11 +685,15 @@ export default function App() {
       const lead = leads.find((l) => l.id === id);
       if (!lead) return;
       if (lead.isSynthetic || lead.raw?.isSynthetic) {
-        blocked.push({ lead, reason: 'Synthetic demo lead cannot be approved' });
+        blocked.push({ lead, reason: 'Sample lead, cannot be approved' });
       } else if (lead.status === 'approved') {
-        blocked.push({ lead, reason: 'Already in approved state' });
+        blocked.push({ lead, reason: 'Already approved' });
+      } else if (lead.status !== 'awaiting_approval') {
+        blocked.push({ lead, reason: `Not waiting for review (${statusLabel(lead.status)})` });
       } else if (lead.raw?.commercialEligibility === 'excluded') {
-        blocked.push({ lead, reason: 'Excluded by commercial eligibility policy' });
+        blocked.push({ lead, reason: 'Excluded by your business rules' });
+      } else if (approvalBlocker(lead)) {
+        blocked.push({ lead, reason: approvalBlocker(lead) as string });
       } else {
         eligible.push({ lead });
       }
@@ -686,7 +717,9 @@ export default function App() {
       const lead = leads.find((l) => l.id === id);
       if (!lead) return;
       if (lead.status === 'rejected') {
-        blocked.push({ lead, reason: 'Already in rejected state' });
+        blocked.push({ lead, reason: 'Already rejected' });
+      } else if (!['awaiting_approval', 'approved'].includes(lead.status)) {
+        blocked.push({ lead, reason: `Cannot be rejected at this stage (${statusLabel(lead.status)})` });
       } else {
         eligible.push({ lead });
       }
@@ -711,23 +744,23 @@ export default function App() {
       if (!lead) return;
       const channel = lead.draft?.channel;
       const verification = lead.raw?.contactVerification as any;
-      const suppressed = Boolean(lead.raw?.suppressionState?.isSuppressed || lead.contactStrategy?.suppressionState?.isSuppressed);
+      const suppressed = Boolean((lead.raw as any)?.suppressionState?.isSuppressed || lead.contactStrategy?.suppressionState?.isSuppressed);
 
       if (lead.isSynthetic || lead.raw?.isSynthetic) {
-        blocked.push({ lead, reason: 'Synthetic demo lead cannot be dispatched' });
+        blocked.push({ lead, reason: 'Sample lead, cannot be sent' });
       } else if (suppressed) {
-        blocked.push({ lead, reason: 'Contact route is suppressed / opt-out active' });
+        blocked.push({ lead, reason: 'On the do-not-contact list' });
       } else if (lead.status !== 'approved') {
-        blocked.push({ lead, reason: `Status is '${lead.status.replace('_', ' ')}' (must be approved first)` });
+        blocked.push({ lead, reason: `Not approved yet (${statusLabel(lead.status)})` });
       } else if (!lead.draft?.message) {
-        blocked.push({ lead, reason: 'No outreach draft generated' });
+        blocked.push({ lead, reason: 'Has no message draft' });
       } else if (
         !(
           (channel === 'email' && ['provider_verified', 'operator_verified'].includes(verification?.email)) ||
           (channel === 'whatsapp' && ['provider_verified', 'operator_verified'].includes(verification?.whatsapp))
         )
       ) {
-        blocked.push({ lead, reason: `Destination route is not verified deliverable (${channel || 'unselected'})` });
+        blocked.push({ lead, reason: channel ? `The ${channel === 'email' ? 'email address' : 'contact'} is not verified yet` : 'No contact channel chosen' });
       } else {
         eligible.push({ lead });
       }
@@ -776,8 +809,8 @@ export default function App() {
           endpoint = `/api/leads/${id}/reject`;
           const reason =
             (bulkPreflight?.useGenericRejection
-              ? 'Generic bulk operator rejection'
-              : bulkPreflight?.rejectionReason) || 'Bulk operator review action';
+              ? 'No specific reason given'
+              : bulkPreflight?.rejectionReason) || 'No specific reason given';
           body = { reason };
           idempotencyKey = `reject:${id}:bulk`;
         } else if (action === 'send') {
@@ -796,9 +829,9 @@ export default function App() {
         results.push({ id, leadName, status: 'succeeded', updatedLead: updated });
       } catch (err: any) {
         if (err?.isConflict || err?.status === 409) {
-          results.push({ id, leadName, status: 'conflict', error: 'Concurrent update conflict (409)' });
+          results.push({ id, leadName, status: 'conflict', error: 'Someone changed this lead in the meantime. Open it and try again.' });
         } else {
-          results.push({ id, leadName, status: 'failed', error: err?.message || 'Operation failed' });
+          results.push({ id, leadName, status: 'failed', error: err?.message || 'Did not work' });
         }
       }
     }
@@ -809,6 +842,7 @@ export default function App() {
 
     setBulkBusy(false);
     setBulkPreflight(null);
+    setBulkDoneId((id) => id + 1);
     setBulkResultReport({ action, results });
   };
 
@@ -881,13 +915,23 @@ export default function App() {
     }
   };
 
-  const selectedLead = leads.find((l) => l.id === selectedLeadId) || null;
+  const selectedLead = leads.find((l) => l.id === selectedLeadId) || boardLeads.find((l) => l.id === selectedLeadId) || null;
 
   const isDemoMode = Boolean(
     activeRun?.isDemoMode ||
     (runs.length > 0 && runs[0]?.isDemoMode) ||
     leads.some((l) => l.raw?.isSynthetic || l.isSynthetic)
   );
+
+  const isRunActive = activeRun?.status === 'running' || isLoading;
+  useEscapeKey(isActivityDrawerOpen, () => setIsActivityDrawerOpen(false));
+
+  const showBoardStage = (stage: string) => {
+    setSidebarTab('find');
+    setWorkspaceRunId('all');
+    setStageRequest({ stage, id: Date.now() });
+    window.requestAnimationFrame(() => document.getElementById('leads-board-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
 
   const disagreedLeadsCount = leads.filter((l) => l.arbiter && !l.arbiter.agrees).length;
 
@@ -898,12 +942,14 @@ export default function App() {
         runs={runs}
         leads={leads}
         activeRun={activeRun}
-        sseConnected={sseConnected}
+        liveUpdatesLost={liveUpdatesLost}
+        isRunActive={isRunActive}
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenSettings={() => setIsSettingsOpen(true)}
-        onOpenDashboard={undefined}
-        onOpenLogs={undefined}
+        onOpenReviewQueue={() => showBoardStage('awaiting_approval')}
+        onOpenActivityDrawer={() => setIsActivityDrawerOpen(true)}
+        onGoHome={() => setSidebarTab('find')}
         onCancelRun={handleCancelRun}
         onNewSearch={() => {
           setSidebarTab('find');
@@ -924,7 +970,7 @@ export default function App() {
           <ShieldAlert className="h-4 w-4 text-[#A8763F] shrink-0" strokeWidth={1.75} />
           <span>
             <strong className="font-medium text-[#A8763F]">Demo mode.</strong>{' '}
-            No places API key configured, so we're showing sample leads. Approving and sending are turned off.
+            These are sample leads, because no business-search key is set up yet. Approving and sending are turned off.
           </span>
         </div>
       )}
@@ -932,40 +978,29 @@ export default function App() {
       {uiError && (
         <div role="alert" className="mx-4 mt-3 rounded-xl border border-[#E7B8B0] bg-[#FFF4F1] px-4 py-3 text-[13px] text-[#9A493D] flex items-center justify-between gap-3">
           <span>{uiError}</span>
-          <button type="button" onClick={() => setUiError(null)} className="shrink-0 rounded-lg px-2 py-1 font-semibold hover:bg-[#F9DDD8]" aria-label="Dismiss error">Dismiss</button>
+          <span className="flex shrink-0 items-center gap-1">
+            <button type="button" onClick={() => { setUiError(null); void fetchAllData(); }} className="rounded-lg px-2 py-1 font-semibold hover:bg-[#F9DDD8]">Reload</button>
+            <button type="button" onClick={() => setUiError(null)} className="rounded-lg px-2 py-1 font-semibold hover:bg-[#F9DDD8]" aria-label="Dismiss error">Dismiss</button>
+          </span>
         </div>
       )}
-
-      {/* Floating Right Trigger Button for Agent Activity Drawer */}
-      <button
-        onClick={() => setIsActivityDrawerOpen((prev) => !prev)}
-        className="fixed right-0 top-1/2 -translate-y-1/2 z-40 bg-[#5C7690] hover:bg-[#48637F] text-white px-3 py-3 rounded-l-2xl shadow-xl flex items-center gap-2 transition-all cursor-pointer group"
-        title={isActivityDrawerOpen ? "Close Live Agent Activity Drawer" : "Open Live Agent Activity Drawer"}
-      >
-        <Activity className="h-4.5 w-4.5" />
-        {(activeRun?.status === 'running' || isLoading) && (
-          <span className="h-2 w-2 rounded-full bg-[#f0883e] animate-ping" />
-        )}
-        <span className="text-[12px] font-medium hidden group-hover:inline-block pr-1 transition-all">
-          {isActivityDrawerOpen ? 'Close Activity' : 'Agent Activity'}
-        </span>
-      </button>
 
       {/* Main Responsive Split Layout: 20% Sidebar Column + 80% Main Content Area */}
       <main className="flex-1 flex flex-col lg:flex-row w-full max-w-[1760px] mx-auto min-h-[calc(100vh-68px)]">
         {/* Left Column Sidebar (~20-22% width on desktop) */}
         <aside className="w-full lg:w-[26%] xl:w-[22%] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] p-4 sm:p-5 flex flex-col gap-4 overflow-x-hidden min-w-0">
           {/* Navigation Tabs Header */}
-          <div className="bg-[#F4EFDF] dark:bg-[#21262d] p-1 rounded-2xl flex items-center border border-[#E6E0D4] dark:border-[#30363d] gap-1">
+          <div role="group" aria-label="Main sections" className="bg-[#F4EFDF] dark:bg-[#21262d] p-1 rounded-2xl flex items-center border border-[#E6E0D4] dark:border-[#30363d] gap-1">
             <button
               type="button"
               onClick={() => setSidebarTab('find')}
-              className={`flex-1 py-2 px-2 rounded-xl text-[11.5px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
+              aria-pressed={sidebarTab === 'find'}
+              className={`flex-auto min-w-0 py-2 px-1.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
                 sidebarTab === 'find'
                   ? 'bg-white dark:bg-[#30363d] text-[#2C2924] dark:text-[#f0f6fc] shadow-xs font-semibold'
-                  : 'text-[#8C8478] dark:text-[#8b949e] hover:text-[#58524A] dark:hover:text-[#c9d1d9]'
+                  : 'text-[#736B60] dark:text-[#8b949e] hover:text-[#58524A] dark:hover:text-[#c9d1d9]'
               }`}
-              title="Find Businesses & Search Form"
+              title="Search for businesses and work through your leads"
             >
               <Search className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
               <span className="truncate">Find</span>
@@ -974,17 +1009,18 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSidebarTab('second_opinion')}
-              className={`flex-1 py-2 px-2 rounded-xl text-[11.5px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
+              aria-pressed={sidebarTab === 'second_opinion'}
+              className={`flex-auto min-w-0 py-2 px-1.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
                 sidebarTab === 'second_opinion'
                   ? 'bg-white dark:bg-[#30363d] text-[#2C2924] dark:text-[#f0f6fc] shadow-xs font-semibold'
-                  : 'text-[#8C8478] dark:text-[#8b949e] hover:text-[#58524A] dark:hover:text-[#c9d1d9]'
+                  : 'text-[#736B60] dark:text-[#8b949e] hover:text-[#58524A] dark:hover:text-[#c9d1d9]'
               }`}
-              title="Leads with score changes"
+              title="Leads whose score changed when it was double-checked"
             >
               <Scale className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span className="truncate">Scores</span>
+              <span className="truncate">Re-scored</span>
               {disagreedLeadsCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff] font-semibold shrink-0">
+                <span className="px-1.5 py-0.2 rounded-full text-[11px] bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff] font-semibold shrink-0">
                   {disagreedLeadsCount}
                 </span>
               )}
@@ -993,15 +1029,16 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSidebarTab('operator_console')}
-              className={`flex-1 py-2 px-2 rounded-xl text-[11.5px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
+              aria-pressed={sidebarTab === 'operator_console'}
+              className={`flex-auto min-w-0 py-2 px-1.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
                 sidebarTab === 'operator_console'
                   ? 'bg-white dark:bg-[#30363d] text-[#2C2924] dark:text-[#f0f6fc] shadow-xs font-semibold'
-                  : 'text-[#8C8478] dark:text-[#8b949e] hover:text-[#58524A] dark:hover:text-[#c9d1d9]'
+                  : 'text-[#736B60] dark:text-[#8b949e] hover:text-[#58524A] dark:hover:text-[#c9d1d9]'
               }`}
-              title="Operator Console & Assistant Approvals"
+              title="Replies, approvals, follow-ups and clients"
             >
-              <Activity className="h-3.5 w-3.5 shrink-0 text-indigo-500" strokeWidth={1.75} />
-              <span className="truncate">Console</span>
+              <Headset className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span className="truncate">Operations</span>
             </button>
           </div>
 
@@ -1021,33 +1058,33 @@ export default function App() {
                 <div className="flex items-center gap-2.5 text-[#7A6683] dark:text-[#d2a8ff]">
                   <Scale className="h-4.5 w-4.5" strokeWidth={1.75} />
                   <h4 className="text-[14px] font-serif font-medium text-[#2C2924] dark:text-[#f0f6fc]">
-                    Score changes
+                    Re-scored leads
                   </h4>
                 </div>
-                <p className="text-[12.5px] text-[#8C8478] dark:text-[#8b949e] leading-relaxed">
-                  Leads where the score changed after an evidence review.
+                <p className="text-[12.5px] text-[#736B60] dark:text-[#8b949e] leading-relaxed">
+                  Every score is checked a second time against the evidence. These are the leads where that check changed the score, so look at them before you decide.
                 </p>
                 <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] flex items-center justify-between text-[12px]">
-                  <span className="text-[#8C8478] dark:text-[#8b949e]">Flagged reviews:</span>
+                  <span className="text-[#736B60] dark:text-[#8b949e]">Scores changed</span>
                   <span className="font-semibold text-[#7A6683] dark:text-[#d2a8ff] px-2 py-0.5 rounded-full bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)]">
-                    {disagreedLeadsCount} leads
+                    {disagreedLeadsCount} {disagreedLeadsCount === 1 ? 'lead' : 'leads'}
                   </span>
                 </div>
                 <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] grid grid-cols-2 gap-2 text-[12px]">
-                  <div><span className="text-[#8C8478] dark:text-[#8b949e] block">Searches run</span><strong className="text-[#2C2924] dark:text-[#f0f6fc]">{runs.length}</strong></div>
-                  <div><span className="text-[#8C8478] dark:text-[#8b949e] block">Candidates found</span><strong className="text-[#2C2924] dark:text-[#f0f6fc]">{runs.reduce((total, run) => total + (run.rawCandidatesDiscovered || run.totalLeadsFound || 0), 0) || leads.length}</strong></div>
+                  <div><span className="text-[#736B60] dark:text-[#8b949e] block">Searches run</span><strong className="text-[#2C2924] dark:text-[#f0f6fc]">{runs.length}</strong></div>
+                  <div><span className="text-[#736B60] dark:text-[#8b949e] block">Businesses found</span><strong className="text-[#2C2924] dark:text-[#f0f6fc]">{runs.reduce((total, run) => total + (run.rawCandidatesDiscovered || run.totalLeadsFound || 0), 0) || leads.length}</strong></div>
                 </div>
               </div>
             ) : (
-              <div className="bg-white dark:bg-[#161b22] border border-indigo-200 dark:border-indigo-900/60 rounded-2xl p-4.5 space-y-3 shadow-xs">
-                <div className="flex items-center gap-2.5 text-indigo-600 dark:text-indigo-400">
-                  <Activity className="h-4.5 w-4.5" strokeWidth={1.75} />
-                  <h4 className="text-[14px] font-bold text-slate-900 dark:text-white">
-                    Operator Console
+              <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-4.5 space-y-3 shadow-xs">
+                <div className="flex items-center gap-2.5 text-[#5B7F63] dark:text-[#7ee787]">
+                  <Headset className="h-4.5 w-4.5" strokeWidth={1.75} />
+                  <h4 className="text-[14px] font-serif font-medium text-[#2C2924] dark:text-[#f0f6fc]">
+                    Operations
                   </h4>
                 </div>
-                <p className="text-[12px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Oversee live AI client assistants, review draft message approvals, manage client knowledge bases, and calibrate conversion weights.
+                <p className="text-[12.5px] text-[#736B60] dark:text-[#8b949e] leading-relaxed">
+                  Your daily work after a lead is found: answer replies, approve messages, do follow-ups, and look after clients.
                 </p>
               </div>
             )}
@@ -1058,16 +1095,22 @@ export default function App() {
         <section className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-6">
           {sidebarTab === 'operator_console' ? (
             /* 1. Operator Console Workspace */
-            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading operator console…</div>}><OperatorWorkspace initialView={operatorConsoleInitialView} onOpenLead={handleSelectLead} /></Suspense>
+            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading…</div>}><OperatorWorkspace initialView={operatorConsoleInitialView} onOpenLead={handleSelectLead} /></Suspense>
           ) : sidebarTab === 'find' ? (
             /* 2. Sales Intelligence Cockpit Board */
             <LeadBoard
               leads={boardLeads}
               runs={runs}
               onSelectLead={handleSelectLead}
-              onApproveLead={handleApproveLead}
-              onRejectLead={handleRejectLead}
-              onSendLead={handleSendLead}
+              isInitialLoading={initialLoad === 'loading'}
+              loadFailed={initialLoad === 'failed'}
+              onRetryLoad={() => { setUiError(null); setInitialLoad('loading'); void fetchAllData(); }}
+              stageRequest={stageRequest}
+              onApproveLead={(leadId) => runCardAction(handleApproveLead(leadId))}
+              onRejectLead={(leadId) => runCardAction(handleRejectLead(leadId))}
+              onSendLead={(leadId) => runCardAction(handleSendLead(leadId))}
+              onReconcileLead={(leadId) => runCardAction(handleReconcileLead(leadId))}
+              bulkDoneId={bulkDoneId}
               onBulkApprove={handleBulkApprove}
               onBulkReject={handleBulkReject}
               onBulkSend={handleBulkSend}
@@ -1087,12 +1130,12 @@ export default function App() {
       {/* Agent Activity Right Slide-Over Drawer (Crisp backdrop, no blur) */}
       {isActivityDrawerOpen && (
         <div className="fixed inset-0 z-50 overflow-hidden">
-          {/* Backdrop is intentionally non-dismissable while activity is live.
-              Accidental clicks during SSE updates used to close the drawer with
-              a jarring jump and hide the run the operator was watching. */}
+          {/* While a search is running the backdrop ignores clicks, so a stray
+              click cannot hide the run being watched. Otherwise it closes. */}
           <div
-            className="fixed inset-0 bg-black/10 transition-opacity animate-fade-in"
+            className="fixed inset-0 bg-black/20 transition-opacity animate-fade-in"
             aria-hidden="true"
+            onClick={() => { if (!isRunActive) setIsActivityDrawerOpen(false); }}
           />
 
           {/* Slide-over Drawer Container */}
@@ -1109,35 +1152,36 @@ export default function App() {
                       <h3 id="activity-drawer-title" className="text-[16px] font-serif font-medium text-[#2C2924] dark:text-[#f0f6fc]">
                         Activity
                       </h3>
-                      {(activeRun?.status === 'running' || isLoading) && (
-                        <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.18)] text-[#9A493D] dark:text-[#ff7b72] text-[11px] font-medium border border-[#E7B8B0] dark:border-[rgba(248,81,73,0.35)]">
+                      {isRunActive && (
+                        <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.18)] text-[#9A493D] dark:text-[#ff7b72] text-[12px] font-medium border border-[#E7B8B0] dark:border-[rgba(248,81,73,0.35)]">
                           <span className="h-1.5 w-1.5 rounded-full bg-[#C45D50] animate-pulse" />
                           <span>Running</span>
                         </span>
                       )}
                     </div>
-                    <p className="text-[12px] text-[#8C8478] dark:text-[#8b949e]">
-                      {workspaceRunId === 'all' ? 'Showing activity from all runs.' : 'Showing activity for the selected run only.'}
+                    <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">
+                      {workspaceRunId === 'all' ? 'What happened in all your searches.' : 'What happened in the search you selected.'}
                     </p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {(activeRun?.status === 'running' || isLoading) && (
+                  {isRunActive && (
                     <button
                       onClick={handleCancelRun}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.18)] border border-[#E7B8B0] dark:border-[rgba(248,81,73,0.35)] text-[#9A493D] dark:text-[#ff7b72] hover:bg-[#F9DDD8] transition-colors cursor-pointer shadow-xs"
                       title="Stop the current search"
                     >
                       <Square className="h-3 w-3 fill-current" />
-                      <span>Stop run</span>
+                      <span>Stop search</span>
                     </button>
                   )}
 
                   <button
                     onClick={() => setIsActivityDrawerOpen(false)}
-                    className="p-2 rounded-full text-[#8C8478] hover:text-[#2C2924] hover:bg-[#EFECE6] dark:hover:bg-[#30363d] dark:text-[#8b949e] dark:hover:text-[#f0f6fc] transition-colors cursor-pointer"
-                    title="Close Activity Drawer"
+                    className="p-2 rounded-full text-[#736B60] hover:text-[#2C2924] hover:bg-[#EFECE6] dark:hover:bg-[#30363d] dark:text-[#8b949e] dark:hover:text-[#f0f6fc] transition-colors cursor-pointer"
+                    title="Close activity (Escape)"
+                    aria-label="Close activity"
                   >
                     <X className="h-5 w-5" />
                   </button>
@@ -1145,11 +1189,12 @@ export default function App() {
               </div>
 
               {/* Drawer Scrollable Content */}
-              <div className="flex-1 overflow-y-auto p-6 bg-[#FAF8F4] dark:bg-[#0d1117] custom-scrollbar">
+              <div className="flex-1 min-h-0 p-6 bg-[#FAF8F4] dark:bg-[#0d1117]">
                 <LiveTraceFeed
                   events={boardEvents}
                   activeRunId={activityRunId}
                   onSelectLead={handleSelectLead}
+                  isRunning={isRunActive}
                   drawerMode={true}
                 />
               </div>
@@ -1158,18 +1203,24 @@ export default function App() {
         </div>
       )}
 
-      {/* Interactive Undo Toast Banner (Gap 5 Fix) */}
-      {pendingToast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-[#2C2924] text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-3.5 border border-[#4A453E] animate-slide-up">
-          <div className="flex items-center gap-2 text-[13px]">
-            <span className="h-2 w-2 rounded-full bg-[#5B7F63] animate-ping" />
-            <span>{pendingToast.message}</span>
-          </div>
+      {/* Result of the last action */}
+      {toast && (
+        <div
+          key={toast.id}
+          role={toast.tone === 'error' ? 'alert' : 'status'}
+          className={`fixed bottom-6 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-[70] px-4 py-3 rounded-2xl shadow-xl flex items-center gap-3 border text-white animate-fade-in ${
+            toast.tone === 'error' ? 'bg-[#743F33] border-[#A85F4F]' : 'bg-[#2C2924] border-[#4A453E]'
+          }`}
+        >
+          {toast.tone === 'error' ? <AlertTriangle className="h-4 w-4 shrink-0" /> : <CheckCircle2 className="h-4 w-4 shrink-0" />}
+          <span className="flex-1 text-[13px]">{toast.message}</span>
           <button
-            onClick={pendingToast.undo}
-            className="px-2.5 py-1 rounded-lg text-[12px] font-semibold bg-[#4A453E] hover:bg-[#5C554D] text-[#E8D9C0] hover:text-white transition-colors"
+            type="button"
+            onClick={() => setToast(null)}
+            className="shrink-0 p-1 rounded-lg hover:bg-white/15 transition-colors"
+            aria-label="Dismiss message"
           >
-            Undo (4s)
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
@@ -1229,7 +1280,7 @@ export default function App() {
           onOpenLogs={() => handleOpenLogs()}
           onOpenBudgets={() => setIsBudgetDashboardOpen(true)}
           onOpenAnalytics={() => setIsDashboardOpen(true)}
-          onOpenReviewQueue={() => { setSidebarTab('find'); window.requestAnimationFrame(() => document.getElementById('leads-board-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })); }}
+          onOpenReviewQueue={() => showBoardStage('awaiting_approval')}
           onOpenScoreChanges={() => { setSidebarTab('second_opinion'); window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' })); }}
         />
       </Suspense>

@@ -53,7 +53,7 @@ const Badge: React.FC<{
     neutral: 'bg-[#FAF8F4] text-[#58524A] border-[#E6E0D4] dark:bg-[#21262d] dark:text-[#c9d1d9] dark:border-[#30363d]',
   };
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium capitalize ${styles[tone]}`}>
+    <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium capitalize ${styles[tone]}`}>
       {icon}
       {children}
     </span>
@@ -223,7 +223,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
         {/* Candidate Yield & Readiness */}
         <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8C8478]">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider text-[#736B60]">
               <Target className="h-4 w-4 text-[#5B7F63]" /> Candidate Yield
             </div>
             <Badge tone={toneFor(yieldAssessment?.yieldBand)}>
@@ -234,22 +234,22 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
             <strong className="text-2xl font-serif text-[#2C2924] dark:text-[#f0f6fc]">
               {yieldAssessment?.yieldScore ?? '—'}
             </strong>
-            <span className="text-[11px] text-[#8C8478]">/100 contact-route readiness</span>
+            <span className="text-[12px] text-[#736B60]">/100 contact-route readiness</span>
             {yieldAssessment?.expectedContactReadiness !== undefined && (
-              <span className="text-[10.5px] text-[#5C7690] dark:text-[#79c0ff]">
+              <span className="text-[11px] text-[#5C7690] dark:text-[#79c0ff]">
                 ({Math.round((yieldAssessment.expectedContactReadiness || 0) * 100)}% contactable)
               </span>
             )}
           </div>
-          <p className="text-[11px] text-[#58524A] dark:text-[#c9d1d9] leading-snug">
+          <p className="text-[12px] text-[#58524A] dark:text-[#c9d1d9] leading-snug">
             {yieldAssessment?.reasons?.[0] || 'No yield assessment recorded.'}
           </p>
           {yieldAssessment?.disqualificationReason && (
-            <p className="text-[10.5px] text-[#A85F4F] font-medium">
+            <p className="text-[11px] text-[#A85F4F] font-medium">
               Disqualified: {yieldAssessment.disqualificationReason}
             </p>
           )}
-          <div className="flex flex-wrap gap-1 text-[10px] text-[#8C8478] pt-1">
+          <div className="flex flex-wrap gap-1 text-[11px] text-[#736B60] pt-1">
             <span>Routes:</span>
             {yieldAssessment?.availableRoutes?.length ? (
               yieldAssessment.availableRoutes.map((r) => (
@@ -266,7 +266,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
         {/* Commercial Eligibility & Operating Model */}
         <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8C8478]">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider text-[#736B60]">
               <ShieldCheck className="h-4 w-4 text-[#5C7690]" /> Eligibility &amp; Area
             </div>
             <Badge tone={toneFor(eligibility)}>{label(eligibility)}</Badge>
@@ -279,10 +279,10 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                 : label(raw.geographyStatus || 'Unknown')}
             </Badge>
           </div>
-          <p className="text-[11px] text-[#58524A] dark:text-[#c9d1d9]">
+          <p className="text-[12px] text-[#58524A] dark:text-[#c9d1d9]">
             Entity: <strong className="capitalize">{label(raw.entityType || 'Unknown')}</strong> · Model: <strong className="capitalize">{label(raw.procurementModel || 'Unknown')}</strong>
           </p>
-          <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-[#8C8478] dark:text-[#8b949e]">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#736B60] dark:text-[#8b949e]">
             <span>
               Evidence confidence:{' '}
               <strong className="text-[#58524A] dark:text-[#c9d1d9]">
@@ -293,12 +293,12 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
             <span>Evidence quality, not conversion probability</span>
           </div>
           {raw.eligibilityMissingEvidence?.length ? (
-            <p className="text-[10.5px] text-[#8A6427] dark:text-[#f2cc60]">
+            <p className="text-[11px] text-[#8A6427] dark:text-[#f2cc60]">
               Missing: {raw.eligibilityMissingEvidence.slice(0, 2).join('; ')}
             </p>
           ) : null}
           {raw.eligibilityRecheckAfter && (
-            <p className="text-[10px] text-[#8C8478] flex items-center gap-1">
+            <p className="text-[11px] text-[#736B60] flex items-center gap-1">
               <Clock className="h-3 w-3" /> Recheck after: {new Date(raw.eligibilityRecheckAfter).toLocaleDateString()}
             </p>
           )}
@@ -307,7 +307,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
         {/* Primary & Backup Contact Routes */}
         <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8C8478]">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider text-[#736B60]">
               <CheckCircle2 className="h-4 w-4 text-[#5B7F63]" /> Recommended Route
             </div>
             {primaryRoute?.confidence && (
@@ -318,12 +318,12 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
           </div>
           {rejectedEmailRoute && !primaryRoute ? (
             <div className="space-y-1 py-1">
-              <p className="text-[11px] text-[#A85F4F]">Email route withheld: {primaryEmailInvalid ? 'provider validation marked this address invalid.' : 'domain does not match the observed business website.'}</p>
-              <p className="text-[10px] text-[#8A6427]">Research required before using that address.</p>
+              <p className="text-[12px] text-[#A85F4F]">Email route withheld: {primaryEmailInvalid ? 'provider validation marked this address invalid.' : 'domain does not match the observed business website.'}</p>
+              <p className="text-[11px] text-[#8A6427]">Research required before using that address.</p>
             </div>
           ) : primaryRoute?.destination ? (
             <>
-              {rejectedEmailRoute && <p className="text-[10.5px] text-[#A85F4F]">Email route withheld as {primaryEmailInvalid ? 'invalid' : 'domain-conflicted'}; showing the safest available phone route.</p>}
+              {rejectedEmailRoute && <p className="text-[11px] text-[#A85F4F]">Email route withheld as {primaryEmailInvalid ? 'invalid' : 'domain-conflicted'}; showing the safest available phone route.</p>}
               <div className="flex items-center gap-2">
                 <strong className="capitalize text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">
                   {label(primaryRoute.channel)}
@@ -335,19 +335,19 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
               <p className="break-all text-[12px] font-mono text-[#5C7690] dark:text-[#79c0ff]">
                 {primaryRoute.destination}
               </p>
-              <p className="text-[10.5px] text-[#58524A] dark:text-[#c9d1d9] line-clamp-2">
+              <p className="text-[11px] text-[#58524A] dark:text-[#c9d1d9] line-clamp-2">
                 {primaryRoute.actionPrompt || primaryRoute.reasoning || lead.contactStrategy?.strongestAngle || 'Direct route'}
               </p>
               {backupRoute?.destination && (
-                <p className="text-[10px] text-[#8C8478] truncate">
+                <p className="text-[11px] text-[#736B60] truncate">
                   Backup: <strong className="capitalize">{backupRoute.channel}</strong> ({backupRoute.destination})
                 </p>
               )}
             </>
           ) : (
             <div className="space-y-1 py-1">
-              <p className="text-[11px] text-[#8C8478]">No verified route available.</p>
-              <p className="text-[10px] text-[#8A6427]">Research required before automated outreach.</p>
+              <p className="text-[12px] text-[#736B60]">No verified route available.</p>
+              <p className="text-[11px] text-[#8A6427]">Research required before automated outreach.</p>
             </div>
           )}
         </div>
@@ -355,10 +355,10 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
         {/* Route-Specific Safety & Suppression Controls */}
         <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#8C8478]">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wider text-[#736B60]">
               <AlertTriangle className="h-4 w-4 text-[#A8763F]" /> Safety &amp; Suppression
             </div>
-            <span className="text-[10.5px] text-[#8C8478]">{sourceCount} sources</span>
+            <span className="text-[11px] text-[#736B60]">{sourceCount} sources</span>
           </div>
 
           {/* Per-Channel Status Indicators */}
@@ -372,7 +372,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
           </div>
 
           {/* Effective Route Status Banner */}
-          <div className="text-[10.5px] text-[#8C8478] pt-0.5">
+          <div className="text-[11px] text-[#736B60] pt-0.5">
             <span>Route status: </span>
             <strong className={effectiveRouteStatus.tone === 'good' ? 'text-[#3F5A45] dark:text-[#7ee787]' : effectiveRouteStatus.tone === 'bad' ? 'text-[#A85F4F] dark:text-[#ff7b72]' : 'text-[#8A6427] dark:text-[#f2cc60]'}>
               {effectiveRouteStatus.text}
@@ -385,13 +385,13 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
               value={consentSource || ''}
               onChange={(e) => onConsentSourceChange?.(e.target.value)}
               placeholder="Consent ref / source"
-              className="min-w-0 flex-1 rounded-lg border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-2 py-1 text-[10.5px] text-[#2C2924] dark:text-[#f0f6fc]"
+              className="min-w-0 flex-1 rounded-lg border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-2 py-1 text-[11px] text-[#2C2924] dark:text-[#f0f6fc]"
             />
             <button
               type="button"
               disabled={controlBusy || !onRecordConsent}
               onClick={() => void onRecordConsent?.()}
-              className="rounded-lg bg-[#E9F0E9] hover:bg-[#d8e8d8] px-2 py-1 text-[10.5px] font-medium text-[#3F5A45] disabled:opacity-50 transition-colors"
+              className="rounded-lg bg-[#E9F0E9] hover:bg-[#d8e8d8] px-2 py-1 text-[11px] font-medium text-[#3F5A45] disabled:opacity-50 transition-colors"
             >
               Consent
             </button>
@@ -399,7 +399,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
               type="button"
               disabled={controlBusy || !onSuppress}
               onClick={() => void onSuppress?.()}
-              className="rounded-lg bg-[#FFF4F1] hover:bg-[#ffe5e0] px-2 py-1 text-[10.5px] font-medium text-[#A85F4F] disabled:opacity-50 transition-colors"
+              className="rounded-lg bg-[#FFF4F1] hover:bg-[#ffe5e0] px-2 py-1 text-[11px] font-medium text-[#A85F4F] disabled:opacity-50 transition-colors"
             >
               Suppress
             </button>
@@ -429,11 +429,11 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                 </Badge>
               </div>
 
-              <p className="text-[11px] text-[#58524A] dark:text-[#c9d1d9] leading-relaxed">
+              <p className="text-[12px] text-[#58524A] dark:text-[#c9d1d9] leading-relaxed">
                 {visual.visualQualityReason || visual.evidenceSummary || 'Website visual quality analyzed.'}
               </p>
               {['js_rendered_uncertain', 'inaccessible'].includes(lead.enrichment?.websiteExistenceStatus || '') && (
-                <p className="rounded-lg border border-[#E7C98B] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] px-2.5 py-2 text-[10.5px] text-[#8A6427] dark:text-[#f2cc60]">
+                <p className="rounded-lg border border-[#E7C98B] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] px-2.5 py-2 text-[11px] text-[#8A6427] dark:text-[#f2cc60]">
                   Visual inspection completed separately. Deterministic feature checks remain uncertain; the screenshot does not verify booking, mobile, SSL, or conversion features.
                 </p>
               )}
@@ -443,13 +443,13 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   {/* Desktop Screenshot Card */}
                   <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] p-2.5 space-y-2">
-                    <div className="flex items-center justify-between text-[10.5px] font-medium text-[#8C8478]">
+                    <div className="flex items-center justify-between text-[11px] font-medium text-[#736B60]">
                       <span>
                         Desktop {desktopMeta?.dimensions ? `(${desktopMeta.dimensions.width}×${desktopMeta.dimensions.height})` : visual?.screenshotMetadata?.desktop?.dimensions ? `(${visual.screenshotMetadata.desktop.dimensions.width}×${visual.screenshotMetadata.desktop.dimensions.height})` : '(Desktop Viewport)'}
                       </span>
                       {(desktopMeta?.sha256Hash || visual?.screenshotMetadata?.desktop?.sha256Hash) && (
                         <span
-                          className="font-mono text-[9px] cursor-help bg-white dark:bg-[#21262d] px-1.5 py-0.5 rounded border border-[#E6E0D4] dark:border-[#30363d]"
+                          className="font-mono text-[11px] cursor-help bg-white dark:bg-[#21262d] px-1.5 py-0.5 rounded border border-[#E6E0D4] dark:border-[#30363d]"
                           title={`Full SHA-256: ${desktopMeta?.sha256Hash || visual.screenshotMetadata.desktop.sha256Hash}`}
                         >
                           #{(desktopMeta?.sha256Hash || visual.screenshotMetadata.desktop.sha256Hash).slice(0, 6)}
@@ -460,12 +460,12 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                     {visual.screenshotPaths?.desktop ? (
                       <div className="relative h-28 w-full overflow-hidden rounded-lg bg-black/5 dark:bg-white/5">
                         {desktopImgState === 'loading' && (
-                          <div className="absolute inset-0 flex items-center justify-center text-[10px] text-[#8C8478] animate-pulse">
+                          <div className="absolute inset-0 flex items-center justify-center text-[11px] text-[#736B60] animate-pulse">
                             Loading artifact...
                           </div>
                         )}
                         {desktopImgState === 'error' && (
-                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-[10px] text-[#A85F4F]">
+                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-[11px] text-[#A85F4F]">
                             <XCircle className="h-4 w-4" /> Screenshot missing or expired
                           </div>
                         )}
@@ -478,20 +478,20 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                         />
                       </div>
                     ) : (
-                      <div className="h-28 flex items-center justify-center text-[10.5px] text-[#8C8478] italic">
+                      <div className="h-28 flex items-center justify-center text-[11px] text-[#736B60] italic">
                         No desktop screenshot
                       </div>
                     )}
 
                     {/* Desktop Metadata Row */}
-                    <div className="text-[9.5px] text-[#8C8478] space-y-0.5 pt-1 border-t border-[#E6E0D4] dark:border-[#30363d]">
+                    <div className="text-[11px] text-[#736B60] space-y-0.5 pt-1 border-t border-[#E6E0D4] dark:border-[#30363d]">
                       <div className="flex items-center justify-between">
                         <span>
                           {desktopMeta?.capturedAt ? `Captured: ${new Date(desktopMeta.capturedAt).toLocaleDateString()}` : visual.analyzedAt ? `Captured: ${new Date(visual.analyzedAt).toLocaleDateString()}` : 'Date unrecorded'}
                         </span>
                         <span>{formatBytes(desktopMeta?.fileSizeBytes || visual.screenshotMetadata?.desktop?.fileSizeBytes)}</span>
                       </div>
-                      <div className="flex items-center justify-between text-[9px] text-[#8C8478]">
+                      <div className="flex items-center justify-between text-[11px] text-[#736B60]">
                         <span>Storage: <strong className="font-mono">{desktopMeta?.storageBackend || 'local_artifact_storage'}</strong></span>
                         <span>v{desktopMeta?.visualAuditVersion || visual.screenshotMetadata?.desktop?.visualAuditVersion || '1.0'}</span>
                       </div>
@@ -500,13 +500,13 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
 
                   {/* Mobile Screenshot Card */}
                   <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] p-2.5 space-y-2">
-                    <div className="flex items-center justify-between text-[10.5px] font-medium text-[#8C8478]">
+                    <div className="flex items-center justify-between text-[11px] font-medium text-[#736B60]">
                       <span>
                         Mobile {mobileMeta?.dimensions ? `(${mobileMeta.dimensions.width}×${mobileMeta.dimensions.height})` : visual?.screenshotMetadata?.mobile?.dimensions ? `(${visual.screenshotMetadata.mobile.dimensions.width}×${visual.screenshotMetadata.mobile.dimensions.height})` : '(Mobile Viewport)'}
                       </span>
                       {(mobileMeta?.sha256Hash || visual?.screenshotMetadata?.mobile?.sha256Hash) && (
                         <span
-                          className="font-mono text-[9px] cursor-help bg-white dark:bg-[#21262d] px-1.5 py-0.5 rounded border border-[#E6E0D4] dark:border-[#30363d]"
+                          className="font-mono text-[11px] cursor-help bg-white dark:bg-[#21262d] px-1.5 py-0.5 rounded border border-[#E6E0D4] dark:border-[#30363d]"
                           title={`Full SHA-256: ${mobileMeta?.sha256Hash || visual.screenshotMetadata.mobile.sha256Hash}`}
                         >
                           #{(mobileMeta?.sha256Hash || visual.screenshotMetadata.mobile.sha256Hash).slice(0, 6)}
@@ -517,12 +517,12 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                     {visual.screenshotPaths?.mobile ? (
                       <div className="relative h-28 w-full overflow-hidden rounded-lg bg-black/5 dark:bg-white/5">
                         {mobileImgState === 'loading' && (
-                          <div className="absolute inset-0 flex items-center justify-center text-[10px] text-[#8C8478] animate-pulse">
+                          <div className="absolute inset-0 flex items-center justify-center text-[11px] text-[#736B60] animate-pulse">
                             Loading artifact...
                           </div>
                         )}
                         {mobileImgState === 'error' && (
-                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-[10px] text-[#A85F4F]">
+                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-[11px] text-[#A85F4F]">
                             <XCircle className="h-4 w-4" /> Screenshot missing or expired
                           </div>
                         )}
@@ -535,20 +535,20 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                         />
                       </div>
                     ) : (
-                      <div className="h-28 flex items-center justify-center text-[10.5px] text-[#8C8478] italic">
+                      <div className="h-28 flex items-center justify-center text-[11px] text-[#736B60] italic">
                         No mobile screenshot
                       </div>
                     )}
 
                     {/* Mobile Metadata Row */}
-                    <div className="text-[9.5px] text-[#8C8478] space-y-0.5 pt-1 border-t border-[#E6E0D4] dark:border-[#30363d]">
+                    <div className="text-[11px] text-[#736B60] space-y-0.5 pt-1 border-t border-[#E6E0D4] dark:border-[#30363d]">
                       <div className="flex items-center justify-between">
                         <span>
                           {mobileMeta?.capturedAt ? `Captured: ${new Date(mobileMeta.capturedAt).toLocaleDateString()}` : visual.analyzedAt ? `Captured: ${new Date(visual.analyzedAt).toLocaleDateString()}` : 'Date unrecorded'}
                         </span>
                         <span>{formatBytes(mobileMeta?.fileSizeBytes || visual.screenshotMetadata?.mobile?.fileSizeBytes)}</span>
                       </div>
-                      <div className="flex items-center justify-between text-[9px] text-[#8C8478]">
+                      <div className="flex items-center justify-between text-[11px] text-[#736B60]">
                         <span>Storage: <strong className="font-mono">{mobileMeta?.storageBackend || 'local_artifact_storage'}</strong></span>
                         <span>v{mobileMeta?.visualAuditVersion || visual.screenshotMetadata?.mobile?.visualAuditVersion || '1.0'}</span>
                       </div>
@@ -556,7 +556,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                   </div>
                 </div>
               ) : (
-                <p className="text-[11px] text-[#8C8478] italic">
+                <p className="text-[12px] text-[#736B60] italic">
                   Screenshots were skipped or unavailable for this domain.
                 </p>
               )}
@@ -564,7 +564,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
               {/* Additional Subpage Screenshots (e.g. Contact, Services, Booking) */}
               {visual.screenshotPaths?.additional && visual.screenshotPaths.additional.length > 0 && (
                 <div className="space-y-2 pt-2 border-t border-[#E6E0D4] dark:border-[#30363d]">
-                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8C8478]">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#736B60]">
                     Additional Page Audits ({visual.screenshotPaths.additional.length})
                   </span>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -573,11 +573,11 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                         key={idx}
                         className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] p-2.5 space-y-2"
                       >
-                        <div className="flex items-center justify-between text-[10.5px] font-medium text-[#8C8478]">
+                        <div className="flex items-center justify-between text-[11px] font-medium text-[#736B60]">
                           <span className="truncate max-w-[200px]" title={subpage.url}>
                             {subpage.title || `Subpage ${idx + 1}`}
                           </span>
-                          <span className="font-mono text-[9px] bg-white dark:bg-[#21262d] px-1.5 py-0.5 rounded border border-[#E6E0D4] dark:border-[#30363d]">
+                          <span className="font-mono text-[11px] bg-white dark:bg-[#21262d] px-1.5 py-0.5 rounded border border-[#E6E0D4] dark:border-[#30363d]">
                             Desktop View
                           </span>
                         </div>
@@ -591,7 +591,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                             }}
                           />
                         </div>
-                        <div className="text-[9px] text-[#8C8478] truncate" title={subpage.url}>
+                        <div className="text-[11px] text-[#736B60] truncate" title={subpage.url}>
                           {subpage.url}
                         </div>
                       </div>
@@ -603,11 +603,11 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
               {/* Layout and Conversion Deficiencies */}
               {visual.visualDeficiencies?.length ? (
                 <div className="space-y-1 pt-1">
-                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8C8478]">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#736B60]">
                     Identified Conversion Issues
                   </span>
                   {visual.visualDeficiencies.slice(0, 3).map((item: string, idx: number) => (
-                    <p key={idx} className="text-[11px] text-[#A85F4F] flex items-start gap-1.5">
+                    <p key={idx} className="text-[12px] text-[#A85F4F] flex items-start gap-1.5">
                       <span className="text-[12px] leading-none">•</span>
                       <span>{item}</span>
                     </p>
@@ -616,7 +616,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
               ) : null}
             </>
           ) : (
-            <p className="text-[11px] text-[#8C8478]">No visual audit is available for this candidate.</p>
+            <p className="text-[12px] text-[#736B60]">No visual audit is available for this candidate.</p>
           )}
         </div>
 
@@ -626,14 +626,14 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
             <span className="text-[12px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">
               Evidence, Structured Data &amp; Links
             </span>
-            <span className="text-[10.5px] text-[#8C8478]">
+            <span className="text-[11px] text-[#736B60]">
               {recordedFieldCount} observed fields
             </span>
           </div>
 
           {/* Next Best Action */}
           {lead.buyerIntelligence?.recommendedNextAction && (
-            <div className="rounded-xl bg-[#F2F6F3] dark:bg-[rgba(46,160,67,0.12)] p-2.5 text-[11.5px] text-[#2C2924] dark:text-[#f0f6fc] border border-[#CDDCC9] dark:border-[rgba(46,160,67,0.35)]">
+            <div className="rounded-xl bg-[#F2F6F3] dark:bg-[rgba(46,160,67,0.12)] p-2.5 text-[12px] text-[#2C2924] dark:text-[#f0f6fc] border border-[#CDDCC9] dark:border-[rgba(46,160,67,0.35)]">
               <strong>Next Action:</strong> {decisionGradeEvidence ? lead.buyerIntelligence.recommendedNextAction : 'Collect sufficient current review and inquiry-path evidence before making a commercial recommendation.'}
             </div>
           )}
@@ -641,7 +641,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
           {/* JSON-LD Structured Data */}
           {jsonLd ? (
             <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] p-2.5 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">
+              <div className="flex items-center justify-between text-[12px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">
                 <span className="flex items-center gap-1.5">
                   <Database className="h-3.5 w-3.5 text-[#5C7690]" /> Schema.org Business Data
                 </span>
@@ -650,24 +650,24 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                     href={jsonLd.sourceUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-[10px] text-[#5C7690] hover:underline inline-flex items-center gap-0.5"
+                    className="text-[11px] text-[#5C7690] hover:underline inline-flex items-center gap-0.5"
                   >
                     <ExternalLink className="h-2.5 w-2.5" /> Source
                   </a>
                 )}
               </div>
               {jsonLd.legalName && (
-                <p className="text-[11px] text-[#58524A] dark:text-[#c9d1d9]">
+                <p className="text-[12px] text-[#58524A] dark:text-[#c9d1d9]">
                   Legal Name: <strong>{jsonLd.legalName}</strong>
                 </p>
               )}
               {jsonLd.serviceOfferings?.length ? (
-                <p className="text-[10.5px] text-[#58524A] dark:text-[#c9d1d9]">
+                <p className="text-[11px] text-[#58524A] dark:text-[#c9d1d9]">
                   Services: {jsonLd.serviceOfferings.slice(0, 4).join(', ')}
                 </p>
               ) : null}
               {jsonLd.observedAt && (
-                <p className="text-[9.5px] text-[#8C8478]">
+                <p className="text-[11px] text-[#736B60]">
                   Observed: {new Date(jsonLd.observedAt).toLocaleString()}
                 </p>
               )}
@@ -677,7 +677,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
           {/* Link-Hub & Extracted Channels */}
           {linktreeLinks.length > 0 && (
             <div className="space-y-1.5">
-              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8C8478] flex items-center gap-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#736B60] flex items-center gap-1">
                 <LinkIcon className="h-3 w-3" /> Extracted Social / Bio Links
               </span>
               <div className="flex flex-wrap gap-1.5">
@@ -687,7 +687,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                     href={link.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-2 py-1 text-[10.5px] text-[#5C7690] hover:border-[#5C7690] transition-colors"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-2 py-1 text-[11px] text-[#5C7690] hover:border-[#5C7690] transition-colors"
                   >
                     <span className="capitalize">{label(link.kind)}</span>
                     <ExternalLink className="h-2.5 w-2.5" />
@@ -699,10 +699,10 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
 
           {/* Field-Level Provenance & Clickable Sources */}
           <div className="space-y-1.5 pt-1">
-            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8C8478]">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#736B60]">
               Field-Level Provenance
             </span>
-            <div className="flex flex-wrap gap-2 text-[10.5px]">
+            <div className="flex flex-wrap gap-2 text-[11px]">
               {Object.keys(provenance).length > 0 ? (
                 Object.entries(provenance).map(([field, prov]: [string, any]) => (
                   <div
@@ -720,12 +720,12 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
                         {prov.provider || 'source'} <ExternalLink className="h-2.5 w-2.5" />
                       </a>
                     ) : (
-                      <span className="text-[#8C8478] italic">source unavailable</span>
+                      <span className="text-[#736B60] italic">source unavailable</span>
                     )}
                   </div>
                 ))
               ) : (
-                <span className="text-[10.5px] text-[#8C8478] italic">
+                <span className="text-[11px] text-[#736B60] italic">
                   Initial discovery provenance recorded on lead record.
                 </span>
               )}

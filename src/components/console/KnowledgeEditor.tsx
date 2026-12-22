@@ -266,7 +266,7 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] text-slate-400">
+                  <span className="text-[11px] text-slate-400">
                     Chunk #{r.chunkIndex ?? 0}
                   </span>
                   <button

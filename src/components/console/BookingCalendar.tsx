@@ -175,7 +175,7 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
                   </div>
 
                   {isHeld && (
-                    <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                    <span className="text-[12px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1">
                       <Clock className="w-3 h-3" />
                       {getHoldCountdown(b.holdExpiresAt)}
                     </span>

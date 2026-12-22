@@ -112,7 +112,7 @@ export const ProofReviewPanel: React.FC = () => {
                 </div>
 
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                  <span className="text-[11px] text-slate-400">
+                  <span className="text-[12px] text-slate-400">
                     Created {new Date(asset.createdAt).toLocaleDateString()}
                   </span>
 
@@ -166,7 +166,7 @@ export const ProofReviewPanel: React.FC = () => {
               </div>
 
               <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[12px] text-slate-400">
                   Provisioned for Lead #{demo.leadId.slice(0, 8)}
                 </span>
 

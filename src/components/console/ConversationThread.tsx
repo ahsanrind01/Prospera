@@ -209,7 +209,7 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
                     <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">Human Operator</span>
                   </>
                 )}
-                <span className="text-[10px] text-slate-400">
+                <span className="text-[11px] text-slate-400">
                   {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </span>
               </div>
@@ -227,7 +227,7 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
 
                 {/* Grounded facts badge */}
                 {msg.groundedFacts && msg.groundedFacts.length > 0 && (
-                  <div className="mt-2 pt-2 border-t border-indigo-400/30 text-[11px] text-indigo-100 flex items-center gap-1">
+                  <div className="mt-2 pt-2 border-t border-indigo-400/30 text-[12px] text-indigo-100 flex items-center gap-1">
                     <Sparkles className="w-3 h-3 text-amber-300" />
                     <span>Grounded in {msg.groundedFacts.length} verified knowledge chunk(s)</span>
                   </div>
@@ -246,14 +246,14 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
                         onClick={() => setExpandedToolId(expandedToolId === `${msg.id}_${idx}` ? null : `${msg.id}_${idx}`)}
                         className="w-full flex items-center justify-between text-slate-700 dark:text-slate-300 font-medium"
                       >
-                        <span className="flex items-center gap-1 font-mono text-[11px]">
+                        <span className="flex items-center gap-1 font-mono text-[12px]">
                           ⚡ Tool: {tc.toolName}
                         </span>
                         {expandedToolId === `${msg.id}_${idx}` ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                       </button>
 
                       {expandedToolId === `${msg.id}_${idx}` && (
-                        <div className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-[10px] font-mono text-slate-600 dark:text-slate-400 space-y-1">
+                        <div className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 space-y-1">
                           <div>
                             <strong>Args:</strong> {JSON.stringify(tc.args)}
                           </div>
