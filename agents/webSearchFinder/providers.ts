@@ -1,15 +1,17 @@
 import { SearchProviderName, SearchProviderOutcomeStatus } from '../../src/types';
-import { settleReservation, tryReserve } from '../../lib/budget/providerBudgetTracker';
+import { isProviderConfigured, settleReservation, tryReserve } from '../../lib/budget/providerBudgetTracker';
+import { pauseProvider, providerCircuitOpen, recordProviderFailure, recordProviderResponse } from '../../lib/budget/providerCircuitBreaker';
+import { logger } from '../../lib/core/logger';
 import { SearchResultItem, SearchProviderResponse } from './types';
 import { getFromCache, setToCache } from './cache';
 import { canonicalSearchUrl } from './classifier';
 
 export function isSearchResponseBlocked(html: string, statusCode: number = 200): boolean {
-  if (statusCode === 403 || statusCode === 429 || statusCode === 503) {
-    return true;
-  }
+  // DuckDuckGo answers bots with 202 and an "anomaly" puzzle page.
+  if ([202, 403, 429, 503].includes(statusCode)) return true;
   const lower = html.toLowerCase();
-  if (
+  return (
+    lower.includes('anomaly-modal') ||
     lower.includes('detected unusual traffic') ||
     lower.includes('verify you are human') ||
     lower.includes('challenge-running') ||
@@ -17,590 +19,293 @@ export function isSearchResponseBlocked(html: string, statusCode: number = 200):
     lower.includes('g-recaptcha') ||
     lower.includes('please complete the captcha') ||
     lower.includes('access denied') ||
-    (statusCode === 200 && html.trim().length < 500 && !lower.includes('result__body'))
-  ) {
-    return true;
+    (html.trim().length < 500 && !lower.includes('result__body'))
+  );
+}
+
+function plainText(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, '')
+    .replace(/&quot;/gi, '"').replace(/&#x27;|&#39;|&apos;/gi, "'").replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ').trim();
+}
+
+/** DuckDuckGo links go through //duckduckgo.com/l/?uddg=<real address>. */
+function unwrapDuckDuckGoUrl(href: string): string {
+  const decoded = plainText(href);
+  try {
+    const url = new URL(decoded, 'https://duckduckgo.com');
+    return url.searchParams.get('uddg') || url.toString();
+  } catch {
+    return decoded;
   }
-  return false;
 }
 
 export function parseOrganicSearchResults(html: string, query: string): SearchResultItem[] {
   const items: SearchResultItem[] = [];
-  const genericBlockRegex = /<div[^>]*class=["']result__body["'][^>]*>([\s\S]*?)<\/div>/gi;
-  const blocks = html.match(genericBlockRegex) || [];
   const now = new Date().toISOString();
-
-  let rank = 1;
+  // Split rather than match to </div>: result blocks contain nested divs.
+  const blocks = html.split(/<div[^>]*class=["'][^"']*\bresult__body\b[^"']*["'][^>]*>/i).slice(1);
   for (const block of blocks) {
-    const titleMatch =
-      block.match(/<a[^>]*class=["']result__title[^"']*["'][^>]*>([\s\S]*?)<\/a>/i) ||
-      block.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
-    const urlMatch = block.match(/<a[^>]*class=["']result__url["'][^>]*href=["']([^"']+)["'][^>]*>/i);
-    const snippetMatch =
-      block.match(/<a[^>]*class=["']result__snippet[^"']*["'][^>]*>([\s\S]*?)<\/a>/i) ||
-      block.match(/class=["']result__snippet["']>([\s\S]*?)<\//i);
-
-    const title = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '').trim() : '';
-    const rawUrl = urlMatch ? urlMatch[1].trim() : '';
-    const snippet = snippetMatch ? snippetMatch[1].replace(/<[^>]+>/g, '').trim() : '';
-
-    if (title && (snippet || rawUrl)) {
-      items.push({
-        resultId: `duckduckgo-${rank}`,
-        provider: 'duckduckgo',
-        query,
-        rank,
-        title,
-        url: canonicalSearchUrl(rawUrl),
-        snippet,
-        retrievedAt: now,
-      });
-      rank++;
-    }
+    const link = block.match(/<a\b[^>]*class=["'][^"']*\bresult__a\b[^"']*["'][^>]*>([\s\S]*?)<\/a>/i);
+    const href = link?.[0].match(/\bhref=["']([^"']+)["']/i)?.[1];
+    const snippet = block.match(/class=["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>([\s\S]*?)<\/(?:a|div|td)>/i);
+    const title = link ? plainText(link[1]) : '';
+    const url = href ? unwrapDuckDuckGoUrl(href) : '';
+    if (!title || !url || /(^|\.)duckduckgo\.com\/y\.js/i.test(url)) continue; // y.js = adverts
+    items.push({
+      resultId: `duckduckgo-${items.length + 1}`,
+      provider: 'duckduckgo',
+      query,
+      rank: items.length + 1,
+      title,
+      url: canonicalSearchUrl(url),
+      snippet: snippet ? plainText(snippet[1]) : '',
+      retrievedAt: now,
+    });
   }
-
   return items;
 }
 
-export async function fetchDuckDuckGoSearch(query: string): Promise<SearchProviderResponse> {
-  const cached = getFromCache('duckduckgo', query);
+type RawResult = { title: unknown; url: unknown; snippet: unknown };
+
+interface ProviderCall {
+  limit?: number;
+  cacheKey?: string;
+  /** Credits set aside before the request; corrected from the response. */
+  reserveUnits?: number;
+  timeoutMs?: number;
+  request: (signal: AbortSignal) => Promise<Response>;
+  read: (response: Response) => Promise<{ results: RawResult[]; credits?: number } | 'blocked'>;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/** One request to one provider: cache, budget, breaker, timeout and status handling. */
+async function callProvider(provider: SearchProviderName, query: string, call: ProviderCall): Promise<SearchProviderResponse> {
+  const limit = call.limit ?? 10;
+  const cacheKey = call.cacheKey ?? query;
+  const cached = getFromCache(provider, cacheKey, limit);
   if (cached) return cached;
 
-  const startTime = Date.now();
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const startedAt = Date.now();
+  const answer = (status: SearchProviderOutcomeStatus, extra: Partial<SearchProviderResponse> = {}): SearchProviderResponse => ({
+    provider, status, query, results: [], latencyMs: Date.now() - startedAt, retrievedAt: new Date().toISOString(), ...extra,
+  });
+
+  let reservation: string | null = null;
+  if (provider !== 'duckduckgo') {
+    if (!isProviderConfigured(provider)) return answer('provider_error', { error: `${provider} is not configured or is switched off` });
+    reservation = tryReserve(provider, call.reserveUnits ?? 1);
+    if (!reservation) return answer('budget_exhausted', { error: `${provider} monthly budget is used up` });
+  }
+  const settle = (units: number) => { settleReservation(reservation, units); reservation = null; };
 
   try {
-    const controller = new AbortController();
-    timeout = setTimeout(() => controller.abort(), 6000);
+    const response = await call.request(AbortSignal.timeout(call.timeoutMs ?? 20_000));
+    const statusCode = response.status;
+    if (!response.ok || (provider === 'duckduckgo' && statusCode !== 200)) {
+      settle(0);
+      const error = `${provider} returned HTTP ${statusCode}`;
+      if ([402, 432, 433].includes(statusCode)) {
+        pauseProvider(provider, 6 * HOUR_MS, 'Plan limit reached');
+        return answer('budget_exhausted', { statusCode, error });
+      }
+      if (statusCode === 401) {
+        pauseProvider(provider, HOUR_MS, 'API key was rejected');
+        return answer('provider_error', { statusCode, error });
+      }
+      if (provider === 'duckduckgo') pauseProvider(provider, HOUR_MS, 'Blocked automated searches');
+      else recordProviderResponse(provider, statusCode);
+      return answer([202, 403, 429].includes(statusCode) ? 'blocked' : 'provider_error', { statusCode, error });
+    }
 
-    const response = await fetch(url, {
-      signal: controller.signal,
+    let payload: { results: RawResult[]; credits?: number } | 'blocked';
+    try {
+      payload = await call.read(response);
+    } catch {
+      settle(call.reserveUnits ?? 1);
+      recordProviderFailure(provider);
+      return answer('parser_failed', { statusCode, error: `Could not read the response from ${provider}` });
+    }
+    if (payload === 'blocked') {
+      pauseProvider(provider, HOUR_MS, 'Blocked automated searches');
+      return answer('blocked', { statusCode, error: `${provider} returned a robot check` });
+    }
+
+    const creditsUsed = payload.credits ?? call.reserveUnits ?? 1;
+    settle(creditsUsed);
+    recordProviderResponse(provider, statusCode);
+    const now = new Date().toISOString();
+    const results: SearchResultItem[] = payload.results
+      .map((item, index) => ({
+        resultId: `${provider}-${index + 1}`,
+        provider,
+        query,
+        rank: index + 1,
+        title: String(item.title || ''),
+        url: item.url ? canonicalSearchUrl(String(item.url)) : '',
+        snippet: String(item.snippet || ''),
+        retrievedAt: now,
+      }))
+      .filter((item) => item.title && item.url);
+    const result = answer(results.length > 0 ? 'success' : 'empty', { results, statusCode, creditsUsed });
+    setToCache(provider, cacheKey, limit, result);
+    return result;
+  } catch (error: any) {
+    settle(0);
+    recordProviderFailure(provider);
+    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timeout|aborted/i.test(String(error?.message));
+    // Never log the raw error object: SerpAPI carries its key in the address.
+    return answer(timedOut ? 'timeout' : 'provider_error', { error: timedOut ? `${provider} did not answer in time` : `${provider} request failed` });
+  }
+}
+
+export function fetchDuckDuckGoSearch(query: string): Promise<SearchProviderResponse> {
+  return callProvider('duckduckgo', query, {
+    timeoutMs: 6_000,
+    request: (signal) => fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+      signal,
       headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml',
         'Accept-Language': 'en-US,en;q=0.9',
       },
-    });
-
-    clearTimeout(timeout);
-    const latencyMs = Date.now() - startTime;
-
-    if (!response.ok) {
-      const isBlocked = isSearchResponseBlocked('', response.status);
-      const res: SearchProviderResponse = {
-        provider: 'duckduckgo',
-        status: isBlocked ? 'blocked' : 'provider_error',
-        query,
-        results: [],
-        statusCode: response.status,
-        latencyMs,
-        error: `HTTP ${response.status} from DuckDuckGo`,
-        retrievedAt: new Date().toISOString(),
-      };
-      return res;
-    }
-
-    const html = await response.text();
-    if (isSearchResponseBlocked(html, response.status)) {
-      return {
-        provider: 'duckduckgo',
-        status: 'blocked',
-        query,
-        results: [],
-        statusCode: response.status,
-        latencyMs,
-        error: 'DuckDuckGo returned CAPTCHA or blocking challenge',
-        retrievedAt: new Date().toISOString(),
-      };
-    }
-
-    const results = parseOrganicSearchResults(html, query);
-    const outcomeStatus: SearchProviderOutcomeStatus = results.length > 0 ? 'success' : 'empty';
-    const res: SearchProviderResponse = {
-      provider: 'duckduckgo',
-      status: outcomeStatus,
-      query,
-      results,
-      statusCode: response.status,
-      latencyMs,
-      retrievedAt: new Date().toISOString(),
-    };
-    setToCache('duckduckgo', query, 10, res);
-    return res;
-  } catch (err: any) {
-    const latencyMs = Date.now() - startTime;
-    const isTimeout = err.name === 'AbortError' || /timeout|aborted/i.test(err.message);
-    return {
-      provider: 'duckduckgo',
-      status: isTimeout ? 'timeout' : 'provider_error',
-      query,
-      results: [],
-      latencyMs,
-      error: err.message || 'Unknown DuckDuckGo fetch error',
-      retrievedAt: new Date().toISOString(),
-    };
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
+    }),
+    read: async (response) => {
+      const html = await response.text();
+      return isSearchResponseBlocked(html, response.status) ? 'blocked' : { results: parseOrganicSearchResults(html, query), credits: 0 };
+    },
+  });
 }
 
-export async function fetchTavilySearch(
-  query: string,
-  limit: number = 10
-): Promise<SearchProviderResponse> {
-  const cached = getFromCache('tavily', query, limit);
-  if (cached) return cached;
+/** Tavily reads plain language and takes domains as a field, not Google operators. */
+function toTavilyQuery(query: string): { query: string; domains: string[] } {
+  const domains = [...query.matchAll(/(?:^|\s)site:([^\s/]+)\/?/gi)].map((match) => match[1].toLowerCase());
+  const text = query.replace(/(?:^|\s)-?(?:site|inurl|intitle):\S+/gi, ' ').replace(/[()]/g, ' ').replace(/\bOR\b/g, ' ').replace(/\s+/g, ' ').trim();
+  return { query: text.slice(0, 400), domains };
+}
 
-  const startTime = Date.now();
-  const apiKey = process.env.TAVILY_API_KEY?.trim();
-  const enabled = process.env.TAVILY_ENABLED !== 'false';
-
-  if (!enabled || !apiKey || /^YOUR_|^MY_|^your_|^my_/i.test(apiKey)) {
-    return {
-      provider: 'tavily',
-      status: 'provider_error',
-      query,
-      results: [],
-      latencyMs: 0,
-      error: 'TAVILY_API_KEY is not configured or disabled',
-      retrievedAt: new Date().toISOString(),
-    };
-  }
-
-  let reservation: string | null = null;
-  let settled = false;
-  const settleOnce = (units: number) => {
-    if (reservation && !settled) {
-      settled = true;
-      settleReservation(reservation, units);
-    }
-  };
-
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-
-  try {
-    reservation = tryReserve('tavily', 1);
-    if (!reservation) {
-      return {
-        provider: 'tavily',
-        status: 'budget_exhausted',
-        query,
-        results: [],
-        latencyMs: Date.now() - startTime,
-        error: 'Tavily budget reservation exhausted',
-        retrievedAt: new Date().toISOString(),
-      };
-    }
-
-    const maxLimit = Math.max(1, Math.min(limit, 10));
-    const controller = new AbortController();
-    timeout = setTimeout(() => controller.abort(), 20000);
-
-    const response = await fetch('https://api.tavily.com/search', {
+export function fetchTavilySearch(query: string, limit: number = 10): Promise<SearchProviderResponse> {
+  const plain = toTavilyQuery(query);
+  return callProvider('tavily', query, {
+    limit,
+    request: (signal) => fetch('https://api.tavily.com/search', {
       method: 'POST',
-      signal: controller.signal,
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      signal,
+      headers: { Authorization: `Bearer ${process.env.TAVILY_API_KEY?.trim()}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        query,
+        query: plain.query,
         search_depth: 'basic',
-        max_results: maxLimit,
+        max_results: Math.max(1, Math.min(limit, 20)),
         include_answer: false,
-        include_raw_content: false,
-        include_images: false,
+        include_usage: true,
+        ...(plain.domains.length ? { include_domains: plain.domains } : {}),
       }),
-    });
-
-    clearTimeout(timeout);
-    const latencyMs = Date.now() - startTime;
-
-    if (!response.ok) {
-      settleOnce(0);
+    }),
+    read: async (response) => {
+      const payload: any = await response.json();
       return {
-        provider: 'tavily',
-        status: response.status === 429 || response.status === 403 ? 'blocked' : 'provider_error',
-        query,
-        results: [],
-        statusCode: response.status,
-        latencyMs,
-        error: `Tavily returned HTTP ${response.status}`,
-        retrievedAt: new Date().toISOString(),
+        results: (payload?.results || []).map((item: any) => ({ title: item.title, url: item.url, snippet: item.content })),
+        credits: Number(payload?.usage?.credits) || 1,
       };
-    }
-
-    let payload: any;
-    try {
-      payload = await response.json();
-    } catch {
-      settleOnce(0);
-      return {
-        provider: 'tavily',
-        status: 'parser_failed',
-        query,
-        results: [],
-        statusCode: response.status,
-        latencyMs,
-        error: 'Failed to parse JSON response from Tavily',
-        retrievedAt: new Date().toISOString(),
-      };
-    }
-
-    const rawItems = Array.isArray(payload?.results) ? payload.results : [];
-    settleOnce(Number(payload?.creditsUsed) || 1);
-
-    const now = new Date().toISOString();
-    const results: SearchResultItem[] = rawItems
-      .map((item: any, idx: number) => ({
-        resultId: `tavily-${idx + 1}`,
-        provider: 'tavily' as const,
-        query,
-        rank: idx + 1,
-        title: String(item.title || ''),
-        url: canonicalSearchUrl(String(item.url || '')),
-        snippet: String(item.content || item.snippet || ''),
-        contentProvider: 'tavily' as const,
-        retrievedAt: now,
-      }))
-      .filter((item: SearchResultItem) => item.title && item.url);
-
-    const outcomeStatus: SearchProviderOutcomeStatus = results.length > 0 ? 'success' : 'empty';
-    const res: SearchProviderResponse = {
-      provider: 'tavily',
-      status: outcomeStatus,
-      query,
-      results,
-      statusCode: response.status,
-      latencyMs,
-      creditsUsed: Number(payload?.creditsUsed) || 1,
-      retrievedAt: now,
-    };
-    setToCache('tavily', query, limit, res);
-    return res;
-  } catch (err: any) {
-    settleOnce(0);
-    const latencyMs = Date.now() - startTime;
-    const isTimeout = err.name === 'AbortError' || /timeout|aborted/i.test(err.message);
-    return {
-      provider: 'tavily',
-      status: isTimeout ? 'timeout' : 'provider_error',
-      query,
-      results: [],
-      latencyMs,
-      error: err.message || 'Tavily search exception',
-      retrievedAt: new Date().toISOString(),
-    };
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
+    },
+  });
 }
 
-export async function fetchTavilySearchResults(
-  query: string,
-  limit: number = 10
-): Promise<SearchResultItem[]> {
-  /** @deprecated Use fetchTavilySearch when provider status is needed. */
-  const res = await fetchTavilySearch(query, limit);
-  return res.results;
+export function serpApiKey(): string | undefined {
+  return (process.env.SERPAPI_KEY || process.env.SERPAPI_API_KEY)?.trim();
 }
 
-export async function fetchSerpApiSearch(
-  query: string,
-  engine: 'google' | 'bing' = 'google'
-): Promise<SearchProviderResponse> {
-  const cached = getFromCache('serpapi', query);
-  if (cached) return cached;
-
-  const startTime = Date.now();
-  const serpApiKey = process.env.SERPAPI_KEY?.trim();
+export function fetchSerpApiSearch(query: string, engine: 'google' | 'bing' = 'google'): Promise<SearchProviderResponse> {
   const selectedEngine = process.env.SERPAPI_ENGINE === 'bing' ? 'bing' : engine;
-
-  if (!serpApiKey || serpApiKey === 'YOUR_SERPAPI_KEY' || /^YOUR_/i.test(serpApiKey)) {
-    return {
-      provider: 'serpapi',
-      status: 'provider_error',
-      query,
-      results: [],
-      latencyMs: 0,
-      error: 'SERPAPI_KEY is not configured',
-      retrievedAt: new Date().toISOString(),
-    };
-  }
-
-  let reservation: string | null = null;
-  let settled = false;
-  const settleOnce = (units: number) => {
-    if (reservation && !settled) {
-      settled = true;
-      settleReservation(reservation, units);
-    }
-  };
-
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-
-  try {
-    reservation = tryReserve('serpapi', 1);
-    if (!reservation) {
-      return {
-        provider: 'serpapi',
-        status: 'budget_exhausted',
-        query,
-        results: [],
-        latencyMs: Date.now() - startTime,
-        error: 'SerpAPI budget reservation exhausted',
-        retrievedAt: new Date().toISOString(),
-      };
-    }
-
-    const controller = new AbortController();
-    timeout = setTimeout(() => controller.abort(), 20000);
-
-    const response = await fetch(
-      `https://serpapi.com/search.json?q=${encodeURIComponent(query)}&api_key=${serpApiKey}&engine=${selectedEngine}`,
-      { signal: controller.signal }
-    );
-
-    clearTimeout(timeout);
-    const latencyMs = Date.now() - startTime;
-
-    if (!response.ok) {
-      settleOnce(0);
-      return {
-        provider: 'serpapi',
-        status: response.status === 429 || response.status === 403 ? 'blocked' : 'provider_error',
-        query,
-        results: [],
-        statusCode: response.status,
-        latencyMs,
-        error: `SerpAPI returned HTTP ${response.status}`,
-        retrievedAt: new Date().toISOString(),
-      };
-    }
-
-    let data: any;
-    try {
-      data = await response.json();
-    } catch {
-      settleOnce(0);
-      return {
-        provider: 'serpapi',
-        status: 'parser_failed',
-        query,
-        results: [],
-        statusCode: response.status,
-        latencyMs,
-        error: 'Failed to parse JSON response from SerpAPI',
-        retrievedAt: new Date().toISOString(),
-      };
-    }
-
-    settleOnce(1);
-    const now = new Date().toISOString();
-    const results: SearchResultItem[] = [];
-
-    if (Array.isArray(data.organic_results)) {
-      data.organic_results.forEach((item: any, idx: number) => {
-        if (item.title && item.link) {
-          results.push({
-            resultId: `serpapi-${idx + 1}`,
-            provider: 'serpapi',
-            query,
-            rank: idx + 1,
-            title: String(item.title || ''),
-            url: canonicalSearchUrl(String(item.link || '')),
-            snippet: String(item.snippet || ''),
-            retrievedAt: now,
-          });
-        }
-      });
-    }
-
-    const outcomeStatus: SearchProviderOutcomeStatus = results.length > 0 ? 'success' : 'empty';
-    const res: SearchProviderResponse = {
-      provider: 'serpapi',
-      status: outcomeStatus,
-      query,
-      results,
-      statusCode: response.status,
-      latencyMs,
-      creditsUsed: 1,
-      retrievedAt: now,
-    };
-    setToCache('serpapi', query, 10, res);
-    return res;
-  } catch (err: any) {
-    settleOnce(0);
-    const latencyMs = Date.now() - startTime;
-    const isTimeout = err.name === 'AbortError' || /timeout|aborted/i.test(err.message);
-    return {
-      provider: 'serpapi',
-      status: isTimeout ? 'timeout' : 'provider_error',
-      query,
-      results: [],
-      latencyMs,
-      error: err.message || 'SerpAPI search exception',
-      retrievedAt: new Date().toISOString(),
-    };
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
+  return callProvider('serpapi', query, {
+    cacheKey: `${selectedEngine}:${query}`,
+    request: (signal) => fetch(`https://serpapi.com/search.json?${new URLSearchParams({ q: query, engine: selectedEngine, api_key: serpApiKey() || '' })}`, { signal }),
+    read: async (response) => {
+      const payload: any = await response.json();
+      return { results: (payload?.organic_results || []).map((item: any) => ({ title: item.title, url: item.link, snippet: item.snippet })), credits: 1 };
+    },
+  });
 }
 
-export async function fetchSecondarySearchFallback(query: string): Promise<SearchResultItem[]> {
-  /** @deprecated Use fetchSerpApiSearch when provider status is needed. */
-  const res = await fetchSerpApiSearch(query);
-  return res.results;
-}
-
-export async function fetchFirecrawlSearch(
-  query: string,
-  limit: number = 10
-): Promise<SearchProviderResponse> {
-  const cached = getFromCache('firecrawl', query, limit);
-  if (cached) return cached;
-
-  const startTime = Date.now();
-  const apiKey = process.env.FIRECRAWL_API_KEY?.trim();
-  const enabled = process.env.FIRECRAWL_ENABLED !== 'false';
-
-  if (!enabled || !apiKey || /^YOUR_|^MY_|^your_|^my_/i.test(apiKey)) {
-    return {
-      provider: 'firecrawl',
-      status: 'provider_error',
-      query,
-      results: [],
-      latencyMs: 0,
-      error: 'FIRECRAWL_API_KEY is not configured or disabled',
-      retrievedAt: new Date().toISOString(),
-    };
-  }
-
-  let reservation: string | null = null;
-  let settled = false;
-  const settleOnce = (units: number) => {
-    if (reservation && !settled) {
-      settled = true;
-      settleReservation(reservation, units);
-    }
-  };
-
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-
-  try {
-    reservation = tryReserve('firecrawl', 1);
-    if (!reservation) {
-      return {
-        provider: 'firecrawl',
-        status: 'budget_exhausted',
-        query,
-        results: [],
-        latencyMs: Date.now() - startTime,
-        error: 'Firecrawl budget reservation exhausted',
-        retrievedAt: new Date().toISOString(),
-      };
-    }
-
-    const maxLimit = Math.max(1, Math.min(limit, 10));
-    const controller = new AbortController();
-    timeout = setTimeout(() => controller.abort(), 20000);
-
-    const response = await fetch('https://api.firecrawl.dev/v2/search', {
+export function fetchFirecrawlSearch(query: string, limit: number = 10): Promise<SearchProviderResponse> {
+  return callProvider('firecrawl', query, {
+    limit,
+    reserveUnits: 2, // 2 credits per 10 results
+    request: (signal) => fetch('https://api.firecrawl.dev/v2/search', {
       method: 'POST',
-      signal: controller.signal,
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, limit: maxLimit, sources: ['web'] }),
-    });
-
-    clearTimeout(timeout);
-    const latencyMs = Date.now() - startTime;
-
-    if (!response.ok) {
-      settleOnce(0);
+      signal,
+      headers: { Authorization: `Bearer ${process.env.FIRECRAWL_API_KEY?.trim()}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, limit: Math.max(1, Math.min(limit, 10)), sources: ['web'] }),
+    }),
+    read: async (response) => {
+      const payload: any = await response.json();
       return {
-        provider: 'firecrawl',
-        status: response.status === 429 || response.status === 403 ? 'blocked' : 'provider_error',
-        query,
-        results: [],
-        statusCode: response.status,
-        latencyMs,
-        error: `Firecrawl returned HTTP ${response.status}`,
-        retrievedAt: new Date().toISOString(),
+        results: (payload?.data?.web || []).map((item: any) => ({ title: item.title, url: item.url, snippet: item.description || item.snippet })),
+        credits: Number(payload?.creditsUsed) || 2,
       };
+    },
+  });
+}
+
+/**
+ * discover: many businesses for a category. Tavily has the largest free
+ *           allowance and returns page text, which the extraction step needs.
+ * lookup:   one exact page (a profile, an official website). Real Google
+ *           results are the most accurate, but only 250 a month are free, so
+ *           they are kept for this.
+ * DuckDuckGo has no API and blocks servers, so it is only ever the last try.
+ */
+export type SearchPurpose = 'discover' | 'lookup';
+
+export const SEARCH_ORDER: Record<SearchPurpose, SearchProviderName[]> = {
+  discover: ['tavily', 'firecrawl', 'serpapi', 'duckduckgo'],
+  lookup: ['serpapi', 'firecrawl', 'tavily', 'duckduckgo'],
+};
+
+const FETCHERS: Record<SearchProviderName, (query: string, limit: number) => Promise<SearchProviderResponse>> = {
+  tavily: fetchTavilySearch,
+  firecrawl: fetchFirecrawlSearch,
+  serpapi: (query) => fetchSerpApiSearch(query),
+  duckduckgo: (query) => fetchDuckDuckGoSearch(query),
+};
+
+export interface WebSearchOutcome {
+  results: SearchResultItem[];
+  /** The provider whose results met the need, or the last one that returned any. */
+  provider: SearchProviderName | null;
+  attempted: SearchProviderName[];
+  /** False when no provider gave a real answer, so "nothing found" is unproven. */
+  answered: boolean;
+}
+
+/** Tries providers best-first and stops once enough useful results are in hand. */
+export async function searchWeb(
+  query: string,
+  options: { purpose: SearchPurpose; limit?: number; minUseful?: number; isUseful?: (result: SearchResultItem) => boolean },
+): Promise<WebSearchOutcome> {
+  const outcome: WebSearchOutcome = { results: [], provider: null, attempted: [], answered: false };
+  const seen = new Set<string>();
+  for (const provider of SEARCH_ORDER[options.purpose]) {
+    if (provider !== 'duckduckgo' && !isProviderConfigured(provider)) continue;
+    if (providerCircuitOpen(provider)) continue;
+    outcome.attempted.push(provider);
+    const response = await FETCHERS[provider](query, options.limit ?? 10);
+    if (response.status !== 'success' && response.status !== 'empty') {
+      logger.info({ provider, status: response.status, error: response.error }, '[WebSearch] Provider could not answer; trying the next one');
+      continue;
     }
-
-    let payload: any;
-    try {
-      payload = await response.json();
-    } catch {
-      settleOnce(0);
-      return {
-        provider: 'firecrawl',
-        status: 'parser_failed',
-        query,
-        results: [],
-        statusCode: response.status,
-        latencyMs,
-        error: 'Failed to parse JSON response from Firecrawl',
-        retrievedAt: new Date().toISOString(),
-      };
+    outcome.answered = true;
+    for (const result of response.results) {
+      if (seen.has(result.url)) continue;
+      seen.add(result.url);
+      outcome.results.push(result);
     }
-
-    const rawItems = Array.isArray(payload?.data?.web) ? payload.data.web : [];
-    settleOnce(Number(payload?.creditsUsed) || 1);
-
-    const now = new Date().toISOString();
-    const results: SearchResultItem[] = rawItems
-      .map((item: any, idx: number) => ({
-        resultId: `firecrawl-${idx + 1}`,
-        provider: 'firecrawl' as const,
-        query,
-        rank: idx + 1,
-        title: String(item.title || ''),
-        url: canonicalSearchUrl(String(item.url || '')),
-        snippet: String(item.description || item.snippet || ''),
-        retrievedAt: now,
-      }))
-      .filter((item: SearchResultItem) => item.title && item.url);
-
-    const outcomeStatus: SearchProviderOutcomeStatus = results.length > 0 ? 'success' : 'empty';
-    const res: SearchProviderResponse = {
-      provider: 'firecrawl',
-      status: outcomeStatus,
-      query,
-      results,
-      statusCode: response.status,
-      latencyMs,
-      creditsUsed: Number(payload?.creditsUsed) || 1,
-      retrievedAt: now,
-    };
-    setToCache('firecrawl', query, limit, res);
-    return res;
-  } catch (err: any) {
-    settleOnce(0);
-    const latencyMs = Date.now() - startTime;
-    const isTimeout = err.name === 'AbortError' || /timeout|aborted/i.test(err.message);
-    return {
-      provider: 'firecrawl',
-      status: isTimeout ? 'timeout' : 'provider_error',
-      query,
-      results: [],
-      latencyMs,
-      error: err.message || 'Firecrawl search exception',
-      retrievedAt: new Date().toISOString(),
-    };
-  } finally {
-    if (timeout) clearTimeout(timeout);
+    if (response.results.length) outcome.provider = provider;
+    const useful = options.isUseful ? outcome.results.filter(options.isUseful).length : outcome.results.length;
+    if (useful >= (options.minUseful ?? 1)) break;
   }
-}
-
-export async function fetchFirecrawlSearchResults(query: string): Promise<SearchResultItem[]> {
-  /** @deprecated Use fetchFirecrawlSearch when provider status is needed. */
-  const res = await fetchFirecrawlSearch(query);
-  return res.results;
-}
-
-export async function fetchSearchResults(query: string): Promise<SearchResultItem[]> {
-  /** @deprecated Use fetchDuckDuckGoSearch when provider status is needed. */
-  const res = await fetchDuckDuckGoSearch(query);
-  return res.results;
+  return outcome;
 }

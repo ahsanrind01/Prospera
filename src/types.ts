@@ -747,7 +747,7 @@ export interface EnrichmentOutput {
   jsonLdData?: JsonLdBusinessData;
   linkHubWebsite?: string | null;
   contactResearch?: {
-    provider: 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | 'tavily' | 'firecrawl';
+    provider: 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | SearchProviderName;
     status: 'completed' | 'skipped' | 'failed';
     email?: string | null;
     emailStatus?: 'unknown' | 'valid' | 'invalid' | 'catch_all' | 'disposable' | null;
@@ -835,7 +835,7 @@ export interface EnrichmentOutput {
     reason?: string;
   };
   externalWebsiteEvidence?: Array<{
-    provider: 'tavily';
+    provider: SearchProviderName;
     title: string;
     url: string;
     snippet: string;

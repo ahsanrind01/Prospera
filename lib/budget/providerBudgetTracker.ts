@@ -63,6 +63,8 @@ function isUsableToken(value: string | undefined): boolean {
 }
 
 export function isProviderConfigured(provider: MeteredProvider): boolean {
+  if (provider === 'tavily' && process.env.TAVILY_ENABLED === 'false') return false;
+  if (provider === 'firecrawl' && process.env.FIRECRAWL_ENABLED === 'false') return false;
   if (provider === 'browserless') {
     const keys = [
       'BROWSERLESS_API_KEY',
@@ -76,7 +78,7 @@ export function isProviderConfigured(provider: MeteredProvider): boolean {
   const envMap: Record<Exclude<MeteredProvider, 'browserless'>, string[]> = {
     tavily: ['TAVILY_API_KEY'],
     firecrawl: ['FIRECRAWL_API_KEY'],
-    serpapi: ['SERPAPI_API_KEY'],
+    serpapi: ['SERPAPI_KEY', 'SERPAPI_API_KEY'],
     pagespeed: ['PAGESPEED_API_KEY', 'PAGESPEED_INSIGHTS_API_KEY', 'GOOGLE_API_KEY'],
     hunter: ['HUNTER_API_KEY'],
     snov: ['SNOV_API_KEY', 'SNOV_API_USER_ID'],

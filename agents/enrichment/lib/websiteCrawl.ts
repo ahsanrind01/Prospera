@@ -1,3 +1,4 @@
+import type { SearchProviderName } from '../../../src/types';
 import { logger } from '../../../lib/core/logger';
 import { settleReservation, tryReserve } from '../../../lib/budget/providerBudgetTracker';
 
@@ -13,7 +14,7 @@ export interface WebsitePageEvidence {
 }
 
 export interface ExternalWebsiteEvidence {
-  provider: 'tavily';
+  provider: SearchProviderName;
   title: string;
   url: string;
   snippet: string;

@@ -1,5 +1,5 @@
 import { Type } from '@google/genai';
-import { fetchTavilySearch } from '../../webSearchFinder';
+import { searchWeb } from '../../webSearchFinder';
 import { LLMClient } from '../../../lib/core/llmClient';
 import { safePromptData } from '../../enrichment/lib/untrustedContent';
 import type { RawLeadData } from '../../../src/types';
@@ -16,8 +16,7 @@ export interface DecisionMakerResearch {
 export async function researchDecisionMaker(lead: RawLeadData): Promise<DecisionMakerResearch | null> {
   if (process.env.DECISION_MAKER_RESEARCH_ENABLED !== 'true') return null;
   const query = `"${lead.name}" "${lead.city || lead.address || ''}" (owner OR founder OR CEO OR director OR "managing director")`;
-  const response = await fetchTavilySearch(query);
-  const results = response.status === 'success' ? response.results : [];
+  const { results } = await searchWeb(query, { purpose: 'discover' });
   if (!results.length) return null;
   const evidence = results.slice(0, 5).map((result: any, index: number) => `[${index + 1}] ${result.title} — ${result.snippet} — ${result.url}`).join('\n');
   const schema = {

@@ -11,7 +11,7 @@ import { safePromptData, sanitizeUntrustedText } from './lib/untrustedContent';
 import { collectCustomerIntentSignals } from '../buyerIntelligence/lib/customerIntent';
 import { analyzeReviewIntelligence, buildDigitalPainOpportunity, synthesizePersonalizedOutreachHook } from '../../server/services/reviews/reviewIntelligence';
 import { crawlWebsiteWithFirecrawl, ExternalWebsiteEvidence, WebsitePageEvidence } from './lib/websiteCrawl';
-import { fetchTavilySearch } from '../webSearchFinder';
+import { searchWeb } from '../webSearchFinder';
 import { synthesizeBestContactRoute } from '../contactStrategy/lib/bestContactRoute';
 import { normalizeAddress } from '../../lib/leadEngine/dedupe';
 import { fetchExternalSourceEnrichment } from '../../server/services/externalSources';
@@ -106,13 +106,12 @@ export async function runEnrichmentAgent(
   }
 
   if (lead.website && (needsDeepFallback || websiteCrawl?.provider === 'firecrawl') && process.env.TAVILY_ENRICHMENT_ENABLED !== 'false') {
-    onProgress?.(`Tavily is checking external website identity corroboration for "${lead.name}".`, { provider: 'tavily' });
-    const tavilyResponse = await fetchTavilySearch(`"${lead.name}" "${lead.city || lead.address || ''}" official website`);
-    const tavilyResults = tavilyResponse.status === 'success' ? tavilyResponse.results : [];
+    onProgress?.(`Checking other websites to confirm the identity of "${lead.name}".`, { provider: 'web_search' });
+    const found = await searchWeb(`"${lead.name}" "${lead.city || lead.address || ''}" official website`, { purpose: 'discover' });
     let websiteHost = '';
     try { websiteHost = new URL(lead.website).hostname.replace(/^www\./, '').toLowerCase(); } catch { /* remain unverified */ }
     const normalizedName = lead.name.toLowerCase();
-    externalWebsiteEvidence = tavilyResults.slice(0, 5).map((result) => {
+    externalWebsiteEvidence = found.results.slice(0, 5).map((result) => {
       let resultHost = '';
       try { resultHost = new URL(result.url).hostname.replace(/^www\./, '').toLowerCase(); } catch { /* remain unverified */ }
       const text = `${result.title} ${result.snippet}`.toLowerCase();
@@ -121,9 +120,9 @@ export async function runEnrichmentAgent(
         : text.includes(normalizedName) && text.includes((lead.city || '').split(',')[0].toLowerCase())
         ? 'name_and_city'
         : resultHost || result.url ? 'related_result' : 'unverified';
-      return { provider: 'tavily' as const, title: result.title, url: result.url, snippet: result.snippet, match, observedAt: new Date().toISOString() };
+      return { provider: result.provider, title: result.title, url: result.url, snippet: result.snippet, match, observedAt: new Date().toISOString() };
     });
-    onProgress?.(`Tavily returned ${externalWebsiteEvidence.length} corroboration result(s) for "${lead.name}".`, { provider: 'tavily', results: externalWebsiteEvidence.length });
+    onProgress?.(`Found ${externalWebsiteEvidence.length} outside mention(s) of "${lead.name}".`, { provider: found.provider || 'web_search', results: externalWebsiteEvidence.length });
   }
   for (const socialLink of lead.socialLinks || []) {
     const label = socialLink.platform === 'x' ? 'X' : socialLink.platform.charAt(0).toUpperCase() + socialLink.platform.slice(1);

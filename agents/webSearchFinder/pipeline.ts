@@ -17,7 +17,7 @@ import { canPursueLead } from '../eligibility';
 import { SearchResultItem } from './types';
 import { classifySearchPageType, canonicalSearchUrl } from './classifier';
 import { buildDiscoveryQueryPlan } from './queryPlan';
-import { fetchDuckDuckGoSearch, fetchTavilySearch, fetchSerpApiSearch, fetchFirecrawlSearch } from './providers';
+import { searchWeb } from './providers';
 import { verifyTopSearchResults, groundedValue, groundedUrl } from './verification';
 
 interface ExtractedBusinessLead {
@@ -51,57 +51,19 @@ export async function discoverWebSearchLeads(
   const providersAttempted: SearchProviderName[] = [];
   const targetYield = Math.max(3, Math.min(limit, 5));
 
-  // Step 1: Tavily Search (Primary Structured Web Discovery)
-  const tavilyConfigured = process.env.TAVILY_ENABLED !== 'false' && Boolean(process.env.TAVILY_API_KEY);
-  if (tavilyConfigured && queryPlan[0]) {
-    providersAttempted.push('tavily');
-    onProgress?.('Running primary web discovery via Tavily.', { provider: 'tavily', query: queryPlan[0] });
-    const tavilyRes = await fetchTavilySearch(queryPlan[0], 10);
-    if (tavilyRes.status === 'success' && tavilyRes.results.length > 0) {
-      rawResults.push(...tavilyRes.results);
-      onProgress?.(`Tavily yielded ${tavilyRes.results.length} web search result(s).`, {
-        provider: 'tavily',
-        results: tavilyRes.results.length,
-      });
-    }
-  }
+  const isCandidate = (r: SearchResultItem) => !classifySearchPageType(r.url, r.title, r.snippet).isDisqualified;
 
-  // Step 2: DuckDuckGo Organic Queries (Free Search Tier)
-  const candidateYield = rawResults.filter((r) => !classifySearchPageType(r.url, r.title, r.snippet).isDisqualified).length;
-  if (candidateYield < targetYield) {
-    providersAttempted.push('duckduckgo');
-    onProgress?.('Running free/organic web-search queries to expand recall.', {
-      provider: 'duckduckgo',
-      queries: queryPlan.slice(0, 3),
-    });
-    const ddgResponses = await Promise.all(queryPlan.slice(0, 3).map((q) => fetchDuckDuckGoSearch(q)));
-    for (const ddgRes of ddgResponses) {
-      if (ddgRes.status === 'success' && ddgRes.results.length > 0) {
-        rawResults.push(...ddgRes.results);
-      }
+  // A second query on the best provider finds more than the same query on a
+  // weaker one, so widen the query first (three at most to protect free plans).
+  for (const query of queryPlan.slice(0, 3)) {
+    onProgress?.('Searching the web for local businesses.', { provider: 'web_search', query });
+    const found = await searchWeb(query, { purpose: 'discover', isUseful: isCandidate });
+    rawResults.push(...found.results);
+    for (const provider of found.attempted) if (!providersAttempted.includes(provider)) providersAttempted.push(provider);
+    if (found.provider) {
+      onProgress?.(`${found.provider} returned ${found.results.length} web result(s).`, { provider: found.provider, results: found.results.length });
     }
-  }
-
-  // Step 3: SerpAPI Fallback (Single pass if yield remains insufficient)
-  const currentVerifiedYield = rawResults.filter((r) => !classifySearchPageType(r.url, r.title, r.snippet).isDisqualified).length;
-  if (currentVerifiedYield < targetYield && process.env.SERPAPI_KEY) {
-    providersAttempted.push('serpapi');
-    onProgress?.('Attempting SerpAPI fallback to supplement candidate yield.', { provider: 'serpapi' });
-    const serpRes = await fetchSerpApiSearch(queryPlan[0]);
-    if (serpRes.status === 'success' && serpRes.results.length > 0) {
-      rawResults.push(...serpRes.results);
-    }
-  }
-
-  // Step 4: Firecrawl fallback is based on useful candidate yield
-  const postSecondaryYield = rawResults.filter((r) => !classifySearchPageType(r.url, r.title, r.snippet).isDisqualified).length;
-  if (postSecondaryYield < targetYield && process.env.FIRECRAWL_API_KEY) {
-    providersAttempted.push('firecrawl');
-    onProgress?.('Attempting Firecrawl search fallback for zero-result recovery.', { provider: 'firecrawl' });
-    const firecrawlRes = await fetchFirecrawlSearch(queryPlan[0], 10);
-    if (firecrawlRes.status === 'success' && firecrawlRes.results.length > 0) {
-      rawResults.push(...firecrawlRes.results);
-    }
+    if (rawResults.filter(isCandidate).length >= targetYield || !found.answered) break;
   }
 
   if (rawResults.length === 0) {

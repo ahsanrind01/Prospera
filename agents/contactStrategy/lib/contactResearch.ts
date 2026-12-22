@@ -3,7 +3,7 @@ import { logger } from '../../../lib/core/logger';
 import { settleReservation, tryReserve } from '../../../lib/budget/providerBudgetTracker';
 import { getCachedContactResearch, setCachedContactResearch, contactResearchCacheKey } from './contactResearchCache';
 import { providerCircuitOpen, recordProviderFailure, recordProviderResponse, recordProviderSuccess } from '../../../lib/budget/providerCircuitBreaker';
-import { fetchFirecrawlSearch, fetchTavilySearch } from '../../webSearchFinder';
+import { searchWeb } from '../../webSearchFinder';
 import { DIRECTORY_DOMAINS } from '../../webSearchFinder/classifier';
 
 export interface ContactResearchResult {
@@ -157,13 +157,9 @@ export async function researchContacts(
   if (!domain && (scoreEligible || domainDiscoveryEligible) && enabled) {
     const query = `${lead.name} ${lead.city || lead.address || ''} official website contact email`.trim();
     try {
-      let searchResponse = await fetchTavilySearch(query, 5);
-      let searchProvider: 'tavily' | 'firecrawl' = 'tavily';
-      if (!searchResponse.results.length && usable(process.env.FIRECRAWL_API_KEY?.trim())) {
-        searchResponse = await fetchFirecrawlSearch(query, 5);
-        searchProvider = 'firecrawl';
-      }
-      for (const result of searchResponse.results) {
+      const found = await searchWeb(query, { purpose: 'lookup', isUseful: (result) => isCandidateDomain(result.url, lead.name, result.title, result.snippet) });
+      for (const result of found.results) {
+        const searchProvider = result.provider;
         const directEmail = extractEmail(`${result.title} ${result.snippet}`);
         if (!email && directEmail) {
           email = directEmail;

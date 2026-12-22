@@ -38,7 +38,7 @@ export async function discoverSocialFirstLeads(
         const results = await executeSocialSearch(q, 'instagram');
         rawCandidates.push(...results);
       } catch (err: any) {
-        failures.push({ query: q, provider: 'duckduckgo', error: err.message });
+        failures.push({ query: q, provider: 'web_search', error: err.message });
       }
     }),
     ...fbQueries.map(async (q) => {
@@ -46,7 +46,7 @@ export async function discoverSocialFirstLeads(
         const results = await executeSocialSearch(q, 'facebook');
         rawCandidates.push(...results);
       } catch (err: any) {
-        failures.push({ query: q, provider: 'duckduckgo', error: err.message });
+        failures.push({ query: q, provider: 'web_search', error: err.message });
       }
     }),
   ];
@@ -185,7 +185,7 @@ export async function enrichLeadWithSocialPresence(lead: RawLeadData): Promise<R
   const query = `site:instagram.com "${lead.name}" "${cityName}" -inurl:p/ -inurl:reel/`;
 
   try {
-    const profiles = await executeSocialSearch(query, 'instagram');
+    const profiles = await executeSocialSearch(query, 'instagram', 'lookup');
 
     if (profiles.length > 0) {
       const leadName = normalizeName(lead.name);
