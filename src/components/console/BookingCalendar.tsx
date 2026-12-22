@@ -11,7 +11,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
-import { BookingRecord } from '../../types';
+import { Notice } from './Notice';
+import { BookingRecord, ClientServiceRecord } from '../../types';
+import { humanize } from '../../lib/labels';
 import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 
 interface BookingCalendarProps {
@@ -19,19 +21,26 @@ interface BookingCalendarProps {
 }
 
 export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) => {
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [bookings, setBookings] = useState<BookingRecord[]>([]);
+  const [serviceNames, setServiceNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
-  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState<string>(new Date().toLocaleDateString('en-CA'));
   const [viewMode, setViewMode] = useState<'day' | 'list'>('day');
   const isVisible = useDocumentVisibility();
 
   const fetchBookings = async () => {
-    setLoading(true);
     try {
-      const list = await apiClient.get<BookingRecord[]>(`/api/clients/${clientId}/bookings`);
+      const [list, services] = await Promise.all([
+        apiClient.get<BookingRecord[]>(`/api/clients/${clientId}/bookings`),
+        apiClient.get<ClientServiceRecord[]>(`/api/clients/${clientId}/services`),
+      ]);
+      setServiceNames(Object.fromEntries(services.map((service) => [service.id, service.name])));
       setBookings(list);
+      setLoadError(null);
     } catch (err) {
-      console.error('Failed to fetch bookings:', err);
+      setLoadError(err instanceof Error && err.message ? `Could not load bookings. ${err.message}` : 'Could not load bookings.');
     } finally {
       setLoading(false);
     }
@@ -48,49 +57,54 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
     try {
       await apiClient.post(`/api/clients/${clientId}/bookings/${id}/confirm`, {});
       await fetchBookings();
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to confirm booking:', err);
+      setActionError(err instanceof Error && err.message ? `Could not confirm booking. ${err.message}` : 'Could not confirm booking.');
     }
   };
 
   const handleCancel = async (id: string) => {
-    if (!confirm('Are you sure you want to cancel this booking/hold?')) return;
+    if (!confirm('Cancel this held time? It becomes free for other customers.')) return;
     try {
       await apiClient.post(`/api/clients/${clientId}/bookings/${id}/cancel`, {});
       await fetchBookings();
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to cancel booking:', err);
+      setActionError(err instanceof Error && err.message ? `Could not cancel booking. ${err.message}` : 'Could not cancel booking.');
     }
   };
 
   const getHoldCountdown = (expiresAt: string | null) => {
-    if (!expiresAt) return 'No expiry';
+    if (!expiresAt) return 'No time limit';
     const diffMs = new Date(expiresAt).getTime() - Date.now();
     if (diffMs <= 0) return 'Expired';
     const mins = Math.floor(diffMs / 60000);
     const secs = Math.floor((diffMs % 60000) / 1000);
-    return `${mins}m ${secs}s left`;
+    return `Held for ${mins} min ${secs} s more`;
   };
 
-  const dayBookings = bookings.filter((b) => b.startAt.startsWith(selectedDate));
+  const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA');
+  const dayBookings = bookings.filter((b) => localDay(b.startAt) === selectedDate);
 
   return (
     <div className="space-y-4">
+      <Notice message={actionError || loadError} onDismiss={actionError ? () => setActionError(null) : undefined} />
       {/* Header Controls */}
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <CalendarIcon className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-            Bookings & Slot Holds
+            Bookings
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Real-time appointment schedule, temporary holds, and confirmed customer bookings.
+            Appointments the AI made. A held time is free again if nobody confirms it.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <input
             type="date"
+            aria-label="Day"
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
             className="px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500"
@@ -105,7 +119,7 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
                   : 'text-slate-500 hover:text-slate-700'
               }`}
             >
-              Day View
+              One day
             </button>
             <button
               onClick={() => setViewMode('list')}
@@ -115,7 +129,7 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
                   : 'text-slate-500 hover:text-slate-700'
               }`}
             >
-              All List ({bookings.length})
+              All ({bookings.length})
             </button>
           </div>
         </div>
@@ -123,10 +137,10 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
 
       {/* Bookings Display */}
       {loading ? (
-        <div className="p-8 text-center text-xs text-slate-400">Loading bookings...</div>
+        <div className="p-8 text-center text-xs text-slate-400">Loading…</div>
       ) : (viewMode === 'day' ? dayBookings : bookings).length === 0 ? (
         <div className="p-8 text-center bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 text-xs text-slate-400">
-          No bookings or holds found for {viewMode === 'day' ? selectedDate : 'this client'}.
+          {viewMode === 'day' ? `No bookings on ${new Date(`${selectedDate}T00:00`).toLocaleDateString()}.` : 'No bookings yet.'}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -158,7 +172,7 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span
-                      className={`text-xs px-2 py-0.5 rounded-full font-bold uppercase tracking-wider ${
+                      className={`text-xs px-2 py-0.5 rounded-full font-bold ${
                         isHeld
                           ? 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-400'
                           : isConfirmed
@@ -166,11 +180,11 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
                       }`}
                     >
-                      {b.status}
+                      {isHeld ? 'Held, not confirmed' : humanize(b.status)}
                     </span>
 
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {startFormatted} – {endFormatted}
+                      {viewMode === 'list' ? `${new Date(b.startAt).toLocaleDateString()} ` : ''}{startFormatted} – {endFormatted}
                     </span>
                   </div>
 
@@ -184,11 +198,11 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
 
                 <div>
                   <h4 className="font-semibold text-sm text-slate-900 dark:text-white">
-                    Service #{b.serviceId.slice(0, 8)}
+                    {serviceNames[b.serviceId] || 'Service no longer offered'}
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1">
                     <User className="w-3.5 h-3.5 text-slate-400" />
-                    {b.customerName || 'Customer'} • {b.customerPhone}
+                    {b.customerName || 'Customer'}{b.customerPhone ? ` · ${b.customerPhone}` : ''}
                   </p>
                 </div>
 
@@ -198,13 +212,13 @@ export const BookingCalendar: React.FC<BookingCalendarProps> = ({ clientId }) =>
                       onClick={() => handleCancel(b.id)}
                       className="px-2.5 py-1 text-xs text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950 rounded font-semibold transition"
                     >
-                      Cancel Hold
+                      Cancel
                     </button>
                     <button
                       onClick={() => handleConfirm(b.id)}
                       className="px-3 py-1 text-xs bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold shadow-xs transition"
                     >
-                      Confirm Booking
+                      Confirm booking
                     </button>
                   </div>
                 )}

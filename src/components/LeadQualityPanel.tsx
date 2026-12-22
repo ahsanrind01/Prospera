@@ -34,7 +34,7 @@ const toneFor = (value: unknown): Tone => {
 };
 
 const card = 'rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-5 shadow-xs space-y-3';
-const heading = 'flex items-center gap-2 text-[12px] font-semibold uppercase tracking-wider text-[#58524A] dark:text-[#c9d1d9]';
+const heading = 'flex items-center gap-2 text-[12px] font-semibold text-[#58524A] dark:text-[#c9d1d9]';
 const link = 'text-[#405B73] dark:text-[#79c0ff] hover:underline inline-flex items-center gap-1 break-all';
 
 const Screenshot: React.FC<{ src: string; title: string; note?: string; name: string }> = ({ src, title, note, name }) => {

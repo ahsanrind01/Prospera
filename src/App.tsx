@@ -271,7 +271,7 @@ export default function App() {
     let cancelled = false;
     apiClient.get('/api/trace-events?limit=5000', undefined, traceEventsSchema)
       .then((loadedEvents) => {
-        if (!cancelled && Array.isArray(loadedEvents)) setEvents(loadedEvents);
+        if (!cancelled && Array.isArray(loadedEvents)) setEvents(loadedEvents as unknown as TraceEvent[]);
       })
       .catch(() => undefined);
     return () => { cancelled = true; };
@@ -1001,8 +1001,7 @@ export default function App() {
               }`}
               title="Search for businesses and work through your leads"
             >
-              <Search className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span className="truncate">Find</span>
+              <span className="truncate">Find leads</span>
             </button>
 
             <button
@@ -1016,7 +1015,6 @@ export default function App() {
               }`}
               title="Leads whose score changed when it was double-checked"
             >
-              <Scale className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
               <span className="truncate">Re-scored</span>
               {disagreedLeadsCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full text-[11px] bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff] font-semibold shrink-0">
@@ -1036,7 +1034,6 @@ export default function App() {
               }`}
               title="Replies, approvals, follow-ups and clients"
             >
-              <Headset className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
               <span className="truncate">Operations</span>
             </button>
           </div>

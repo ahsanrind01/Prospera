@@ -48,6 +48,29 @@ conversationsRouter.get('/stream', (req: Request, res: Response) => {
   req.on('close', () => clearInterval(timer));
 });
 
+// Drafts waiting for a person, for one client or for all. Also before /:id.
+conversationsRouter.get('/pending-approvals', async (req: Request, res: Response) => {
+  try {
+    const pending = await db.listMessagesPendingApproval(resolveClientId(req) || undefined);
+    const clientNames = new Map((await db.listClients()).map((client) => [client.id, client.businessName]));
+    const items = await Promise.all(pending.map(async (message) => {
+      const conversation = await db.getConversation(message.clientId, message.conversationId);
+      return {
+        clientId: message.clientId,
+        clientName: clientNames.get(message.clientId) || 'Client',
+        conversationId: message.conversationId,
+        customerName: conversation?.customerName || conversation?.customerPhone || null,
+        serviceWindowExpiresAt: conversation?.serviceWindowExpiresAt || null,
+        message,
+      };
+    }));
+    return res.json(items);
+  } catch (err: any) {
+    logger.error({ err: err.message }, 'Failed to list pending approvals');
+    return res.status(500).json({ error: 'Failed to list pending approvals' });
+  }
+});
+
 // Get Conversation by ID
 conversationsRouter.get('/:id', async (req: Request, res: Response) => {
   const clientId = resolveClientId(req);

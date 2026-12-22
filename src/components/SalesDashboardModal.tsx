@@ -140,7 +140,9 @@ interface CohortStats {
 }
 
 const formatMinutes = (milliseconds?: number | null) =>
-  milliseconds == null ? '—' : `${(milliseconds / 60000).toFixed(1)}m`;
+  milliseconds == null ? '—' : milliseconds < 60000 ? 'Under 1 min' : `${Math.round(milliseconds / 60000)} min`;
+
+const leadCount = (count: number) => `${count} ${count === 1 ? 'lead' : 'leads'}`;
 
 export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen, onClose, leads }) => {
   const [metrics, setMetrics] = useState<MetricsData | null>(null);
@@ -402,8 +404,8 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
                     {/* 1. Leads Found */}
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block font-semibold uppercase tracking-wider">
-                        Leads Found
+                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block font-semibold ">
+                        Leads found
                       </span>
                       <div className="text-[26px] font-bold text-[#2C2924] dark:text-[#f0f6fc]">
                         {metrics.totalLeads}
@@ -419,7 +421,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
 
                     {/* 2. P1 Leads */}
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block font-semibold uppercase tracking-wider">
+                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block font-semibold ">
                         Contact first
                       </span>
                       <div className="text-[26px] font-bold text-[#4B6B53] dark:text-[#7ee787]">
@@ -432,7 +434,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
 
                     {/* 3. Outreach & Reply */}
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block font-semibold uppercase tracking-wider">
+                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block font-semibold ">
                         Contacted
                       </span>
                       <div className="text-[26px] font-bold text-[#5C7690] dark:text-[#79c0ff]">
@@ -445,8 +447,8 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
 
                     {/* 4. Won & Pipeline */}
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block font-semibold uppercase tracking-wider">
-                        Deals Won
+                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block font-semibold ">
+                        Deals won
                       </span>
                       <div className="text-[26px] font-bold text-[#7A6683] dark:text-[#d2a8ff]">
                         {metrics.won}
@@ -460,11 +462,11 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                   {/* Visual Stage Funnel */}
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
                     <div className="flex items-center justify-between">
-                      <span className="text-[12px] font-semibold uppercase tracking-wider text-[#736B60] dark:text-[#8b949e] block">
+                      <span className="text-[12px] font-semibold text-[#736B60] dark:text-[#8b949e] block">
                         From found to won
                       </span>
                       <span className="text-[12px] text-[#5B7F63] dark:text-[#7ee787] font-medium">
-                        {metrics.totalLeads} leads in total
+                        {leadCount(metrics.totalLeads)} in total
                       </span>
                     </div>
 
@@ -490,7 +492,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
 
                     {/* Step-by-Step Conversion Rates */}
                     <div className="p-3 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#EAE4D9] dark:border-[#30363d] space-y-1 text-[12px]">
-                      <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] block text-[12px] uppercase tracking-wider mb-1.5">
+                      <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] block text-[12px] mb-1.5">
                         How many move to the next step
                       </span>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#58524A] dark:text-[#c9d1d9]">
@@ -541,7 +543,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                     {/* Lost Reasons Card */}
                     <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-[12.5px] font-semibold text-[#A85F4F] dark:text-[#ff7b72] uppercase tracking-wider block">
+                        <span className="text-[12.5px] font-semibold text-[#A85F4F] dark:text-[#ff7b72] block">
                           Why leads were lost
                         </span>
                         <span className="text-[12px] text-[#736B60] dark:text-[#8b949e]">{metrics.lost} lost</span>
@@ -554,7 +556,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                           {Object.entries(metrics.lostReasons).map(([reason, count]) => (
                             <div key={reason} className="p-2.5 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#EAE4D9] dark:border-[#30363d]">
                               <span className="text-[#736B60] dark:text-[#8b949e] block capitalize">{humanize(reason)}</span>
-                              <span className="font-bold text-[#A85F4F] dark:text-[#ff7b72]">{count} leads</span>
+                              <span className="font-bold text-[#A85F4F] dark:text-[#ff7b72]">{leadCount(Number(count))}</span>
                             </div>
                           ))}
                         </div>
@@ -572,18 +574,18 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                 <div className="space-y-5">
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 space-y-3">
-                      <div className="flex items-center justify-between"><span className="font-semibold text-[12px] uppercase tracking-wider">Results by type of business</span></div>
-                      {metrics.verticalCalibration ? <div className="space-y-1.5 text-[12px]">{Object.entries(metrics.verticalCalibration).slice(0, 8).map(([name, value]: [string, any]) => <div key={name} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2"><span className="capitalize truncate">{name.replace(/_/g, ' ')}</span><span className="text-[#5C7690] dark:text-[#79c0ff]">{typeof value === 'object' ? `${value.total ?? value.count ?? '—'} records` : String(value)}</span></div>)}</div> : <p className="text-[12px] text-[#736B60]">No results yet.</p>}
+                      <div className="flex items-center justify-between"><span className="font-semibold text-[12px] ">Results by type of business</span></div>
+                      {metrics.verticalCalibration ? <div className="space-y-1.5 text-[12px]">{Object.entries(metrics.verticalCalibration).slice(0, 8).map(([name, value]: [string, any]) => <div key={name} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2"><span className="capitalize truncate">{name.replace(/_/g, ' ')}</span><span className="text-[#5C7690] dark:text-[#79c0ff]">{typeof value === 'object' ? leadCount(value?.sampleSize ?? 0) : String(value)}</span></div>)}</div> : <p className="text-[12px] text-[#736B60]">No results yet.</p>}
                     </div>
                     <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 space-y-3">
-                      <div className="flex items-center justify-between"><span className="font-semibold text-[12px] uppercase tracking-wider">How often the second check changed a score</span><span className="text-[11px] text-[#736B60]">Per search</span></div>
+                      <div className="flex items-center justify-between"><span className="font-semibold text-[12px] ">How often the second check changed a score</span><span className="text-[11px] text-[#736B60]">Per search</span></div>
                       {(metrics.arbiterTrend || []).length > 0 ? <div className="space-y-1.5 text-[12px]">{metrics.arbiterTrend?.slice(-8).reverse().map((row) => <div key={row.runId} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2"><span className="truncate">{new Date(row.startedAt).toLocaleDateString()}</span><span>{row.evaluated} reviewed · <strong className={row.disagreements ? 'text-[#A85F4F]' : 'text-[#5B7F63]'}>{row.disagreementRate == null ? '—' : `${row.disagreementRate}%`}</strong> changed</span></div>)}</div> : <p className="text-[12px] text-[#736B60]">No arbiter history yet.</p>}
                     </div>
                   </div>
                   {/* Benchmarks & Velocity */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] uppercase font-semibold block">
+                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-semibold block">
                         Average score
                       </span>
                       <div className="text-[26px] font-bold text-[#2C2924] dark:text-[#f0f6fc]">
@@ -593,7 +595,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                     </div>
 
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] uppercase font-semibold block">
+                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-semibold block">
                         Average evidence strength
                       </span>
                       <div className="text-[26px] font-bold text-[#5B7F63] dark:text-[#7ee787]">
@@ -603,7 +605,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                     </div>
 
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] uppercase font-semibold block">
+                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-semibold block">
                         Time to review a lead
                       </span>
                       <div className="text-[26px] font-bold text-[#5C7690] dark:text-[#79c0ff]">
@@ -653,7 +655,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-[12px]">
                         <thead>
-                          <tr className="border-b border-[#F0EBE0] dark:border-[#30363d] text-[#736B60] dark:text-[#8b949e] text-[12px] uppercase">
+                          <tr className="border-b border-[#F0EBE0] dark:border-[#30363d] text-[#736B60] dark:text-[#8b949e] text-[12px] ">
                             <th className="pb-2 px-2">Priority</th>
                             <th className="pb-2 px-2">Leads</th>
                             <th className="pb-2 px-2">Contacted</th>
@@ -697,7 +699,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-[12px]">
-                        <thead><tr className="border-b border-[#F0EBE0] dark:border-[#30363d] text-[#736B60] text-[12px] uppercase"><th className="pb-2 px-2">Channel</th><th className="pb-2 px-2">Sent</th><th className="pb-2 px-2">Counted</th><th className="pb-2 px-2">Replies</th><th className="pb-2 px-2">Meetings</th><th className="pb-2 px-2 text-right">Reply rate</th></tr></thead>
+                        <thead><tr className="border-b border-[#F0EBE0] dark:border-[#30363d] text-[#736B60] text-[12px] "><th className="pb-2 px-2">Channel</th><th className="pb-2 px-2">Sent</th><th className="pb-2 px-2">Counted</th><th className="pb-2 px-2">Replies</th><th className="pb-2 px-2">Meetings</th><th className="pb-2 px-2 text-right">Reply rate</th></tr></thead>
                         <tbody className="divide-y divide-[#F0EBE0] dark:divide-[#30363d]">
                           {(metrics.operationalMetrics?.channelOutcomes || []).filter((row) => row.attempts > 0).map((row) => <tr key={row.channel}><td className="py-2.5 px-2 capitalize">{row.channel.replace(/_/g, ' ')}</td><td className="py-2.5 px-2">{row.attempts}{row.simulatedAttempts ? ` (${row.simulatedAttempts} only marked as sent)` : ''}</td><td className="py-2.5 px-2">{row.measuredAttempts}</td><td className="py-2.5 px-2">{row.replies}</td><td className="py-2.5 px-2">{row.meetings}</td><td className="py-2.5 px-2 text-right">{row.replyRate == null ? '—' : `${row.replyRate}%`}</td></tr>)}
                         </tbody>
@@ -726,7 +728,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                             <div key={i} className="flex items-center justify-between text-[12px] p-2.5 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d]">
                               <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{ind.name}</span>
                               <span className="text-[#736B60] dark:text-[#8b949e]">
-                                {ind.total} leads ({ind.qualified} good, {ind.p1} contact first)
+                                {leadCount(ind.total)} ({ind.qualified} good, {ind.p1} contact first)
                               </span>
                             </div>
                           ))
@@ -747,7 +749,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                           metrics.topCities.slice(0, 5).map((c, i) => (
                             <div key={i} className="flex items-center justify-between text-[12px] p-2.5 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d]">
                               <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{c.name}</span>
-                              <span className="text-[#736B60] dark:text-[#8b949e] font-medium">{c.count} leads</span>
+                              <span className="text-[#736B60] dark:text-[#8b949e] font-medium">{leadCount(c.count)}</span>
                             </div>
                           ))
                         )}
@@ -899,7 +901,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-[12px]">
                         <thead>
-                          <tr className="border-b border-[#F0EBE0] dark:border-[#30363d] text-[#736B60] dark:text-[#8b949e] text-[11px] uppercase tracking-wider">
+                          <tr className="border-b border-[#F0EBE0] dark:border-[#30363d] text-[#736B60] dark:text-[#8b949e] text-[11px] ">
                             <th className="py-2.5 px-3">Signal</th>
                             <th className="py-2.5 px-3">Category</th>
                             <th className="py-2.5 px-3 text-right">Times seen</th>

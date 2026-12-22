@@ -11,6 +11,7 @@ interface State {
 
 /** Keeps a malformed live event or stale API payload from blanking the whole cockpit. */
 export class AppErrorBoundary extends React.Component<Props, State> {
+  declare props: Readonly<Props>;
   state: State = { hasError: false };
 
   static getDerivedStateFromError(error: unknown): State {
@@ -34,7 +35,7 @@ export class AppErrorBoundary extends React.Component<Props, State> {
     return (
       <main className="min-h-screen bg-[#FAF8F4] flex items-center justify-center p-6 text-[#2C2924]">
         <section className="max-w-md w-full rounded-2xl border border-[#E6E0D4] bg-white p-6 shadow-sm">
-          <p className="text-xs uppercase tracking-[0.14em] text-[#A85F4F] font-semibold">Something went wrong</p>
+          <p className="text-xs text-[#A85F4F] font-semibold">Something went wrong</p>
           <h1 className="mt-2 text-xl font-serif font-semibold">Please reload the page</h1>
           <p className="mt-2 text-sm text-[#58524A] leading-relaxed">
             Part of the page could not be displayed. Your saved leads are safe.

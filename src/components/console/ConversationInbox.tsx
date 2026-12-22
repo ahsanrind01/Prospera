@@ -10,8 +10,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
+import { Notice } from './Notice';
 import { ConversationRecord, ConversationState } from '../../types';
 import { ConversationThread } from './ConversationThread';
+import { CONVERSATION_STATES, conversationApi } from '../../lib/conversationApi';
+import { channelLabel } from '../../lib/labels';
 import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 
 interface ConversationInboxProps {
@@ -19,6 +22,7 @@ interface ConversationInboxProps {
 }
 
 export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialClientId }) => {
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [clients, setClients] = useState<any[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string>(initialClientId || 'all');
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
@@ -37,24 +41,16 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
       let allConvs: ConversationRecord[] = [];
       if (selectedClientId === 'all') {
         for (const c of cls) {
-          try {
-            const list = await apiClient.get<ConversationRecord[]>(`/api/clients/${c.id}/conversations`);
-            allConvs.push(...list);
-          } catch {
-            // ignore
-          }
+          allConvs.push(...(await conversationApi.list(c.id)));
         }
       } else {
-        allConvs = await apiClient.get<ConversationRecord[]>(`/api/clients/${selectedClientId}/conversations`);
+        allConvs = await conversationApi.list(selectedClientId);
       }
 
       setConversations(allConvs);
-      if (allConvs.length > 0 && !selectedConvId) {
-        setSelectedConvId(allConvs[0].id);
-        setSelectedConvClientId(allConvs[0].clientId);
-      }
+      setLoadError(null);
     } catch (err) {
-      console.error('Failed to load conversations:', err);
+      setLoadError(err instanceof Error && err.message ? `Could not load conversations. ${err.message}` : 'Could not load conversations.');
     } finally {
       setLoading(false);
     }
@@ -63,9 +59,17 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
   useEffect(() => {
     if (!isVisible) return;
     fetchClientsAndThreads();
-    const interval = setInterval(fetchClientsAndThreads, 8000);
+    // "All clients" needs one request per client, so it refreshes less often to stay under the API limit.
+    const interval = setInterval(fetchClientsAndThreads, selectedClientId === 'all' ? 20000 : 8000);
     return () => clearInterval(interval);
   }, [selectedClientId, isVisible]);
+
+  // Keep an open conversation on screen; open the first one only when none of the list is selected.
+  useEffect(() => {
+    if (conversations.some((c) => c.id === selectedConvId)) return;
+    setSelectedConvId(conversations[0]?.id ?? null);
+    setSelectedConvClientId(conversations[0]?.clientId ?? null);
+  }, [conversations, selectedConvId]);
 
   const filteredConversations = conversations.filter((c) => {
     if (statusFilter !== 'all' && c.state !== statusFilter) return false;
@@ -79,23 +83,25 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
   });
 
   return (
-    <div className="h-[750px] flex gap-4">
+    <div className="space-y-3">
+      <Notice message={loadError} />
+      <div className="flex flex-col gap-4 md:h-[min(750px,calc(100vh-14rem))] md:flex-row">
       {/* Left List */}
-      <div className="w-80 flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
+      <div className="w-full md:w-80 md:shrink-0 max-h-96 md:max-h-none flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
         {/* Filters */}
         <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2">
-          <select
+          {!initialClientId && <select aria-label="Client"
             value={selectedClientId}
             onChange={(e) => setSelectedClientId(e.target.value)}
             className="w-full text-xs font-semibold px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500"
           >
-            <option value="all">All Clients ({clients.length})</option>
+            <option value="all">All clients ({clients.length})</option>
             {clients.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.businessName}
               </option>
             ))}
-          </select>
+          </select>}
 
           <div className="relative">
             <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
@@ -103,23 +109,24 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search phone or name..."
+              placeholder="Search name or phone"
               className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500 font-sans"
             />
           </div>
 
-          <div className="flex gap-1 overflow-x-auto pb-1 text-[12px] font-medium text-slate-500">
-            {['all', 'active', 'escalated', 'waiting_client', 'closed'].map((st) => (
+          <div className="flex flex-wrap gap-1 pb-1 text-[12px] font-medium text-slate-500">
+            {['all', 'awaiting_human', 'qualifying', 'booked', 'closed'].map((st) => (
               <button
                 key={st}
                 onClick={() => setStatusFilter(st)}
-                className={`px-2 py-1 rounded-md transition ${
+                aria-pressed={statusFilter === st}
+                className={`whitespace-nowrap px-2 py-1 rounded-md transition ${
                   statusFilter === st
                     ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-semibold'
                     : 'hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
-                {st === 'waiting_client' ? 'Waiting' : st.charAt(0).toUpperCase() + st.slice(1)}
+                {st === 'all' ? 'All' : CONVERSATION_STATES[st]}
               </button>
             ))}
           </div>
@@ -128,13 +135,13 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
         {/* List Items */}
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/60">
           {loading && conversations.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400">Loading threads...</div>
+            <div className="p-8 text-center text-xs text-slate-400">Loading…</div>
           ) : filteredConversations.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-400">No conversations match filter.</div>
+            <div className="p-8 text-center text-xs text-slate-400">{conversations.length === 0 ? 'No conversations yet.' : 'No conversation matches these filters.'}</div>
           ) : (
             filteredConversations.map((c) => {
               const isSelected = selectedConvId === c.id;
-              const isEscalated = c.state === 'escalated';
+              const isEscalated = c.state === 'awaiting_human';
 
               return (
                 <button
@@ -152,16 +159,16 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
                   <div className="flex-1 min-w-0 pr-2">
                     <div className="flex items-center gap-1.5 mb-1">
                       <span className="font-semibold text-xs text-slate-900 dark:text-white truncate">
-                        {c.customerName || c.customerPhone || 'Anonymous'}
+                        {c.customerName || c.customerPhone || 'Website visitor'}
                       </span>
                       {isEscalated && (
                         <span className="px-1.5 py-0.2 bg-rose-100 dark:bg-rose-950 text-rose-600 text-[11px] font-bold rounded">
-                          ESCALATED
+                          Waiting for you
                         </span>
                       )}
                     </div>
                     <p className="text-[12px] text-slate-500 dark:text-slate-400 truncate">
-                      {c.channelId.split('_')[0]} • {c.state}
+                      {channelLabel(c.platform)}{isEscalated ? '' : ` · ${CONVERSATION_STATES[c.state] || c.state}`}
                     </p>
                   </div>
                   <ChevronRight className="w-4 h-4 text-slate-400" />
@@ -181,9 +188,10 @@ export const ConversationInbox: React.FC<ConversationInboxProps> = ({ initialCli
         />
       ) : (
         <div className="flex-1 flex items-center justify-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-400 text-sm">
-          Select a conversation from the left to inspect.
+          Choose a conversation to read it.
         </div>
       )}
+      </div>
     </div>
   );
 };

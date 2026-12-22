@@ -5155,6 +5155,53 @@ class DatabaseService {
     }
   }
 
+  async listMessagesPendingApproval(clientId?: string, limit = 200): Promise<MessageRecord[]> {
+    // Operator view: every client unless one is given.
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      return Object.values(this.memoryFallback.messages)
+        .filter((m) => m.status === 'pending_approval' && (!clientId || m.clientId === clientId))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+        .slice(0, limit);
+    }
+
+    try {
+      const rows = await this.db
+        .select()
+        .from(messages)
+        .where(and(eq(messages.status, 'pending_approval'), ...(clientId ? [eq(messages.clientId, clientId)] : [])))
+        .orderBy(messages.createdAt)
+        .limit(limit);
+
+      return rows.map((r) => ({
+        id: r.id,
+        conversationId: r.conversationId,
+        clientId: r.clientId,
+        direction: r.direction as any,
+        platform: r.platform as any,
+        externalMessageId: r.externalMessageId,
+        role: r.role as any,
+        contentType: r.contentType,
+        body: r.body,
+        mediaUrl: r.mediaUrl,
+        toolCalls: r.toolCalls as any,
+        groundedFacts: r.groundedFacts as any,
+        status: r.status as any,
+        approvedBy: r.approvedBy,
+        approvedAt: r.approvedAt,
+        sentAt: r.sentAt,
+        failureReason: r.failureReason,
+        latencyMs: r.latencyMs,
+        createdAt: r.createdAt,
+      }));
+    } catch (err: any) {
+      logger.error({ err: err.message, clientId }, 'Error listing messages pending approval from PostgreSQL');
+      return Object.values(this.memoryFallback.messages)
+        .filter((m) => m.status === 'pending_approval' && (!clientId || m.clientId === clientId))
+        .slice(0, limit);
+    }
+  }
+
   async updateMessage(
     clientId: string,
     messageId: string,

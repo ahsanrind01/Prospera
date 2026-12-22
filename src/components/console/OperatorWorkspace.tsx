@@ -6,13 +6,13 @@ import {
   BarChart3,
   Sparkles,
   Sliders,
-  Radio,
   Clock,
   Layers,
   CalendarClock,
   ClipboardCheck,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
+import { conversationApi } from '../../lib/conversationApi';
 import { useConversationStream } from '../../lib/useConversationStream';
 import { ApprovalQueue } from './ApprovalQueue';
 import { ConversationInbox } from './ConversationInbox';
@@ -38,6 +38,20 @@ export type OperatorView =
   | 'proofs'
   | 'calibration';
 
+// Daily work first, then clients, then the reports.
+const TABS: { view: OperatorView; label: string; Icon: React.ElementType; startsGroup?: boolean }[] = [
+  { view: 'overview', label: 'Summary', Icon: BarChart3 },
+  { view: 'replies', label: 'Replies', Icon: Clock },
+  { view: 'prospects', label: 'Leads to review', Icon: ClipboardCheck },
+  { view: 'followups', label: 'Follow-ups', Icon: CalendarClock },
+  { view: 'clients', label: 'Clients', Icon: Building2, startsGroup: true },
+  { view: 'inbox', label: 'Conversations', Icon: MessageSquare },
+  { view: 'approvals', label: 'AI replies to approve', Icon: ShieldCheck },
+  { view: 'performance', label: 'What works', Icon: Layers },
+  { view: 'calibration', label: 'Improve scoring', Icon: Sliders },
+  { view: 'proofs', label: 'Reports and demos', Icon: Sparkles },
+];
+
 export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLead?: (leadId: string) => void }> = ({ initialView = 'replies', onOpenLead }) => {
   // The SLA queue is the operator home because it is the shortest path from
   // attention to revenue. The measured overview remains one click away.
@@ -59,20 +73,9 @@ export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLea
     try {
       const cls = await apiClient.get<any[]>('/api/clients');
       setClients(cls);
-      if (cls.length > 0 && !selectedClientId) {
-        setSelectedClientId(cls[0].id);
-      }
+      setSelectedClientId((current) => current || cls[0]?.id || null);
 
-      let totalPending = 0;
-      for (const c of cls) {
-        try {
-          const msgs = await apiClient.get<any[]>(`/api/clients/${c.id}/messages/pending`);
-          totalPending += msgs.length;
-        } catch {
-          // ignore
-        }
-      }
-      setPendingCount(totalPending);
+      setPendingCount((await conversationApi.pendingApprovals()).length);
 
       // Fetch pending SLA replies
       try {
@@ -103,129 +106,35 @@ export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLea
     <div className="space-y-6">
       {/* Sub-Navigation Bar */}
       <div className="bg-white dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
-          <button onClick={() => setCurrentView('overview')} className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${currentView === 'overview' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}`}><BarChart3 className="w-4 h-4" />Overview</button>
-          <button
-            onClick={() => setCurrentView('approvals')}
-            className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${
-              currentView === 'approvals'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <ShieldCheck className="w-4 h-4" />
-            Approval Queue
-            {pendingCount > 0 && (
-              <span
-                className={`px-1.5 py-0.2 rounded-full text-[11px] font-bold ${
-                  currentView === 'approvals' ? 'bg-white text-indigo-700' : 'bg-rose-500 text-white'
-                }`}
-              >
-                {pendingCount}
-              </span>
-            )}
-          </button>
+        <nav aria-label="Operations" className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
+          {TABS.map(({ view, label, Icon, startsGroup }) => {
+            const count = { approvals: pendingCount, prospects: pendingProspectsCount, replies: pendingRepliesCount }[view as string] || 0;
+            const active = currentView === view;
+            return (
+              <React.Fragment key={view}>
+                {startsGroup && <span aria-hidden="true" className="mx-1 hidden h-6 w-px bg-slate-200 dark:bg-slate-700 sm:block" />}
+                <button
+                  type="button"
+                  onClick={() => setCurrentView(view)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`flex items-center gap-1.5 rounded-xl px-3 py-2 transition ${
+                    active ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  {label}
+                  {count > 0 && (
+                    <span className={`rounded-full px-1.5 text-[11px] font-bold ${active ? 'bg-white text-indigo-700' : 'bg-amber-500 text-white'}`}>{count}</span>
+                  )}
+                </button>
+              </React.Fragment>
+            );
+          })}
+        </nav>
 
-          <button
-            onClick={() => setCurrentView('prospects')}
-            className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${currentView === 'prospects' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-          >
-            <ClipboardCheck className="w-4 h-4" />
-            Prospect Review
-            {pendingProspectsCount > 0 && <span className={`px-1.5 py-0.2 rounded-full text-[11px] font-bold ${currentView === 'prospects' ? 'bg-white text-indigo-700' : 'bg-indigo-500 text-white'}`}>{pendingProspectsCount}</span>}
-          </button>
-
-          <button
-            onClick={() => setCurrentView('replies')}
-            className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${
-              currentView === 'replies'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            Reply SLA Queue
-            {pendingRepliesCount > 0 && (
-              <span
-                className={`px-1.5 py-0.2 rounded-full text-[11px] font-bold ${
-                  currentView === 'replies' ? 'bg-white text-indigo-700' : 'bg-amber-500 text-white'
-                }`}
-              >
-                {pendingRepliesCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setCurrentView('inbox')}
-            className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${
-              currentView === 'inbox'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <MessageSquare className="w-4 h-4" />
-            Conversation Inbox
-          </button>
-
-          <button onClick={() => setCurrentView('followups')} className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${currentView === 'followups' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
-            <CalendarClock className="w-4 h-4" /> Manual Follow-ups
-          </button>
-
-          <button
-            onClick={() => setCurrentView('clients')}
-            className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${
-              currentView === 'clients'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Building2 className="w-4 h-4" />
-            Clients & Knowledge
-          </button>
-
-          <button
-            onClick={() => setCurrentView('performance')}
-            className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${
-              currentView === 'performance'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <BarChart3 className="w-4 h-4" />
-            Modes Board
-          </button>
-
-          <button
-            onClick={() => setCurrentView('proofs')}
-            className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${
-              currentView === 'proofs'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Sparkles className="w-4 h-4" />
-            Proof & Demos
-          </button>
-
-          <button
-            onClick={() => setCurrentView('calibration')}
-            className={`px-4 py-2 rounded-xl transition flex items-center gap-2 ${
-              currentView === 'calibration'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Sliders className="w-4 h-4" />
-            Calibration & Weights
-          </button>
-        </div>
-
-        {/* Live SSE Indicator */}
-        <div className="flex items-center gap-2 px-3 py-1 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-400">
-          <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
-          <span>{isConnected ? 'Live Stream Active' : 'Connecting Stream...'}</span>
-        </div>
+        {!isConnected && (
+          <span className="px-2 text-[12px] text-amber-700 dark:text-amber-300">Live updates are off. Reconnecting…</span>
+        )}
       </div>
 
       {/* Main View Area */}
@@ -234,12 +143,12 @@ export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLea
         {currentView === 'approvals' && <ApprovalQueue onActionComplete={fetchClientsAndCounts} />}
         {currentView === 'prospects' && <ProspectReviewQueue onCountChange={setPendingProspectsCount} onOpenLead={onOpenLead} />}
         {currentView === 'replies' && <ReplySlaQueue onCountChange={setPendingRepliesCount} />}
-        {currentView === 'inbox' && <ConversationInbox initialClientId={selectedClientId || undefined} />}
+        {currentView === 'inbox' && <ConversationInbox />}
         {currentView === 'followups' && <FollowUpQueue />}
         {currentView === 'clients' && (
           <div className="space-y-4">
             <div className="flex items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Select Client Workspace:</label>
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Client</label>
               <select
                 value={selectedClientId || ''}
                 onChange={(e) => setSelectedClientId(e.target.value)}
@@ -247,7 +156,7 @@ export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLea
               >
                 {clients.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.businessName} ({c.category} - {c.city})
+                    {c.businessName} ({c.category}, {c.city})
                   </option>
                 ))}
               </select>
@@ -256,7 +165,7 @@ export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLea
             {selectedClientId ? (
               <ClientConsole clientId={selectedClientId} />
             ) : (
-              <div className="p-12 text-center text-slate-400">No client selected.</div>
+              <div className="p-12 text-center text-slate-400">No clients yet.</div>
             )}
           </div>
         )}

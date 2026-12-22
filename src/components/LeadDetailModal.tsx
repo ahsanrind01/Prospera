@@ -693,6 +693,8 @@ const LeadDetailDialog: React.FC<
     ? sampleOnly
     : approveBlockedBy
     ? approveBlockedBy
+    : isEditingDraft
+    ? 'Save or discard your changes first.'
     : lead.status === 'awaiting_approval'
     ? 'Read the draft, then approve or reject. Approving does not send anything.'
     : sendBlockedBy
@@ -881,7 +883,7 @@ const LeadDetailDialog: React.FC<
         {/* ============================================================
             2. SCROLLABLE BODY CONTENT
             ============================================================ */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6 custom-scrollbar">
+        <div key={activeTab} className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6 custom-scrollbar">
           {/* TAB 1: SALES COCKPIT (Balanced 2-Column Responsive Layout) */}
           {activeTab === 'cockpit' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -889,7 +891,7 @@ const LeadDetailDialog: React.FC<
               <div className="lg:col-span-7 space-y-5">
                 {/* 1. Strongest Sales Angle & Service Package */}
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
-                  <div className="flex items-center gap-2 text-[#5B7F63] dark:text-[#7ee787] font-semibold text-[12px] uppercase tracking-wider">
+                  <div className="flex items-center gap-2 text-[#5B7F63] dark:text-[#7ee787] font-semibold text-[12px] ">
                     <Zap className="h-4 w-4 text-[#A8763F] dark:text-[#f0883e] shrink-0" />
                     <span>Best opening</span>
                   </div>
@@ -899,7 +901,7 @@ const LeadDetailDialog: React.FC<
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
-                      <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e] uppercase block">
+                      <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e] block">
                         Suggested service
                       </span>
                       <span className="text-[12.5px] font-medium text-[#2C2924] dark:text-[#f0f6fc] block break-words">
@@ -907,7 +909,7 @@ const LeadDetailDialog: React.FC<
                       </span>
                     </div>
                     <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
-                      <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e] uppercase block">
+                      <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e] block">
                         Problem to solve
                       </span>
                       <span className="text-[12.5px] text-[#58524A] dark:text-[#c9d1d9] block break-words">
@@ -920,7 +922,7 @@ const LeadDetailDialog: React.FC<
                 {/* 1A. Why this lead */}
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-[#2E4A35] dark:text-[#7ee787] font-semibold text-[12px] uppercase tracking-wider">
+                    <div className="flex items-center gap-2 text-[#2E4A35] dark:text-[#7ee787] font-semibold text-[12px] ">
                       <Target className="h-4 w-4 shrink-0" />
                       <span>Why this lead</span>
                     </div>
@@ -942,7 +944,7 @@ const LeadDetailDialog: React.FC<
 
                 {/* 1B. How the lead looks overall */}
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
-                  <div className="flex items-center gap-2 text-[#5B7F63] dark:text-[#7ee787] font-semibold text-[12px] uppercase tracking-wider">
+                  <div className="flex items-center gap-2 text-[#5B7F63] dark:text-[#7ee787] font-semibold text-[12px] ">
                     <ShieldCheck className="h-4 w-4" />
                     <span>At a glance</span>
                   </div>
@@ -1011,14 +1013,14 @@ const LeadDetailDialog: React.FC<
                 {lead.decisionSummary && (
                   <div className="bg-[#F2F6F3] dark:bg-[rgba(46,160,67,0.12)] border border-[#CDDCC9] dark:border-[rgba(46,160,67,0.3)] rounded-2xl p-5 shadow-xs space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[#2E4A35] dark:text-[#7ee787] font-semibold text-[12px] uppercase tracking-wider">In short</span>
+                      <span className="text-[#2E4A35] dark:text-[#7ee787] font-semibold text-[12px] ">In short</span>
                       <span className="text-[12px] text-[#58524A] dark:text-[#c9d1d9]">{contactGrade(lead.decisionSummary.contactabilityRung).label}</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px]">
-                      <div><span className="text-[11px] uppercase text-[#736B60] block">Way in</span><strong>{lead.decisionSummary.door}</strong><p className="mt-1 text-slate-700 dark:text-slate-300">{lead.decisionSummary.doorQuote}</p></div>
-                      <div><span className="text-[11px] uppercase text-[#736B60] block">Signs they can pay</span><p>{lead.decisionSummary.moneyProof}</p><span className="text-[11px] uppercase text-[#736B60] block mt-2">Why now</span><p>{lead.decisionSummary.whyNow}</p></div>
-                      <div><span className="text-[11px] uppercase text-[#736B60] block">Problem seen</span><p>{lead.decisionSummary.painEvidence}</p></div>
-                      <div><span className="text-[11px] uppercase text-[#736B60] block">What one more customer is worth</span><p>{lead.decisionSummary.oneExtraCustomerMath}</p></div>
+                      <div><span className="text-[11px] text-[#736B60] block">Way in</span><strong>{lead.decisionSummary.door}</strong><p className="mt-1 text-slate-700 dark:text-slate-300">{lead.decisionSummary.doorQuote}</p></div>
+                      <div><span className="text-[11px] text-[#736B60] block">Signs they can pay</span><p>{lead.decisionSummary.moneyProof}</p><span className="text-[11px] text-[#736B60] block mt-2">Why now</span><p>{lead.decisionSummary.whyNow}</p></div>
+                      <div><span className="text-[11px] text-[#736B60] block">Problem seen</span><p>{lead.decisionSummary.painEvidence}</p></div>
+                      <div><span className="text-[11px] text-[#736B60] block">What one more customer is worth</span><p>{lead.decisionSummary.oneExtraCustomerMath}</p></div>
                     </div>
                   </div>
                 )}
@@ -1027,7 +1029,7 @@ const LeadDetailDialog: React.FC<
                 {lead.signalHarvest && (
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
                     <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-indigo-700 dark:text-indigo-400 font-semibold text-[12px] uppercase tracking-wider">
+                      <div className="flex items-center gap-2 text-indigo-700 dark:text-indigo-400 font-semibold text-[12px] ">
                         <Sparkles className="h-4 w-4" />
                         <span>Signals found</span>
                       </div>
@@ -1048,7 +1050,7 @@ const LeadDetailDialog: React.FC<
                     {(lead.signalHarvest.painClusters?.length ?? 0) > 0 && (
                       <div className="rounded-xl border border-rose-200 dark:border-rose-900/40 bg-rose-50/60 dark:bg-rose-950/20 px-3 py-2.5 space-y-2">
                         <div className="flex items-center justify-between">
-                          <span className="text-[12px] font-semibold uppercase tracking-wider text-rose-700 dark:text-rose-300">Problems by cause</span>
+                          <span className="text-[12px] font-semibold text-rose-700 dark:text-rose-300">Problems by cause</span>
                           <span className="text-[11px] text-rose-500 dark:text-rose-400">Overall {lead.signalHarvest.painScore}/100</span>
                         </div>
                         <div className="space-y-1.5">
@@ -1089,7 +1091,7 @@ const LeadDetailDialog: React.FC<
                           >
                             <div className="flex items-center justify-between gap-2 flex-wrap text-[12px]">
                               <div className="flex items-center gap-1.5">
-                                <span className={`px-2 py-0.5 rounded-full font-bold uppercase text-[11px] ${
+                                <span className={`px-2 py-0.5 rounded-full font-bold text-[11px] ${
                                   sig.kind === 'money' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
                                   sig.kind === 'pain' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
                                   'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
@@ -1100,22 +1102,22 @@ const LeadDetailDialog: React.FC<
                                   {humanize(sig.type)}
                                 </strong>
                                 {isCaptureTest && (
-                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300" title="We checked the contact path ourselves. No message was submitted">
+                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300" title="We checked the contact path ourselves. No message was submitted">
                                     Tested live
                                   </span>
                                 )}
                                 {isProxy && (
-                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300" title="For example slow replies or unanswered public questions">
+                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300" title="For example slow replies or unanswered public questions">
                                     Indirect sign
                                   </span>
                                 )}
                                 {isDirectional && (
-                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" title="Useful for ordering leads, but not proof on its own">
+                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" title="Useful for ordering leads, but not proof on its own">
                                     Hint only
                                   </span>
                                 )}
                                 {isFormFailure && (
-                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold uppercase bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300" title="A contact form or booking tool does not work properly">
+                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300" title="A contact form or booking tool does not work properly">
                                     Form problem
                                   </span>
                                 )}
@@ -1157,7 +1159,7 @@ const LeadDetailDialog: React.FC<
                 {lead.offerAssessment && (
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
                     <div className="flex items-center justify-between flex-wrap gap-2">
-                      <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-semibold text-[12px] uppercase tracking-wider">
+                      <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 font-semibold text-[12px] ">
                         <Award className="h-4 w-4" />
                         <span>What to offer</span>
                       </div>
@@ -1174,7 +1176,7 @@ const LeadDetailDialog: React.FC<
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
-                        <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e] uppercase block">Best offer</span>
+                        <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e] block">Best offer</span>
                         <span className="text-[13px] font-semibold text-[#2C2924] dark:text-[#f0f6fc] block">
                           {humanize(lead.offerAssessment.primaryOffer)}
                         </span>
@@ -1185,7 +1187,7 @@ const LeadDetailDialog: React.FC<
 
                       {lead.offerAssessment.proofAssetSpec && (
                         <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
-                          <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e] uppercase block">Proof to show them</span>
+                          <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e] block">Proof to show them</span>
                           <span className="text-[12.5px] font-medium text-[#2C2924] dark:text-[#f0f6fc] block capitalize">
                             {lead.offerAssessment.proofAssetSpec.assetType.replace(/_/g, ' ')}
                           </span>
@@ -1214,7 +1216,7 @@ const LeadDetailDialog: React.FC<
                 {/* 3. 100-Point Scoring Model Breakdown */}
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
                   <div className="flex items-center justify-between flex-wrap gap-2">
-                    <span className="text-[12px] font-semibold uppercase tracking-wider text-[#736B60] dark:text-[#8b949e] block">
+                    <span className="text-[12px] font-semibold text-[#736B60] dark:text-[#8b949e] block">
                       Score breakdown
                     </span>
                     {industryProfile && (
@@ -1261,7 +1263,7 @@ const LeadDetailDialog: React.FC<
                   {lead.scoring?.breakdown && (
                     <div className="pt-3 border-t border-[#F0EBE0] dark:border-[#30363d] space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#736B60] dark:text-[#8b949e]">Why it got these points</span>
+                        <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e]">Why it got these points</span>
                       </div>
                       <div className="space-y-2">
                         {Object.entries(lead.scoring.breakdown).map(([key, detail]) => {
@@ -1294,7 +1296,7 @@ const LeadDetailDialog: React.FC<
                 {/* 4. Likely Objections & Rebuttals */}
                 {lead.buyerIntelligence?.likelyObjections && lead.buyerIntelligence.likelyObjections.length > 0 && (
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
-                    <span className="font-semibold text-[12px] text-[#736B60] dark:text-[#8b949e] uppercase tracking-wider block">
+                    <span className="font-semibold text-[12px] text-[#736B60] dark:text-[#8b949e] block">
                       Likely objections
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1320,7 +1322,7 @@ const LeadDetailDialog: React.FC<
                 {/* A. Decision Maker & Contact Reachability */}
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
                   <div className="flex items-center justify-between pb-2 border-b border-[#F0EBE0] dark:border-[#30363d]">
-                    <div className="flex items-center gap-2 text-[#5C7690] dark:text-[#79c0ff] font-semibold text-[12px] uppercase tracking-wider">
+                    <div className="flex items-center gap-2 text-[#5C7690] dark:text-[#79c0ff] font-semibold text-[12px] ">
                       <UserCheck className="h-4 w-4" />
                       <span>Who to contact</span>
                     </div>
@@ -1420,7 +1422,7 @@ const LeadDetailDialog: React.FC<
 
                 {lead.buyerIntelligence && (
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
-                    <div className="flex items-center gap-2 text-[#A8763F] dark:text-[#f0883e] font-semibold text-[12px] uppercase tracking-wider">
+                    <div className="flex items-center gap-2 text-[#A8763F] dark:text-[#f0883e] font-semibold text-[12px] ">
                       <Target className="h-4 w-4" />
                       <span>Buying signals</span>
                     </div>
@@ -1442,7 +1444,7 @@ const LeadDetailDialog: React.FC<
                 {/* B. Manual Review Checks */}
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
                   <div className="flex items-center justify-between pb-2 border-b border-[#F0EBE0] dark:border-[#30363d]">
-                    <span className="font-semibold text-[12px] uppercase tracking-wider text-[#58524A] dark:text-[#c9d1d9]">Facts checked</span>
+                    <span className="font-semibold text-[12px] text-[#58524A] dark:text-[#c9d1d9]">Facts checked</span>
                     {reviewPacketError && <span className="text-[11px] text-[#A85F4F] dark:text-[#ff7b72]">Not loaded</span>}
                   </div>
                   {reviewPacket?.reviewChecks ? (
@@ -1489,7 +1491,7 @@ const LeadDetailDialog: React.FC<
                 {/* B. Digital Audit & Conversion Gaps */}
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
                   <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-[#F0EBE0] dark:border-[#30363d]">
-                    <span className="mr-auto font-semibold text-[12px] uppercase tracking-wider text-[#58524A] dark:text-[#c9d1d9]">
+                    <span className="mr-auto font-semibold text-[12px] text-[#58524A] dark:text-[#c9d1d9]">
                       Website check
                     </span>
                     <span className="text-[12px] font-medium capitalize px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d]">
@@ -1650,7 +1652,7 @@ const LeadDetailDialog: React.FC<
                 {['awaiting_approval', 'approved'].includes(lead.status) && onOverrideScore && (
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-2.5">
                     <div className="flex items-center justify-between gap-3">
-                      <label htmlFor="lead-score-override" className="font-semibold text-[12px] uppercase tracking-wider text-[#58524A] dark:text-[#c9d1d9]">Change the score</label>
+                      <label htmlFor="lead-score-override" className="font-semibold text-[12px] text-[#58524A] dark:text-[#c9d1d9]">Change the score</label>
                       <div className="flex items-center gap-1.5">
                         <input
                           id="lead-score-override"
@@ -1679,7 +1681,7 @@ const LeadDetailDialog: React.FC<
                 {/* D. What happened after contact */}
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-[#2C2924] dark:text-[#f0f6fc] font-semibold text-[12px] uppercase tracking-wider">
+                    <div className="flex items-center gap-2 text-[#2C2924] dark:text-[#f0f6fc] font-semibold text-[12px] ">
                       <Award className="h-4 w-4 text-[#5B7F63] dark:text-[#7ee787] shrink-0" />
                       <span>What happened after contact</span>
                     </div>

@@ -378,7 +378,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2 pt-1">
             {/* Search Run Scope */}
             <div>
-              <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
                 Search
               </label>
               <select
@@ -400,7 +400,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
 
             {/* Target Lead Scope */}
             <div>
-              <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
                 Lead
               </label>
               <select
@@ -419,7 +419,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
 
             {/* Agent Role */}
             <div>
-              <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
                 Part of the app
               </label>
               <select
@@ -442,7 +442,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
 
             {/* Log Status / Level */}
             <div>
-              <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
                 Result
               </label>
               <select
@@ -461,7 +461,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
 
             {/* Payload Search */}
             <div>
-              <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+              <label className="block text-[11px] font-bold text-slate-500 mb-1">
                 Search the text
               </label>
               <div className="relative">
@@ -549,7 +549,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                   <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
                     {activeLead.finalScore ? `${priorityLabel(activeLead.priority)} · ${activeLead.finalScore}/100` : 'Not scored'}
                   </span>
-                  <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 uppercase">
+                  <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 ">
                     {statusLabel(activeLead.status)}
                   </span>
                 </div>
@@ -596,7 +596,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                         </div>
                         <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg">
                           <span className="text-slate-400 block font-semibold">Rating</span>
-                          <span className="font-bold text-slate-800 dark:text-white">{activeLead.raw.rating || '—'} ★ ({activeLead.raw.userRatingsTotal || activeLead.raw.reviewsCount || 0} reviews)</span>
+                          <span className="font-bold text-slate-800 dark:text-white">{activeLead.raw.rating || '—'} ★ ({activeLead.raw.userRatingsTotal || 0} reviews)</span>
                         </div>
                         <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg">
                           <span className="text-slate-400 block font-semibold">Phone</span>
@@ -609,11 +609,11 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                       </div>
 
                       <div className="space-y-2">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">As received</span>
+                        <span className="text-[11px] font-bold text-slate-400">As received</span>
                         <div className="p-3 bg-slate-900 dark:bg-slate-950 rounded-xl text-slate-200 font-mono text-[12px] overflow-x-auto max-h-48 custom-scrollbar">
                           <pre>{JSON.stringify(activeLeadProviderPayload || { note: 'Not saved here. See the matching event below.' }, null, 2)}</pre>
                         </div>
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">As saved</span>
+                        <span className="text-[11px] font-bold text-slate-400">As saved</span>
                         <div className="p-3 bg-slate-900 dark:bg-slate-950 rounded-xl text-slate-200 font-mono text-[12px] overflow-x-auto max-h-48 custom-scrollbar">
                           <pre>{JSON.stringify(activeLead.raw, null, 2)}</pre>
                         </div>
@@ -732,7 +732,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                           <div key={idx} className="p-3 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
-                                <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                                <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
                                   s.kind === 'money' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
                                   s.kind === 'pain' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
                                   'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
@@ -792,19 +792,19 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                     <div className="p-4 bg-white dark:bg-slate-950 space-y-3 border-t border-slate-200 dark:border-slate-800 text-xs">
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px] text-center">
                         <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg">
-                          <span className="text-slate-400 block font-semibold uppercase text-[11px]">Right business</span>
+                          <span className="text-slate-400 block font-semibold text-[11px]">Right business</span>
                           <span className="font-bold text-slate-900 dark:text-white">{activeLead.identityConfidence != null ? `${activeLead.identityConfidence}%` : '—'}</span>
                         </div>
                         <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg">
-                          <span className="text-slate-400 block font-semibold uppercase text-[11px]">Good fit</span>
+                          <span className="text-slate-400 block font-semibold text-[11px]">Good fit</span>
                           <span className="font-bold text-emerald-600 dark:text-emerald-400">{activeLead.commercialFit != null ? `${activeLead.commercialFit}%` : '—'}</span>
                         </div>
                         <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg">
-                          <span className="text-slate-400 block font-semibold uppercase text-[11px]">Clear problem</span>
+                          <span className="text-slate-400 block font-semibold text-[11px]">Clear problem</span>
                           <span className="font-bold text-rose-600 dark:text-rose-400">{activeLead.painEvidence != null ? `${activeLead.painEvidence}%` : '—'}</span>
                         </div>
                         <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg">
-                          <span className="text-slate-400 block font-semibold uppercase text-[11px]">Way to contact</span>
+                          <span className="text-slate-400 block font-semibold text-[11px]">Way to contact</span>
                           <span className="font-bold text-indigo-600 dark:text-indigo-400">{contactGrade(activeLead.contactability || activeLead.contactabilityGrade).label}</span>
                         </div>
                       </div>
@@ -852,7 +852,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                           {Object.entries(activeLead.draft.sequence).map(([touchKey, touchData]: [string, any]) => (
                             <div key={touchKey} className="p-3 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
                               <div className="flex items-center justify-between">
-                                <span className="font-bold text-indigo-600 uppercase text-[11px]">
+                                <span className="font-bold text-indigo-600 text-[11px]">
                                   Message {touchKey.replace('touch', '')} (day {touchData.delayDays})
                                 </span>
                                 {touchData.subject && <span className="text-[11px] text-slate-500 font-semibold truncate max-w-[160px]">{touchData.subject}</span>}
@@ -933,12 +933,12 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                             {new Date(evt.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                           </span>
 
-                          <span className="px-2 py-0.5 rounded text-[11px] font-bold uppercase bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 shrink-0">
+                          <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 shrink-0">
                             {stepLabel(evt.agent)}
                           </span>
 
                           <span
-                            className={`px-2 py-0.2 rounded text-[11px] font-bold uppercase shrink-0 ${
+                            className={`px-2 py-0.2 rounded text-[11px] font-bold shrink-0 ${
                               evt.status === 'completed'
                                 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
                                 : evt.status === 'failed' || evt.status === 'rate_limited'
@@ -951,7 +951,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                             {humanize(evt.status)}
                           </span>
                           {evt.data?.dataFlow?.kind && (
-                            <span className="px-2 py-0.5 rounded text-[11px] font-bold uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 shrink-0">
+                            <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 shrink-0">
                               {String(evt.data.dataFlow.kind).replace(/_/g, ' ')}
                             </span>
                           )}
@@ -981,13 +981,13 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                               Copy data
                             </button>
                           </div>
-                          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] text-slate-400 uppercase tracking-wide">
+                          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px] text-slate-400 ">
                             <span>Source: <strong className="text-slate-200">{evt.data?.dataFlow?.source || evt.agent}</strong></span>
                             <span>Stage: <strong className="text-slate-200">{evt.data?.dataFlow?.stage || 'execution'}</strong></span>
                             <span>Direction: <strong className="text-slate-200">{evt.data?.dataFlow?.direction || 'record'}</strong></span>
                             <span>Lead: <strong className="text-slate-200">{evt.leadId || 'whole search'}</strong></span>
                           </div>
-                          <div className="text-[11px] text-slate-400 uppercase tracking-wide">Full data</div>
+                          <div className="text-[11px] text-slate-400 ">Full data</div>
                           <pre className="text-slate-200 overflow-x-auto max-h-60 custom-scrollbar">
                             {JSON.stringify(evt, null, 2)}
                           </pre>

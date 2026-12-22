@@ -15,7 +15,9 @@ import {
   Play,
   Pause,
 } from 'lucide-react';
-import { apiClient } from '../../lib/apiClient';
+import { Notice } from './Notice';
+import { CONVERSATION_STATES, conversationApi } from '../../lib/conversationApi';
+import { channelLabel, humanize } from '../../lib/labels';
 import { MessageRecord, ConversationRecord } from '../../types';
 import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 
@@ -30,6 +32,8 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
   conversationId,
   onStatusChange,
 }) => {
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [conversation, setConversation] = useState<ConversationRecord | null>(null);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const isVisible = useDocumentVisibility();
@@ -41,14 +45,15 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
 
   const fetchThread = async () => {
     try {
-      const conv = await apiClient.get<ConversationRecord>(`/api/clients/${clientId}/conversations/${conversationId}`);
-      const msgs = await apiClient.get<MessageRecord[]>(
-        `/api/clients/${clientId}/conversations/${conversationId}/messages`
-      );
+      const [conv, msgs] = await Promise.all([
+        conversationApi.get(clientId, conversationId),
+        conversationApi.messages(clientId, conversationId),
+      ]);
       setConversation(conv);
       setMessages(msgs);
+      setLoadError(null);
     } catch (err) {
-      console.error('Failed to fetch conversation thread:', err);
+      setLoadError(err instanceof Error && err.message ? `Could not load conversation thread. ${err.message}` : 'Could not load conversation thread.');
     } finally {
       setLoading(false);
     }
@@ -61,9 +66,11 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
     return () => clearInterval(interval);
   }, [clientId, conversationId, isVisible]);
 
+  // Only when a message arrives, so reading older ones is not interrupted, and only inside the list.
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    const list = messagesEndRef.current?.parentElement;
+    if (list) list.scrollTop = list.scrollHeight;
+  }, [messages.length, conversationId]);
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,15 +78,13 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
 
     setSending(true);
     try {
-      await apiClient.post(`/api/clients/${clientId}/conversations/${conversationId}/messages`, {
-        body: inputText.trim(),
-        role: 'human',
-      });
+      await conversationApi.reply(clientId, conversationId, inputText.trim());
       setInputText('');
       await fetchThread();
       onStatusChange?.();
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to send operator message:', err);
+      setActionError(err instanceof Error && err.message ? `Could not send your message. ${err.message}` : 'Could not send your message.');
     } finally {
       setSending(false);
     }
@@ -87,15 +92,16 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
 
   const handleTakeoverToggle = async () => {
     if (!conversation) return;
-    const newStatus = conversation.state === 'escalated' ? 'active' : 'escalated';
+    const isWaiting = conversation.state === 'awaiting_human' || Boolean(conversation.humanTakeoverAt);
     try {
-      await apiClient.put(`/api/clients/${clientId}/conversations/${conversationId}/status`, {
-        status: newStatus,
-      });
-      setConversation({ ...conversation, state: newStatus });
+      const next = isWaiting
+        ? await conversationApi.release(clientId, conversationId)
+        : await conversationApi.takeOver(clientId, conversationId);
+      setConversation(next);
       onStatusChange?.();
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to toggle takeover:', err);
+      setActionError(err instanceof Error && err.message ? `Could not toggle takeover. ${err.message}` : 'Could not toggle takeover.');
     }
   };
 
@@ -103,7 +109,7 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
     return (
       <div className="flex-1 flex items-center justify-center p-12 text-slate-400">
         <Clock className="w-6 h-6 animate-spin mr-2 text-indigo-500" />
-        Loading conversation...
+        Loading…
       </div>
     );
   }
@@ -111,24 +117,24 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
   if (!conversation) {
     return (
       <div className="flex-1 flex items-center justify-center p-12 text-slate-500">
-        Conversation not found.
+        {loadError || 'This conversation could not be found.'}
       </div>
     );
   }
 
-  const isEscalated = conversation.state === 'escalated';
+  const isEscalated = conversation.state === 'awaiting_human' || Boolean(conversation.humanTakeoverAt);
 
   return (
     <div className="flex-1 flex flex-col h-full bg-slate-50/50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
       {/* Header */}
-      <div className="p-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+      <div className="p-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-bold text-slate-900 dark:text-white">
-              {conversation.customerName || conversation.customerPhone || 'Direct Inquiry'}
+              {conversation.customerName || conversation.customerPhone || 'Website visitor'}
             </h3>
             <span className="text-xs px-2 py-0.5 bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-medium rounded-full border border-indigo-200 dark:border-indigo-800">
-              {conversation.channelId.split('_')[0] || 'WhatsApp'}
+              {channelLabel(conversation.platform)}
             </span>
             <span
               className={`text-xs px-2 py-0.5 rounded-full font-semibold border ${
@@ -137,11 +143,11 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
                   : 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600 border-emerald-200'
               }`}
             >
-              {conversation.state.toUpperCase()}
+              {isEscalated ? 'You are answering' : CONVERSATION_STATES[conversation.state] || conversation.state}
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Phone: {conversation.customerPhone || 'Anonymous Web Visitor'}
+            {conversation.customerPhone ? `Phone: ${conversation.customerPhone}` : 'No phone number'}
           </p>
         </div>
 
@@ -157,12 +163,12 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
           {isEscalated ? (
             <>
               <Play className="w-3.5 h-3.5" />
-              Release to AI Agent
+              Let the AI answer again
             </>
           ) : (
             <>
               <Pause className="w-3.5 h-3.5" />
-              Human Takeover
+              Answer myself
             </>
           )}
         </button>
@@ -172,7 +178,7 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
       <div className="flex-1 p-4 overflow-y-auto space-y-4">
         {messages.map((msg) => {
           const isCustomer = msg.role === 'customer';
-          const isAi = msg.role === 'assistant';
+          const isAi = msg.role === 'agent';
           const isHuman = msg.role === 'human';
           const isSystem = msg.role === 'system';
 
@@ -201,12 +207,12 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
                 ) : isAi ? (
                   <>
                     <Bot className="w-3.5 h-3.5 text-indigo-500" />
-                    <span className="text-xs text-indigo-600 dark:text-indigo-400 font-medium">AI Assistant</span>
+                    <span className="text-xs text-indigo-600 dark:text-indigo-400 font-medium">AI</span>
                   </>
                 ) : (
                   <>
                     <User className="w-3.5 h-3.5 text-emerald-500" />
-                    <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">Human Operator</span>
+                    <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">You</span>
                   </>
                 )}
                 <span className="text-[11px] text-slate-400">
@@ -229,12 +235,18 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
                 {msg.groundedFacts && msg.groundedFacts.length > 0 && (
                   <div className="mt-2 pt-2 border-t border-indigo-400/30 text-[12px] text-indigo-100 flex items-center gap-1">
                     <Sparkles className="w-3 h-3 text-amber-300" />
-                    <span>Grounded in {msg.groundedFacts.length} verified knowledge chunk(s)</span>
+                    <span>Based on {msg.groundedFacts.length} saved fact{msg.groundedFacts.length === 1 ? '' : 's'}</span>
                   </div>
                 )}
               </div>
 
-              {/* Tool Execution Inspector */}
+              {['pending_approval', 'drafted', 'blocked', 'failed'].includes(msg.status) && (
+                <p className="mt-1 max-w-[80%] px-1 text-[12px] font-medium text-amber-700 dark:text-amber-300">
+                  {msg.status === 'blocked' ? 'Not sent: rejected or not allowed' : msg.status === 'failed' ? `Not sent${msg.failureReason ? `: ${humanize(msg.failureReason)}` : ''}` : 'Not sent yet: waiting for your approval'}
+                </p>
+              )}
+
+              {/* What the AI looked up */}
               {msg.toolCalls && msg.toolCalls.length > 0 && (
                 <div className="mt-1 w-full max-w-[80%]">
                   {msg.toolCalls.map((tc, idx) => (
@@ -247,7 +259,7 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
                         className="w-full flex items-center justify-between text-slate-700 dark:text-slate-300 font-medium"
                       >
                         <span className="flex items-center gap-1 font-mono text-[12px]">
-                          ⚡ Tool: {tc.toolName}
+                          Looked up: {humanize(tc.name)}
                         </span>
                         {expandedToolId === `${msg.id}_${idx}` ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                       </button>
@@ -255,10 +267,10 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
                       {expandedToolId === `${msg.id}_${idx}` && (
                         <div className="mt-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-600 dark:text-slate-400 space-y-1">
                           <div>
-                            <strong>Args:</strong> {JSON.stringify(tc.args)}
+                            <strong>Asked:</strong> {JSON.stringify(tc.args)}
                           </div>
                           <div>
-                            <strong>Result:</strong> {JSON.stringify(tc.result)}
+                            <strong>Got:</strong> {JSON.stringify(tc.result)}
                           </div>
                         </div>
                       )}
@@ -272,13 +284,18 @@ export const ConversationThread: React.FC<ConversationThreadProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
+      {(actionError || loadError) && (
+        <div className="px-4 pb-3"><Notice message={actionError || loadError} onDismiss={actionError ? () => setActionError(null) : undefined} /></div>
+      )}
+
       {/* Input / Composer */}
       <form onSubmit={handleSendMessage} className="p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex gap-2">
         <input
           type="text"
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
-          placeholder={isEscalated ? 'Reply as Human Operator...' : 'Type to send message (takes over AI automatically)...'}
+          aria-label="Your answer"
+          placeholder={isEscalated ? 'Write your answer' : 'Write an answer (this pauses the AI)'}
           className="flex-1 px-4 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-sans"
         />
         <button

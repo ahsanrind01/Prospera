@@ -12,9 +12,12 @@ import {
   Filter,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
+import { Notice } from './Notice';
+import { humanize } from '../../lib/labels';
 import { CalibrationReport, CalibrationStat } from '../../types';
 
 export const ModePerformanceBoard: React.FC = () => {
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [report, setReport] = useState<CalibrationReport | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -31,8 +34,9 @@ export const ModePerformanceBoard: React.FC = () => {
         });
         setReport(generated);
       }
+      setLoadError(null);
     } catch (err) {
-      console.error('Failed to load performance metrics:', err);
+      setLoadError(err instanceof Error && err.message ? `Could not load performance metrics. ${err.message}` : 'Could not load performance metrics.');
     } finally {
       setLoading(false);
     }
@@ -45,6 +49,8 @@ export const ModePerformanceBoard: React.FC = () => {
   // Never manufacture conversion data. Until real, non-simulated outreach is
   // recorded, the board must remain empty and explicitly say why.
   const modeStats = report?.stats.filter((s) => s.dimension === 'mode') || [];
+
+  const modeLabel = (mode: string) => (mode === 'ai_agent' ? 'AI assistant' : humanize(mode));
 
   const getModeIcon = (mode: string) => {
     switch (mode) {
@@ -63,34 +69,35 @@ export const ModePerformanceBoard: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <Notice message={loadError} />
       <div>
         <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
           <BarChart3 className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
-          Lead Gen Mode Experiment Board
+          Which way of finding leads works best
         </h2>
         <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-          Real-world conversion rates across Lead Gen Modes calibrated via Wilson 95% score bounds.
+          Compares the search types by how many leads replied and became customers.
         </p>
-        {modeStats.length === 0 && (
+        {!loading && !loadError && modeStats.length === 0 && (
           <div className="mt-3 rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 dark:border-amber-500 dark:bg-amber-950/40 dark:text-amber-200">
-            No measured outreach data yet. Conversion rates and Wilson bounds are intentionally hidden until real, non-simulated attempts are logged.
+            Nothing to compare yet. Contact some leads and record what happened, and the results show up here.
           </div>
         )}
       </div>
 
+      {modeStats.length > 0 && <>
       {/* SVG Comparison Chart */}
       <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
           <TrendingUp className="w-4 h-4 text-indigo-500" />
-          Win Rate Comparison with Wilson 95% Confidence Bounds
+          Share of leads that became customers
         </h3>
 
-        <div className="w-full min-h-64 flex items-end justify-between gap-6 pt-8 pb-4 px-8 bg-slate-50 dark:bg-slate-950/60 rounded-xl border border-slate-100 dark:border-slate-800 relative">
-          {modeStats.length === 0 && <div className="w-full text-center text-sm text-slate-500 dark:text-slate-400">Awaiting measured data</div>}
+        <div className="w-full min-h-48 flex items-end justify-between gap-6 pt-8 pb-4 px-8 bg-slate-50 dark:bg-slate-950/60 rounded-xl border border-slate-100 dark:border-slate-800 relative">
           {modeStats.map((st) => {
             const winRatePct = Math.round((st.winRate || 0) * 100);
             const lowerBoundPct = Math.round((st.winRateLowerBound || 0) * 100);
-            const barHeight = Math.max(15, winRatePct * 3.5); // scale height
+            const barHeight = Math.max(2, winRatePct * 3.5); // scale height
 
             return (
               <div key={st.key} className="flex-1 flex flex-col items-center h-full justify-end group">
@@ -108,18 +115,18 @@ export const ModePerformanceBoard: React.FC = () => {
                     <div
                       style={{ bottom: `${lowerBoundPct * 3.5}px` }}
                       className="absolute left-0 right-0 border-b-2 border-amber-300 dark:border-amber-400 flex justify-center"
-                      title={`Wilson 95% Lower Bound: ${lowerBoundPct}%`}
+                      title={`Very likely at least ${lowerBoundPct}%`}
                     >
                       <span className="text-[11px] bg-black text-amber-300 px-1 py-0.2 rounded -translate-y-4 font-mono opacity-0 group-hover:opacity-100 transition">
-                        CI: {lowerBoundPct}%
+                        at least {lowerBoundPct}%
                       </span>
                     </div>
                   </div>
                 </div>
 
-                <div className="mt-3 flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-300 capitalize">
+                <div className="mt-3 flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
                   {getModeIcon(st.key)}
-                  {st.key}
+                  {modeLabel(st.key)}
                 </div>
               </div>
             );
@@ -130,46 +137,46 @@ export const ModePerformanceBoard: React.FC = () => {
       {/* Breakdown Table */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
         <table className="w-full text-left text-xs">
-          <thead className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 font-semibold uppercase tracking-wider">
+          <thead className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 font-semibold ">
             <tr>
-              <th className="py-3 px-4">Lead Gen Mode</th>
-              <th className="py-3 px-4 text-center">Contacted</th>
+              <th className="py-3 px-4">Search type</th>
+              <th className="py-3 px-4 text-center">Leads</th>
               <th className="py-3 px-4 text-center">Replied</th>
               <th className="py-3 px-4 text-center">Won</th>
-              <th className="py-3 px-4 text-center">Reply Rate</th>
-              <th className="py-3 px-4 text-center">Win Rate (Observed)</th>
-              <th className="py-3 px-4 text-center">Wilson 95% Lower Bound</th>
-              <th className="py-3 px-4 text-center">Sample Status</th>
+              <th className="py-3 px-4 text-center">Replied, %</th>
+              <th className="py-3 px-4 text-center">Won, %</th>
+              <th className="py-3 px-4 text-center">Very likely at least</th>
+              <th className="py-3 px-4 text-center">Enough data?</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
             {modeStats.map((st) => (
               <tr key={st.key} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
-                <td className="py-3 px-4 font-bold text-slate-900 dark:text-white flex items-center gap-2 capitalize">
+                <td className="py-3 px-4 font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   {getModeIcon(st.key)}
-                  {st.key}
+                  {modeLabel(st.key)}
                 </td>
                 <td className="py-3 px-4 text-center text-slate-700 dark:text-slate-300 font-semibold">{st.contacted}</td>
                 <td className="py-3 px-4 text-center text-slate-700 dark:text-slate-300">{st.replied}</td>
                 <td className="py-3 px-4 text-center font-bold text-emerald-600 dark:text-emerald-400">{st.won}</td>
                 <td className="py-3 px-4 text-center font-semibold text-slate-900 dark:text-white">
-                  {st.replyRate ? `${(st.replyRate * 100).toFixed(1)}%` : '—'}
+                  {st.replyRate != null ? `${(st.replyRate * 100).toFixed(1)}%` : '—'}
                 </td>
                 <td className="py-3 px-4 text-center font-bold text-indigo-600 dark:text-indigo-400">
-                  {st.winRate ? `${(st.winRate * 100).toFixed(1)}%` : '—'}
+                  {st.winRate != null ? `${(st.winRate * 100).toFixed(1)}%` : '—'}
                 </td>
                 <td className="py-3 px-4 text-center font-mono text-amber-600 dark:text-amber-400">
-                  {st.winRateLowerBound ? `${(st.winRateLowerBound * 100).toFixed(1)}%` : '—'}
+                  {st.winRateLowerBound != null ? `${(st.winRateLowerBound * 100).toFixed(1)}%` : '—'}
                 </td>
                 <td className="py-3 px-4 text-center">
                   {st.sufficientSample ? (
                     <span className="px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950 text-emerald-600 text-[11px] font-bold rounded-full">
-                      Sufficient (n≥30)
+                      Yes
                     </span>
                   ) : (
                     <span className="px-2 py-0.5 bg-amber-50 dark:bg-amber-950 text-amber-600 text-[11px] font-bold rounded-full flex items-center justify-center gap-1">
                       <AlertTriangle className="w-3 h-3" />
-                      Low Sample (n&lt;30)
+                      Not yet (under 30)
                     </span>
                   )}
                 </td>
@@ -178,6 +185,7 @@ export const ModePerformanceBoard: React.FC = () => {
           </tbody>
         </table>
       </div>
+      </>}
     </div>
   );
 };
