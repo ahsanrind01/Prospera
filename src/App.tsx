@@ -1,3 +1,5 @@
+import type { CallbackConfirmation } from './components/CallbackReview';
+import { reviewableEmail } from './lib/emailEvidence';
 import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo } from 'react';
 import { Header } from './components/Header';
 import { SearchForm } from './components/SearchForm';
@@ -134,7 +136,7 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [configStatus, setConfigStatus] = useState<any>(null);
   const [uiError, setUiError] = useState<string | null>(null);
-  const [authRequired, setAuthRequired] = useState(false);
+  const [authRequired, setAuthRequired] = useState<boolean | null>(null);
   const [appToken, setAppToken] = useState('');
   const [adminToken, setAdminToken] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
@@ -144,7 +146,7 @@ export default function App() {
     event.preventDefault(); setAuthBusy(true); setAuthError(null);
     try {
       await apiClient.post('/api/auth/session', { appToken, adminToken: adminToken || undefined }, undefined, authSessionSchema);
-      setAppToken(''); setAdminToken(''); setAuthRequired(false); await fetchAllData();
+      setAppToken(''); setAdminToken(''); setAuthRequired(false);
     } catch (error) { setAuthError(error instanceof Error ? error.message : 'Authentication failed.'); }
     finally { setAuthBusy(false); }
   };
@@ -231,8 +233,13 @@ export default function App() {
   }, [fetchAllLeads]);
 
   useEffect(() => {
-    fetchAllData();
-  }, [fetchAllData]);
+    apiClient.get('/api/auth/session', undefined, authSessionSchema)
+      .then(session => setAuthRequired(!session.authenticated))
+      .catch(() => setAuthRequired(true));
+  }, []);
+  useEffect(() => {
+    if (authRequired === false) void fetchAllData();
+  }, [fetchAllData, authRequired]);
 
   // Historical raw logs are loaded only when the operator opens the Logs
   // screen. This keeps the normal workspace light without reducing pipeline
@@ -283,6 +290,7 @@ export default function App() {
   // SSE Streaming for Real-Time Trace Events (Lightweight Micro-Batched)
   // ----------------------------------------------------
   useEffect(() => {
+    if (authRequired !== false) return;
     let eventSource: EventSource | null = null;
     let reconnectTimeout: any = null;
     let eventBatchBuffer: TraceEvent[] = [];
@@ -397,7 +405,7 @@ export default function App() {
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       eventSource?.close();
     };
-  }, [fetchAllLeads, workspaceRunId]);
+  }, [fetchAllLeads, workspaceRunId, authRequired]);
 
   // SSE is the low-latency path, but persisted polling is the recovery path
   // for browser reconnects and events emitted during an SSE race. Scope this
@@ -449,7 +457,7 @@ export default function App() {
   // ----------------------------------------------------
   // Actions with Safety Gate & Undo Buffering
   // ----------------------------------------------------
-  const handleStartRun = async (category: string, city: string, country: string, limit: number, minQualifyingScore?: number) => {
+  const handleStartRun = async (category: string, city: string, country: string, limit: number, minQualifyingScore?: number, researchOnly = true) => {
     setUiError(null);
     setIsLoading(true);
     setIsActivityDrawerOpen(true);
@@ -463,7 +471,9 @@ export default function App() {
           country,
           limit,
           minQualifyingScore,
-        }, { signal: controller.signal, timeoutMs: 15000, headers: { 'Idempotency-Key': `run:${category}:${city}:${country}:${limit}:${minQualifyingScore ?? ''}` } }, runSchema as unknown as z.ZodType<RunRecord>);
+          mode: 'reviews',
+          researchOnly,
+        }, { signal: controller.signal, timeoutMs: 15000, headers: { 'Idempotency-Key': `run:${crypto.randomUUID()}` } }, runSchema as unknown as z.ZodType<RunRecord>);
       setActiveRun(newRun);
       setActiveRunId(newRun.id);
       setWorkspaceRunId(newRun.id);
@@ -596,10 +606,17 @@ export default function App() {
     return updated;
   };
 
-  const handleQueueLeadForReview = async (leadId: string) => {
+  const revalidateLead = async (leadId: string) => {
+    const updated = await apiClient.post<LeadRecord>(`/api/leads/${leadId}/revalidate`, {});
+    setLeads(prev => prev.map(lead => lead.id === updated.id ? updated : lead));
+    setBoardLeads(prev => prev.map(lead => lead.id === updated.id ? updated : lead));
+    return updated;
+  };
+
+  const handleQueueLeadForReview = async (leadId: string, evidence?: CallbackConfirmation) => {
     const updated = await apiClient.post<LeadRecord>(
       `/api/leads/${leadId}/queue-review`,
-      undefined,
+      evidence,
       { headers: { 'Idempotency-Key': `queue-review:${leadId}` } },
       leadSchema as unknown as z.ZodType<LeadRecord>
     );
@@ -659,6 +676,8 @@ export default function App() {
       if (!lead) return;
       if (lead.isSynthetic || lead.raw?.isSynthetic) {
         blocked.push({ lead, reason: 'Synthetic demo lead cannot be approved' });
+      } else if (!reviewableEmail(lead)) {
+        blocked.push({lead, reason: 'Requires a verified recipient and email draft awaiting approval'});
       } else if (lead.status === 'approved') {
         blocked.push({ lead, reason: 'Already in approved state' });
       } else if (lead.raw?.commercialEligibility === 'excluded') {
@@ -723,7 +742,7 @@ export default function App() {
         blocked.push({ lead, reason: 'No outreach draft generated' });
       } else if (
         !(
-          (channel === 'email' && ['provider_verified', 'operator_verified'].includes(verification?.email)) ||
+          (channel === 'email' && reviewableEmail(lead)) ||
           (channel === 'whatsapp' && ['provider_verified', 'operator_verified'].includes(verification?.whatsapp))
         )
       ) {
@@ -887,6 +906,20 @@ export default function App() {
     activeRun?.isDemoMode ||
     (runs.length > 0 && runs[0]?.isDemoMode) ||
     leads.some((l) => l.raw?.isSynthetic || l.isSynthetic)
+  );
+
+  if (authRequired === null) return <main className="p-8">Checking access…</main>;
+  if (authRequired) return (
+    <main className="min-h-screen grid place-items-center bg-[#FAF8F4] p-6">
+      <form className="w-full max-w-sm space-y-4 rounded-xl bg-white p-6 shadow-sm" onSubmit={authenticate}>
+        <h1 className="text-xl font-semibold">Sign in to Prospera</h1>
+        <p className="text-sm">Enter the tokens configured on your server.</p>
+        <input className="w-full rounded border p-2" type="password" aria-label="App access token" placeholder="App access token" value={appToken} onChange={e => setAppToken(e.target.value)} />
+        <input className="w-full rounded border p-2" type="password" aria-label="Admin token" placeholder="Admin token" value={adminToken} onChange={e => setAdminToken(e.target.value)} />
+        {authError && <p role="alert">{authError}</p>}
+        <button disabled={authBusy} className="rounded bg-[#4B6B53] px-4 py-2 text-white">Sign in</button>
+      </form>
+    </main>
   );
 
   const disagreedLeadsCount = leads.filter((l) => l.arbiter && !l.arbiter.agrees).length;
@@ -1185,6 +1218,7 @@ export default function App() {
             onApprove={handleApproveLead}
             onRejectLead={handleRejectLead}
             onQueueForReview={handleQueueLeadForReview}
+            onRevalidate={revalidateLead}
             onOverrideScore={handleOverrideScore}
             onSaveDraft={handleSaveDraft}
             onSend={handleSendLead}

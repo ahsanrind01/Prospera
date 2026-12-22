@@ -4,6 +4,7 @@ process.env.CHANNEL_CRED_KEY =
 process.env.NODE_ENV = 'test';
 process.env.USE_MEMORY_DB = 'true';
 
+import { testAcquisition } from './acquisition.test';
 import { testSecretBox } from './secretBox.test';
 import { testServiceWindow } from './serviceWindow.test';
 import { testAntiHallucination } from './antiHallucination.test';
@@ -34,6 +35,7 @@ async function runAllTests() {
   let failed = 0;
 
   const testSuites = [
+    { name: 'Acquisition review, simulation and suppression', fn: testAcquisition },
     { name: 'SecretBox AES-256-GCM', fn: testSecretBox },
     { name: 'Meta 24-Hour Service Window Policy', fn: testServiceWindow },
     { name: 'Anti-Hallucination Grounding Validator', fn: testAntiHallucination },

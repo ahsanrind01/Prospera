@@ -1,6 +1,7 @@
 import { EligibilityAssessment, EligibilityDecision, EligibilityEvidenceRef, OperatingStatus, RawLeadData } from '../../src/types';
 
 export interface FinderInput {
+  researchOnly?: boolean;
   category: string;
   city: string;
   /** Country is required so same-name cities cannot silently resolve elsewhere. */

@@ -65,10 +65,17 @@ function extractEntityKeys(params: { leadId?: string | null; phone?: string | nu
   if (params.leadId?.trim()) keys.push(`id:${normalizeKey(params.leadId)}`);
   if (params.phone?.trim()) {
     const normPhone = normalizeE164Phone(params.phone) || params.phone.replace(/\D/g, '');
-    if (normPhone.length >= 7) keys.push(`phone:${normPhone}`);
+    if (normPhone.length >= 7) {
+      keys.push(`phone:${normPhone}`);
+      keys.push(`whatsapp:${normPhone.replace(/\D/g, '')}`);
+    }
   }
   if (params.email?.trim()) keys.push(`email:${normalizeKey(params.email)}`);
-  if (params.website?.trim()) keys.push(`web:${normalizeKey(params.website)}`);
+  if (params.website?.trim()) {
+    const normalized = normalizeKey(params.website);
+    keys.push(`web:${normalized.split(/[/?#]/)[0]}`);
+    if (normalized.includes('/')) keys.push(`web:${normalized}`);
+  }
   return keys;
 }
 
@@ -182,14 +189,16 @@ export async function markDoNotContact(params: {
       updatedAt: now,
     };
     MEMORY_SUPPRESSIONS.set(k, record);
-    try {
-      await db.suppressOutreachContact(k, 'all', params.reason);
-    } catch {
-      // ignore
-    }
   }
+  if (!keys.length) throw new Error('No contact identity to suppress');
+  // Attempt every key even if one write fails. A cache hit is not persistence.
+  const results = await Promise.allSettled(keys.map(async key => {
+    await db.suppressOutreachContact(key, 'all', params.reason);
+    if (!(await db.getOutreachControl(key))?.suppressed) throw new Error('Suppression read-back failed');
+  }));
+  if (results.some(result => result.status === 'rejected')) throw new Error('Suppression could not be confirmed for every identity');
 
-  logger.info({ keys, reason: params.reason }, '[SuppressionStore] Flagged entity as do_not_contact');
+  logger.info({ keyCount: keys.length, reason: params.reason }, '[SuppressionStore] Flagged entity as do_not_contact');
 }
 
 /**
@@ -298,4 +307,9 @@ export async function recordRouteOutcome(params: {
  */
 export async function getOutcomeLogs(limit: number = 100): Promise<RouteOutcomeRecord[]> {
   return MEMORY_OUTCOME_LOGS.slice(0, limit);
+}
+
+export function checkLeadSuppression(lead: import('../../../src/types').LeadRecord, cooldownDays?: number) {
+  return checkSuppression({ leadId: lead.id, website: lead.raw.website, phone: lead.raw.phone,
+    email: lead.enrichment?.detectedEmail || lead.raw.email, cooldownDays });
 }

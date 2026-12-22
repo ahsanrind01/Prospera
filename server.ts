@@ -5,14 +5,14 @@ import { createServer as createViteServer } from 'vite';
 import { LLMClient } from './lib/core/llmClient';
 import { logger } from './lib/core/logger';
 import { assertSecretBoxConfiguration } from './server/services/crypto/secretBox';
-import { isConfiguredSecret, requireAdminAuth, requireAppAccess, apiLimiter } from './server/middleware/auth';
+import { isConfiguredSecret, requireAdminAuth, requireAppAccess, apiLimiter, outreachLimiter } from './server/middleware/auth';
 
 // Feature & Domain Routers
 import { authRouter } from './server/routes/auth';
 import { systemRouter } from './server/routes/system';
 import { runsRouter } from './server/routes/runs';
 import { leadsRouter } from './server/routes/leads';
-import { outreachRouter } from './server/routes/outreach';
+import { outreachRouter, optOut } from './server/routes/outreach';
 import { metricsRouter } from './server/routes/metrics';
 import { agentsRouter } from './server/routes/agents';
 import { webhooksRouter } from './server/routes/webhooks';
@@ -33,7 +33,7 @@ async function startServer() {
   assertSecretBoxConfiguration();
   LLMClient.assertEmbeddingConfiguration();
   if (process.env.NODE_ENV === 'production') {
-    const missing = ['DATABASE_URL'].filter((key) => !isConfiguredSecret(process.env[key]));
+    const missing = ['DATABASE_URL', 'APP_ACCESS_TOKEN', 'ADMIN_TOKEN'].filter((key) => !isConfiguredSecret(process.env[key]));
     if (missing.length) throw new Error(`Production configuration missing: ${missing.join(', ')}`);
   }
 
@@ -49,7 +49,7 @@ async function startServer() {
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (process.env.NODE_ENV === 'production') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
+      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
     }
     next();
   });
@@ -86,6 +86,8 @@ async function startServer() {
   });
 
   // Global API Gateway Protection & Rate Limiter
+  // Opt-out must also be usable by recipients without an operator session.
+  app.post('/api/outreach/opt-out', outreachLimiter, optOut);
   app.use('/api', apiLimiter, (req, res, next) => {
     if (
       req.path.startsWith('/auth/session') ||

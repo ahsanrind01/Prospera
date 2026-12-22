@@ -1,3 +1,4 @@
+import { emailEvidence, normalizeEmail, lastValidation, providerVerdict, validationState, VALIDATION_TTL } from '../../../src/lib/emailEvidence';
 import { EnrichmentOutput, RawLeadData } from '../../../src/types';
 import { logger } from '../../../lib/core/logger';
 import { settleReservation, tryReserve } from '../../../lib/budget/providerBudgetTracker';
@@ -20,7 +21,7 @@ function usable(value?: string): boolean {
 }
 
 function domainOf(website?: string | null): string | null {
-  try { return website ? new URL(website).hostname.replace(/^www\./, '') : null; } catch { return null; }
+  try { return website ? new URL(/^https?:\/\//i.test(website) ? website : 'https://' + website).hostname.replace(/^www\./, '') : null; } catch { return null; }
 }
 
 async function readJson(response: Response): Promise<any> {
@@ -107,13 +108,38 @@ function isCandidateDomain(value: string, leadName: string, title: string, snipp
 }
 
 function hasValidatedEmail(result: ContactResearchResult): boolean {
-  const email = result.email?.toLowerCase();
-  return Boolean(email && result.records.some((record) =>
-    record.provider === 'zerobounce' &&
-    record.email?.toLowerCase() === email &&
-    record.emailStatus &&
-    record.emailStatus !== 'unknown'
-  ));
+  return Boolean(result.email && validationState(lastValidation(result.email, result.records)) === 'valid');
+}
+
+export async function validateMailbox(email: string): Promise<ContactResearchResult['records'][number] | null> {
+  const zeroBounceKey = process.env.ZEROBOUNCE_API_KEY?.trim();
+  if (!usable(zeroBounceKey) || process.env.CONTACT_RESEARCH_ENABLED === 'false') return null;
+  const now = new Date().toISOString();
+  const base = {provider: 'zerobounce' as const, email, observedAt: now};
+  const skipped = (reason: string) => ({ ...base, status: 'skipped' as const, emailStatus: 'unknown' as const, evidence: [reason] });
+  if (providerCircuitOpen('zerobounce')) return skipped('ZeroBounce is temporarily unavailable.');
+  const reservation = tryReserve('zerobounce', 1);
+  if (!reservation) return skipped('Email validation budget exhausted.');
+  try {
+    const response = await fetch(`https://api.zerobounce.net/v2/validate?api_key=${encodeURIComponent(zeroBounceKey!)}&email=${encodeURIComponent(email)}`, { signal: AbortSignal.timeout(12000) });
+    const payload = await readJson(response);
+    settleReservation(reservation, 1);
+    recordProviderResponse('zerobounce', response.status);
+    const rawStatus = String(payload?.status || '').toLowerCase();
+    const subStatus = String(payload?.sub_status || '').toLowerCase();
+    const matches = !payload?.address || normalizeEmail(payload.address) === normalizeEmail(email);
+    const completed = response.ok && matches;
+    return {
+      ...base, status: completed ? 'completed' as const : 'failed' as const,
+      emailStatus: completed ? providerVerdict(rawStatus, subStatus) : 'unknown' as const,
+      rawStatus, subStatus, expiresAt: new Date(Date.parse(now) + VALIDATION_TTL).toISOString(),
+      evidence: [`Email validation returned status: ${rawStatus || 'unknown'}.`],
+    };
+  } catch {
+    settleReservation(reservation, 0);
+    recordProviderFailure('zerobounce');
+    return { ...base, status: 'failed' as const, emailStatus: 'unknown' as const, evidence: ['Validation failed. Deliverability is unknown.'] };
+  }
 }
 
 /**
@@ -151,9 +177,11 @@ export async function researchContacts(
 
   const scoreEligible = scoreForGate >= minimumScore;
 
-  let email: string | null = enrichment.detectedEmail || null;
+  const selected = emailEvidence(lead, enrichment);
+  let email = ['inferred', 'domain_mismatch', 'invalid', 'catch_all'].includes(selected.state) ? null : selected.email;
   let emailStatus: ContactResearchResult['emailStatus'] = email ? 'unknown' : null;
 
+  if (lead.isSynthetic) return { email, emailStatus, records };
   if (!domain && (scoreEligible || domainDiscoveryEligible) && enabled) {
     const query = `${lead.name} ${lead.city || lead.address || ''} official website contact email`.trim();
     try {
@@ -183,21 +211,60 @@ export async function researchContacts(
 
   const hasValidDomainContext = Boolean(domain && domainDiscoveryEligible);
 
-  if (!enabled || (!scoreEligible && !hasValidDomainContext) || (!domain && !phone)) {
+  if (!enabled || lead.commercialEligibility === 'excluded' || (!scoreEligible && !hasValidDomainContext) || (!domain && !phone)) {
     return { email, emailStatus, records: records.length ? records : [{ provider: 'hunter', status: 'skipped', email: null, evidence: ['Skipped: contact research is reserved for high-value leads with an official domain or normalized international phone.'], observedAt: now }] };
   }
 
-  const cacheKey = contactResearchCacheKey(domain, phone, enrichment.detectedEmail || null);
+  const cacheKey = contactResearchCacheKey(domain, phone, selected.email);
   const cached = getCachedContactResearch(cacheKey);
   // Do not let a pre-validation cache entry prevent a newly configured
   // ZeroBounce account from validating an already discovered email.
-  if (cached && (!cached.email || hasValidatedEmail(cached))) {
+  if (cached && !enrichment.contactResearch?.length && hasValidatedEmail(cached)) {
     return {
       ...cached,
       records: cached.records.map((record) => ({ ...record, evidence: [...record.evidence, 'Returned from the short-lived domain/provider contact cache.'] })),
     };
   }
 
+  async function validateSelected() {
+    if (!email) return;
+    const current = validationState(lastValidation(email, [...(enrichment.contactResearch || []), ...records]));
+    if (current === 'valid' || current === 'invalid' || current === 'catch_all') {
+      emailStatus = current;
+      return;
+    }
+    const result = await validateMailbox(email);
+    if (result) {
+      records.push(result);
+      emailStatus = result.emailStatus;
+    }
+  }
+
+  const rejected = new Set<string>();
+  if (selected.email && ['invalid','catch_all','inferred'].includes(selected.state)) rejected.add(selected.email);
+  async function validateCandidate() {
+    if (!email || records.some(r => r.provider === 'zerobounce' && r.email === email)) return;
+    emailStatus = 'unknown';
+    await validateSelected();
+    const verdict = validationState(lastValidation(email, [...(enrichment.contactResearch || []), ...records]));
+    if (verdict === 'invalid' || verdict === 'catch_all') {
+      rejected.add(email);
+      email = null;
+      emailStatus = null;
+    }
+  }
+
+  await validateCandidate();
+  if (!email && domain) {
+    const alternate = enrichment.contactDiscovery?.emails
+      ?.filter(item => item.source !== 'prospera_inference')
+      .map(item => normalizeEmail(item.value))
+      .find(value => value && value.endsWith('@' + domain) && !rejected.has(value));
+    if (alternate) {
+      email = alternate;
+      await validateCandidate();
+    }
+  }
   const snovUserId = (process.env.SNOV_API_USER_ID || process.env.SNOV_API_KEY)?.trim();
   const snovSecret = (process.env.SNOV_API_SECRET || process.env.SNOV_USER_SECRET)?.trim();
   if (!email && domain && usable(snovUserId) && usable(snovSecret)) {
@@ -212,8 +279,8 @@ export async function researchContacts(
       if (!result.completed) throw new Error('Snov domain search timed out while still in progress');
       settleReservation(reservation, result.completed ? 1 : 0);
       recordProviderSuccess('snov');
-      email = result.email;
-      emailStatus = result.emailStatus;
+      email = result.email?.endsWith('@' + domain) && !rejected.has(result.email) ? result.email : null;
+      emailStatus = 'unknown';
       records.push({ provider: 'snov', status: 'completed', email, emailStatus, evidence: email ? [`Snov.io returned a public address for the confirmed domain ${domain}. The address remains unverified until a validation provider checks it.`] : [`Snov.io returned no usable email for ${domain}.`], observedAt: now });
     } catch (err: any) {
       settleReservation(reservation, 0);
@@ -223,6 +290,7 @@ export async function researchContacts(
     }
     }
   }
+  await validateCandidate();
   const hunterKey = process.env.HUNTER_API_KEY?.trim();
   if (!email && domain && usable(hunterKey)) {
     if (providerCircuitOpen('hunter')) {
@@ -237,8 +305,13 @@ export async function researchContacts(
       settleReservation(reservation, 1);
       recordProviderResponse('hunter', response.status);
       const emails = Array.isArray(payload?.data?.emails) ? payload.data.emails : [];
-      const candidate = emails.find((item: any) => typeof item?.value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.value));
-      email = candidate?.value?.toLowerCase() || null;
+      const rank = (row: any) => /owner|founder|partner|manager|intake|dispatch/i.test(row.position || '') ? 0 : row.type === 'personal' ? 1 : 2;
+      const candidate = emails.filter((row: any) => {
+        const value = typeof row.value === 'string' && normalizeEmail(row.value);
+        return value && value.endsWith('@' + domain) && !rejected.has(value)
+          && !/^(no-?reply|privacy|abuse|careers|legal|jobs|billing)@/.test(value);
+      }).sort((a: any, b: any) => rank(a) - rank(b))[0];
+      email = response.ok ? normalizeEmail(candidate?.value) : null;
       records.push({ provider: 'hunter', status: response.ok ? 'completed' : 'failed', email, evidence: email ? [`Hunter returned a public email for the confirmed domain ${domain}.`] : [`Hunter returned no usable public email for ${domain}.`], observedAt: now });
     } catch (err: any) {
       settleReservation(reservation, 0);
@@ -249,6 +322,7 @@ export async function researchContacts(
     }
   }
 
+  await validateCandidate();
   const veriphoneKey = process.env.VERIPHONE_API_KEY?.trim();
   let phoneValid: boolean | null = null;
   let phoneNormalized: string | null = lead.contactVerification?.phoneNormalized || null;
@@ -279,31 +353,6 @@ export async function researchContacts(
       recordProviderFailure('veriphone');
       logger.warn({ phone, err: err?.message || String(err) }, '[ContactResearch] Veriphone lookup failed');
       records.push({ provider: 'veriphone', status: 'failed', phoneValid: null, phoneNormalized, evidence: ['Veriphone lookup failed; phone validity and reachability remain unknown.'], observedAt: now });
-    }
-    }
-  }
-
-  const zeroBounceKey = process.env.ZEROBOUNCE_API_KEY?.trim();
-  if (email && usable(zeroBounceKey)) {
-    if (providerCircuitOpen('zerobounce')) {
-      records.push({ provider: 'zerobounce', status: 'skipped', email, emailStatus: 'unknown', evidence: ['ZeroBounce temporarily skipped because its provider circuit is open after repeated failures.'], observedAt: now });
-    } else {
-    const reservation = tryReserve('zerobounce', 1);
-    if (!reservation) {
-      records.push({ provider: 'zerobounce', status: 'skipped', email, emailStatus: 'unknown', evidence: ['Email validation skipped because its monthly budget is exhausted.'], observedAt: now });
-    } else try {
-      const response = await fetch(`https://api.zerobounce.net/v2/validate?api_key=${encodeURIComponent(zeroBounceKey!)}&email=${encodeURIComponent(email)}`);
-      const payload = await readJson(response);
-      settleReservation(reservation, 1);
-      recordProviderResponse('zerobounce', response.status);
-      const status = String(payload?.status || '').toLowerCase();
-      emailStatus = status === 'valid' ? 'valid' : status === 'catch-all' ? 'catch_all' : status === 'do_not_mail' || status === 'spamtrap' ? 'invalid' : status === 'abuse' ? 'disposable' : 'unknown';
-      records.push({ provider: 'zerobounce', status: response.ok ? 'completed' : 'failed', email, emailStatus, evidence: [`Email validation returned status: ${status || 'unknown'}.`], observedAt: now });
-    } catch (err: any) {
-      settleReservation(reservation, 0);
-      recordProviderFailure('zerobounce');
-      logger.warn({ email, err: err?.message || String(err) }, '[ContactResearch] ZeroBounce validation failed');
-      records.push({ provider: 'zerobounce', status: 'failed', email, emailStatus: 'unknown', evidence: ['Email validation failed; deliverability remains unknown.'], observedAt: now });
     }
     }
   }

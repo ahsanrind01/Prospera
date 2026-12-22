@@ -1,3 +1,4 @@
+import { verifiedEmail, emailEvidence } from '../lib/emailEvidence';
 import React, { useState, useEffect } from 'react';
 import {
   AlertTriangle,
@@ -62,6 +63,7 @@ const Badge: React.FC<{
 
 const toneFor = (value: unknown): 'good' | 'warn' | 'bad' | 'neutral' => {
   const text = String(value ?? '').toLowerCase();
+  if (/unverified|unknown|ineligible|unmatched/.test(text)) return 'warn';
   if (/verified|matched|eligible|operational|active|high|clear|pursue|confirmed|provider_verified|operator_verified/.test(text)) return 'good';
   if (/outside|excluded|suppressed|invalid|closed|permanently|mismatch|blocked/.test(text)) return 'bad';
   if (/unknown|unverified|stale|review|wait|research|near_miss|needs_review|uncertain|probable|partial|not observed|not assessed/.test(text)) return 'warn';
@@ -193,6 +195,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
   const isWhatsAppConfirmed = verification?.whatsapp === 'provider_verified' || verification?.whatsapp === 'operator_verified';
 
   // Route-Specific Suppression Analysis
+  const mailbox = verifiedEmail(raw, lead.enrichment);
   const emailControl = reviewPacket?.outreachControls?.email;
   const whatsappControl = reviewPacket?.outreachControls?.whatsapp;
   const leadSuppression = lead.contactStrategy?.suppressionState || lead.raw?.suppressionState;
@@ -210,6 +213,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
     if (isPrimarySuppressed) return { text: `Primary route (${label(primaryRoute.channel)}) suppressed`, tone: 'bad' as const };
     if (primaryChannel === 'email' && isEmailCooldown) return { text: 'Email route in cooldown', tone: 'warn' as const };
     if (primaryChannel === 'whatsapp' && isWhatsappCooldown) return { text: 'WhatsApp route in cooldown', tone: 'warn' as const };
+    if (primaryChannel === 'email' && (!mailbox || mailbox !== primaryRoute.destination.toLowerCase())) return { text: 'Email needs verification', tone: 'warn' as const };
     if (primaryRoute.confidence === 'high' || primaryRoute.confidence === 'verified') return { text: 'Route clear & verified', tone: 'good' as const };
     return { text: 'Route unverified — operator review required', tone: 'warn' as const };
   };
@@ -363,8 +367,8 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({
 
           {/* Per-Channel Status Indicators */}
           <div className="flex flex-wrap gap-1.5">
-            <Badge tone={isEmailSuppressed ? 'bad' : isEmailCooldown ? 'warn' : verification?.email ? 'good' : 'neutral'}>
-              {isEmailSuppressed ? 'Email: Suppressed' : isEmailCooldown ? 'Email: Cooldown' : `Email: ${label(verification?.email || 'Unverified')}`}
+            <Badge tone={isEmailSuppressed ? 'bad' : isEmailCooldown ? 'warn' : mailbox ? 'good' : 'warn'}>
+              {isEmailSuppressed ? 'Email: Suppressed' : isEmailCooldown ? 'Email: Cooldown' : `Email: ${label(mailbox ? 'provider_verified' : emailEvidence(raw, lead.enrichment).state)}`}
             </Badge>
             <Badge tone={isWhatsappSuppressed ? 'bad' : isWhatsappCooldown ? 'warn' : isWhatsAppConfirmed ? 'good' : 'neutral'}>
               {isWhatsappSuppressed ? 'WA: Suppressed' : isWhatsappCooldown ? 'WA: Cooldown' : isWhatsAppConfirmed ? 'WA: Confirmed' : 'WA: Observed Only'}

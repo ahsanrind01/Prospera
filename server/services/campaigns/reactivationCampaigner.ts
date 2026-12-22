@@ -8,6 +8,7 @@ export const OPT_OUT_PATTERNS = [
   /\bstop\b/i,
   /\bunsubscribe\b/i,
   /no\s*more/i,
+  /\b(?:band\s+karo|mat\s+bhejo|rok\s+do)\b/i,
   /remove\s*me/i,
   /do\s*not\s*message/i,
 ];

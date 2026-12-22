@@ -782,7 +782,7 @@ export async function parseFeaturesAndSignals(
     if (!metaDescription) heuristicFlags.push('Missing search engine meta description tag (poor Google SERP snippet)');
     if (!hasSchemaOrg) heuristicFlags.push('Missing Schema.org LocalBusiness structured data for Google Maps rich results');
     if (isFreeSubdomain) heuristicFlags.push('Hosted on free website builder branded subdomain (unprofessional appearance)');
-    if (detectedEmail) heuristicFlags.push(`Verified direct contact email discovered: ${detectedEmail}`);
+    if (detectedEmail) heuristicFlags.push(`Observed email address: ${detectedEmail}`);
 
     if (detectedAdSpend) {
       heuristicFlags.push('Marketing instrumentation observed (GTM / Meta Pixel / Google Ads tag); active campaigns and spend were not independently verified');

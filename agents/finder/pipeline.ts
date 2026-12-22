@@ -39,6 +39,9 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
     10
   )));
 
+  if (input.researchOnly && !apifyAccounts.length) {
+    throw new Error('Callback research requires an Apify Maps token. Configure APIFY_NAME1_API_TOKEN or uncheck Callback research to use other configured sources.');
+  }
   input.onProgress?.('Finder is preparing multi-query discovery plan.', { providers: ['apify_google_maps', 'web_search', 'social_first'] });
 
   // 1. Build Multi-Query Plan (Exact, Validated Synonym, Neighborhood/Area)
@@ -46,7 +49,7 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
   queryPlan.push({ term: category, area: city, queryType: 'exact' });
 
   try {
-    const [expandedCategories, subAreas] = await Promise.all([
+    const [expandedCategories, subAreas] = input.researchOnly ? [[], []] : await Promise.all([
       expandCategoryToQueries(category),
       getCitySubAreas(city),
     ]);
@@ -147,7 +150,8 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
             createdAt: new Date().toISOString(),
           });
 
-          for (const item of results) {
+          const rows = [...results].sort((a, b) => String(a.placeId || a.title).localeCompare(String(b.placeId || b.title)));
+          for (const item of rows) {
             await ensureNotCancelled();
             if (verificationAttempts >= verificationPoolSize) continue;
             verificationAttempts += 1;
@@ -261,7 +265,7 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
 
   // 3. Supplemental discovery is always allowed to fill data gaps and improve
   // recall; it is not gated on whether Apify happened to hit outputLimit.
-  if (rawCandidatePool.length < candidatePoolSize) {
+  if (!input.researchOnly && rawCandidatePool.length < candidatePoolSize) {
     input.onProgress?.('Supplementing discovery pool with organic web & social sources.', { provider: 'web_search' });
     const [webFallbackLeads, socialLeads] = await Promise.all([
       discoverWebSearchLeads(category, city, Math.max(outputLimit * 2, 4), input.onProgress, country),
@@ -296,7 +300,7 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
   const corroboratedPool = await corroborateMissingSignals(rawCandidatePool, city, country, input.onProgress);
 
   // 5. Diversity-Aware Ranking & Selection
-  corroboratedPool.sort((a, b) => calculateCandidateRank(b) - calculateCandidateRank(a));
+  corroboratedPool.sort((a, b) => calculateCandidateRank(b) - calculateCandidateRank(a) || String(a.placeId || a.name).localeCompare(String(b.placeId || b.name)));
   const topCandidateRank = corroboratedPool[0] ? calculateCandidateRank(corroboratedPool[0]) : 0;
   // Diversity is only allowed among candidates within a small relevance band
   // of the best candidate. It must not displace a materially stronger,
@@ -344,7 +348,7 @@ export async function runFinderAgent(input: FinderInput): Promise<FinderLeadList
   }
 
   // 6. Social Profile Enrichment for top candidates
-  const finalLeads = await enrichTopSocialCandidates(selectedLeads, outputLimit, input.onProgress);
+  const finalLeads = input.researchOnly ? selectedLeads : await enrichTopSocialCandidates(selectedLeads, outputLimit, input.onProgress);
 
   input.onProgress?.(`Finder completed: ${finalLeads.length} qualified leads returned, ${nearMissPool.slice(0, nearMissLimit).length} near-misses preserved.`, {
     qualifiedCount: finalLeads.length,

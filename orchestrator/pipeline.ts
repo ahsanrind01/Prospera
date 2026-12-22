@@ -10,6 +10,7 @@ import {
 } from '../src/types';
 import { activeExecutingRunIds, emitTrace, flushTraceWrites } from './telemetryEvents';
 import { discoverAndQualifyCandidates } from './candidateDiscovery';
+import { reviewableEmail } from '../src/lib/emailEvidence';
 import { processCandidateWork, LeadProcessingState } from './leadProcessor';
 import { DEFAULT_MODE } from '../lib/leadEngine/leadGenModes';
 import { recordCellRun } from '../lib/leadEngine/cellScheduler';
@@ -28,6 +29,8 @@ export async function runOrchestration(request: OrchestratorRunRequest): Promise
     city: request.city,
     country: request.country,
     mode: request.mode || DEFAULT_MODE,
+    minQualifyingScore: request.minQualifyingScore,
+    researchOnly: request.researchOnly,
     limit,
     processAll,
     status: 'running',
@@ -112,7 +115,7 @@ export async function resumeInterruptedRuns(): Promise<void> {
     if (leads.length === 0) {
       logger.warn({ runId: run.id }, '[Orchestrator] Resuming interrupted run from discovery because no lead checkpoint was persisted');
       try {
-        await executeRunPipeline(run, { category: run.category, city: run.city, country: run.country || '', limit: run.limit, mode: run.mode || DEFAULT_MODE });
+        await executeRunPipeline(run, { category: run.category, city: run.city, country: run.country || '', limit: run.limit, mode: run.mode || DEFAULT_MODE, minQualifyingScore: run.minQualifyingScore, researchOnly: run.researchOnly });
       } catch (err: any) {
         await db.updateRun(run.id, {
           status: 'failed',
@@ -135,7 +138,7 @@ export async function resumeInterruptedRuns(): Promise<void> {
     try {
       await executeRunPipeline(
         run,
-        { category: run.category, city: run.city, country: run.country || '', limit: run.limit, mode: run.mode || DEFAULT_MODE },
+        { category: run.category, city: run.city, country: run.country || '', limit: run.limit, mode: run.mode || DEFAULT_MODE, minQualifyingScore: run.minQualifyingScore, researchOnly: run.researchOnly },
         resumableLeads
       );
     } catch (err: any) {
@@ -221,8 +224,8 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
         ? Math.min(100, Math.max(0, request.minQualifyingScore))
         : undefined;
 
-    const configuredLeadConcurrency = Number(process.env.PIPELINE_LEAD_CONCURRENCY || 8);
-    const requestedLeadConcurrency = Math.min(10, Math.max(1, Number.isFinite(configuredLeadConcurrency) ? Math.floor(configuredLeadConcurrency) : 8));
+    const configuredLeadConcurrency = Number(process.env.PIPELINE_LEAD_CONCURRENCY || 3);
+    const requestedLeadConcurrency = Math.min(10, Math.max(1, Number.isFinite(configuredLeadConcurrency) ? Math.floor(configuredLeadConcurrency) : 3));
     const leadConcurrency = requestedLeadConcurrency;
 
     if (leadConcurrency > 1) {
@@ -278,7 +281,12 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
 
     await Promise.all(Array.from({ length: leadConcurrency }, () => worker()));
 
-    const usableCount = state.contactReadyCount + state.manualReadyCount;
+    const saved = await db.listLeads(runId);
+    state.contactReadyCount = saved.filter(l => l.status === 'awaiting_approval' && reviewableEmail(l)).length;
+    state.manualReadyCount = saved.filter(l => l.manualOutreachAsset && !l.draft).length;
+    state.researchOnlyCount = saved.filter(l => ['verification_required', 'qualified_no_contact', 'nurture'].includes(l.status) && !l.manualOutreachAsset).length;
+    state.leadsProcessed = saved.length;
+    const usableCount = run.researchOnly ? saved.filter(l => l.enrichment).length : state.contactReadyCount;
     const degraded = usableCount === 0 && (freshCandidates.length > 0 || state.heldCount + state.researchOnlyCount + state.avoidedCount + state.failedCount > 0);
     await db.updateRun(runId, {
       status: degraded ? 'completed_degraded' : 'completed',
@@ -299,8 +307,8 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
     try {
       await recordCellRun(
         request.category,
-        freshCandidates.length,
-        state.contactReadyCount,
+        isResume ? 0 : freshCandidates.length,
+        0,
         request.city,
         request.country
       );
@@ -312,10 +320,7 @@ async function executeRunPipeline(run: RunRecord, request: OrchestratorRunReques
       runId,
       agent: 'human_gate',
       status: 'completed',
-      message:
-        !processAllCandidates && usableCount < targetQualified
-          ? `Orchestrator pipeline finished. Only ${usableCount}/${targetQualified} contact-ready candidates were produced after evaluating the available fresh pool of ${freshCandidates.length}${skippedCount > 0 ? ` (${skippedCount} previously evaluated leads skipped)` : ''}. Consider broadening the category or city.`
-          : `Orchestrator pipeline finished. ${state.leadsProcessed} usable leads processed from the discovered pool of ${freshCandidates.length} (${state.manualAssetCount} manual outreach assets and ${Math.max(0, state.leadsProcessed - state.manualAssetCount)} structured drafts; ${state.disagreementsCount} arbitrated disagreements${skippedCount > 0 ? `, ${skippedCount} previously evaluated leads skipped` : ''}).`,
+      message: `Reviewed ${saved.length} businesses. ${state.contactReadyCount} email drafts ready for review, ${state.manualReadyCount} manual tasks, ${state.researchOnlyCount} research holds, ${state.failedCount} failures.`,
       data: {
         leadsProcessed: state.leadsProcessed,
         disagreementsCount: state.disagreementsCount,

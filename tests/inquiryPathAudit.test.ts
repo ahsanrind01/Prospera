@@ -1,7 +1,10 @@
+import dns from 'node:dns/promises';
 import { strict as assert } from 'node:assert';
 import { auditInquiryPaths } from '../agents/enrichment/lib/inquiryPathAudit';
 
 export async function testInquiryPathAudit() {
+  const lookup = dns.lookup;
+  dns.lookup = (async () => [{address: '93.184.216.34', family: 4}]) as any;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -19,9 +22,9 @@ export async function testInquiryPathAudit() {
       contactDiscovery: { bookingLinks: ['https://example.com/book'], contactForms: ['https://example.com/contact'], phones: [], whatsappLinks: [] },
     });
     assert.equal(audit.bookingStatus, 'working');
-    assert.equal(audit.formStatus, 'broken');
-    assert.equal(audit.overallStatus, 'broken');
-    assert.equal(audit.safeToClaimFailure, true);
+    assert.equal(audit.formStatus, 'uncertain');
+    assert.equal(audit.overallStatus, 'partial');
+    assert.equal(audit.safeToClaimFailure, false);
 
     const uncertain = await auditInquiryPaths('https://example.com', {
       websiteExistenceStatus: 'inaccessible',
@@ -36,6 +39,7 @@ export async function testInquiryPathAudit() {
     assert.equal(uncertain.phoneStatus, 'working');
     assert.equal(uncertain.checks.find((item) => item.kind === 'booking')?.status, 'uncertain');
   } finally {
+    dns.lookup = lookup;
     globalThis.fetch = originalFetch;
   }
 }

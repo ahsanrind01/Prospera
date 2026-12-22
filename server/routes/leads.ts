@@ -1,3 +1,8 @@
+import { checkLeadSuppression } from '../services/outreach/suppressionAndOutcomeStore';
+import { firstContact, safeFirstContact } from '../services/outreach/firstContact';
+import { emailEvidence, reviewableEmail, verifiedEmail } from '../../src/lib/emailEvidence';
+import { validateMailbox } from '../../agents/contactStrategy/lib/contactResearch';
+import { assessContactVerification } from '../../agents/enrichment';
 import { Router, Request, Response } from 'express';
 import path from 'path';
 import fs from 'node:fs';
@@ -14,7 +19,6 @@ import { emitTrace } from '../../orchestrator/runOrchestrator';
 import { requireAdminAuth } from '../middleware/auth';
 import { LeadRecord, EnrichmentOutput, LeadStatus, DraftingOutput, OutreachChannel, SalesPriority } from '../../src/types';
 import { sortLeadsByPriorityAndFreshness } from '../../lib/signals/changeSignals';
-import { hasColdEmailRoute } from '../../agents/contactStrategy/classifier';
 import { reconcileLeadState, reconciledLeadPatch } from '../../orchestrator/leadStateReconciler';
 
 export const leadsRouter = Router();
@@ -55,14 +59,44 @@ leadsRouter.post('/lead-identities/:id/resolve', requireAdminAuth, async (req: R
 leadsRouter.get('/leads/review-queue', requireAdminAuth, async (_req: Request, res: Response) => {
   try {
     const queueable = new Set<LeadStatus>(['awaiting_approval']);
-    const items = sortLeadsByPriorityAndFreshness((await db.listLeads())
-      .filter((lead) => queueable.has(lead.status))
+    const candidates = sortLeadsByPriorityAndFreshness((await db.listLeads())
+      .filter((lead) => queueable.has(lead.status) && reviewableEmail(lead))
     )
       .map(ensureReviewIntelligence);
+    const items = [];
+    for (const lead of candidates) {
+      if (!(await checkLeadSuppression(lead)).isSuppressed) items.push(lead);
+    }
     res.json({ items, count: items.length });
   } catch (err: any) {
     logger.error({ err: err?.message || String(err) }, 'Failed to list prospect review queue');
     res.status(503).json({ error: 'Prospect review queue is temporarily unavailable', code: 'PERSISTENCE_READ_FAILED' });
+  }
+});
+
+leadsRouter.post('/leads/:id/revalidate', requireAdminAuth, async (req, res) => {
+  try {
+    const lead = await db.getLead(req.params.id);
+    if (!lead?.enrichment) return res.status(404).json({ error: 'No saved research for this lead.' });
+    const { email, state } = emailEvidence(lead.raw, lead.enrichment);
+    if (!email || !['expired', 'unknown'].includes(state) || lead.isSynthetic || lead.raw.isSynthetic
+        || !['verification_required', 'nurture', 'qualified_no_contact', 'awaiting_approval'].includes(lead.status)
+        || lead.deliveryStatus === 'suppressed' || (await checkLeadSuppression(lead)).isSuppressed) {
+      return res.status(409).json({ error: 'This address is not eligible for a fresh check.' });
+    }
+    const record = await validateMailbox(email);
+    if (!record) return res.status(503).json({ error: 'Enable contact research and configure ZeroBounce to refresh this address.' });
+    const enrichment = { ...lead.enrichment, contactResearch: [...(lead.enrichment.contactResearch || []), record] };
+    const verification = lead.raw.contactVerification || assessContactVerification(lead.raw, enrichment);
+    const current = emailEvidence(lead.raw, enrichment);
+    const raw = { ...lead.raw, contactVerification: { ...verification } };
+    raw.contactVerification.email = current.state === 'valid' ? 'provider_verified' : current.state === 'invalid' ? 'invalid' : 'present_unverified';
+    raw.contactVerification.hasActuallyVerifiedPath = current.state === 'valid' || verification.phoneValid === true;
+    const result = await db.transitionLeadStatus(lead.id, lead.status, lead.status, { enrichment, raw }, 'human_gate');
+    if (!result.transitioned) return res.status(409).json({ error: 'Lead changed. Refresh before checking again.' });
+    res.json(result.updated);
+  } catch {
+    res.status(503).json({error: 'Could not save the verification result.'});
   }
 });
 
@@ -71,15 +105,16 @@ leadsRouter.post('/leads/:id/queue-review', requireAdminAuth, async (req: Reques
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   if (lead.raw?.isSynthetic || lead.isSynthetic) return res.status(400).json({ error: 'Synthetic demo leads cannot enter the prospect review queue.' });
 
-  if (!hasColdEmailRoute(lead.raw, lead.enrichment || ({} as EnrichmentOutput))) {
-    return res.status(409).json({
-      error: 'This lead has no valid cold-email route. Phone, social, and contact-form routes remain fallback research only.',
-      code: 'COLD_EMAIL_ROUTE_REQUIRED',
-    });
+  if (!verifiedEmail(lead.raw, lead.enrichment) || (await checkLeadSuppression(lead)).isSuppressed) {
+    return res.status(409).json({error: 'A current verified address with no opt-out or cooldown is required.'});
   }
-  if (lead.status === 'awaiting_approval') return res.json(lead);
+  const draft = req.body?.observation ? firstContact(lead, req.body) : lead.draft;
+  if (!draft || !reviewableEmail({ ...lead, draft })) {
+    return res.status(409).json({error: 'Confirm business identity, intake role and one factual observation from the official site. Leave out links, technical jargon and financial claims.'});
+  }
+  if (lead.status === 'awaiting_approval' && draft === lead.draft) return res.json(lead);
 
-  const queueableStatuses = new Set<LeadStatus>(['verification_required', 'qualified_no_contact', 'nurture']);
+  const queueableStatuses = new Set<LeadStatus>(['verification_required', 'qualified_no_contact', 'nurture', 'awaiting_approval']);
   if (!queueableStatuses.has(lead.status) || !canTransitionLead(lead.status, 'awaiting_approval')) {
     return res.status(409).json({
       error: `Lead cannot be queued for operator review from status ${lead.status}.`,
@@ -89,6 +124,7 @@ leadsRouter.post('/leads/:id/queue-review', requireAdminAuth, async (req: Reques
   }
 
   const transition = await db.transitionLeadStatus(lead.id, lead.status, 'awaiting_approval', {
+    draft, manualOutreachAsset: null, outreachBundle: null,
     errorMessage: null,
     rejectedAt: null,
     rejectionReason: null,
@@ -274,7 +310,7 @@ leadsRouter.get('/leads/:id/review-packet', requireAdminAuth, async (req: Reques
     (identity.normalizedName === normalizedNameStr && identity.city.trim().toLowerCase() === normalizedCity)
   );
   const phone = normalizeOutreachContact(lead.raw.phone, 'whatsapp');
-  const email = normalizeOutreachContact(lead.enrichment?.detectedEmail, 'email');
+  const email = normalizeOutreachContact(lead.enrichment?.detectedEmail || lead.raw.email, 'email');
   const [whatsappControl, emailControl] = await Promise.all([
     phone ? db.getOutreachControl(`whatsapp:${phone}`) : null,
     email ? db.getOutreachControl(`email:${email}`) : null,
@@ -407,7 +443,7 @@ leadsRouter.post('/leads/:id/approve', requireAdminAuth, async (req: Request, re
     return res.status(400).json({ error: 'Only leads awaiting approval can be approved.' });
   }
 
-  if (!hasColdEmailRoute(lead.raw, lead.enrichment || ({} as EnrichmentOutput)) || lead.draft?.channel !== 'email') {
+  if (!reviewableEmail(lead) || !safeFirstContact(lead.draft?.sequence.touch1.subject, lead.draft?.sequence.touch1.message) || (await checkLeadSuppression(lead)).isSuppressed) {
     return res.status(409).json({
       error: 'Only a valid cold-email draft can be approved in this workflow.',
       code: 'EMAIL_APPROVAL_REQUIRED',
@@ -493,6 +529,7 @@ leadsRouter.post('/leads/:id/edit-draft', requireAdminAuth, async (req: Request,
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
+  if (lead.status !== 'awaiting_approval' || !lead.draft) return res.status(409).json({error: 'Only drafts awaiting approval can be edited.'});
   const { message, subject, channel, sequence, touchIndex } = req.body;
   if (sequence !== undefined && (typeof sequence !== 'object' || sequence === null || Array.isArray(sequence) || JSON.stringify(sequence).length > 50000)) {
     return res.status(400).json({ error: 'sequence must be a plain object under 50KB', code: 'VALIDATION_ERROR' });
@@ -528,7 +565,11 @@ leadsRouter.post('/leads/:id/edit-draft', requireAdminAuth, async (req: Request,
     }
   }
 
+  if (!safeFirstContact(updatedSequence.touch1?.subject, updatedSequence.touch1?.message)) {
+    return res.status(400).json({error: 'Use a first subject and message without links, technical jargon or financial claims.'});
+  }
   const updatedDraft: DraftingOutput = {
+    ...lead.draft,
     channel: channel || lead.draft?.channel || 'email',
     sequence: updatedSequence,
     languageNotes: lead.draft?.languageNotes || 'Edited by user.',
@@ -536,9 +577,9 @@ leadsRouter.post('/leads/:id/edit-draft', requireAdminAuth, async (req: Request,
     message: updatedSequence?.touch1?.message ?? message ?? '',
   };
 
-  const updated = await db.updateLead(lead.id, {
-    draft: updatedDraft,
-  });
+  const edit = await db.transitionLeadStatus(lead.id, 'awaiting_approval', 'awaiting_approval', {draft: updatedDraft}, 'human_gate');
+  if (!edit.transitioned) return res.status(409).json({error: 'Draft changed while editing.'});
+  const updated = edit.updated;
 
   emitTrace({
     runId: lead.runId,
@@ -585,7 +626,7 @@ leadsRouter.post('/leads/:id/reconcile', requireAdminAuth, async (req: Request, 
     finalScore: lead.finalScore,
     contactability: lead.contactability,
     scoringComplete: lead.scoring !== undefined && lead.scoring !== null && lead.finalScore !== null,
-    hasActionableRoute: ['C1', 'C2', 'C3'].includes(String(lead.contactability || '')) && hasColdEmailRoute(lead.raw, lead.enrichment),
+    hasActionableRoute: Boolean(reviewableEmail(lead)),
     freshnessBlocked,
   });
 
@@ -634,7 +675,7 @@ leadsRouter.post('/leads/reconcile-all', requireAdminAuth, async (req: Request, 
         finalScore: lead.finalScore,
         contactability: lead.contactability,
         scoringComplete: lead.scoring !== undefined && lead.scoring !== null && lead.finalScore !== null,
-        hasActionableRoute: ['C1', 'C2', 'C3'].includes(String(lead.contactability || '')) && hasColdEmailRoute(lead.raw, lead.enrichment),
+        hasActionableRoute: Boolean(reviewableEmail(lead)),
         freshnessBlocked: false,
       });
       const patches: Record<string, unknown> = {};
@@ -722,7 +763,7 @@ leadsRouter.post('/leads/:id/reclassify', requireAdminAuth, async (req: Request,
     finalScore: lead.finalScore,
     contactability: lead.contactability,
     scoringComplete: lead.scoring !== undefined && lead.scoring !== null && lead.finalScore !== null,
-    hasActionableRoute: ['C1', 'C2', 'C3'].includes(String(lead.contactability || '')) && hasColdEmailRoute(lead.raw, lead.enrichment),
+    hasActionableRoute: Boolean(reviewableEmail(lead)),
     freshnessBlocked: false,
   });
   const patches: Record<string, unknown> = {};

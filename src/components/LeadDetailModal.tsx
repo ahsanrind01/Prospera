@@ -38,13 +38,17 @@ import {
   ApiError,
 } from '../lib/apiClient';
 
+import { CallbackReview, type CallbackConfirmation } from './CallbackReview';
+import { reviewableEmail } from '../lib/emailEvidence';
+
 interface LeadDetailModalProps {
   lead: LeadRecord | null;
   isOpen: boolean;
   onClose: () => void;
   onApprove: (leadId: string, reviewId?: string) => Promise<any> | void;
   onRejectLead: (leadId: string, reviewId?: string, reason?: string) => Promise<any> | void;
-  onQueueForReview?: (leadId: string) => Promise<any> | void;
+  onRevalidate?: (leadId: string) => Promise<LeadRecord>;
+  onQueueForReview?: (leadId: string, evidence?: CallbackConfirmation) => Promise<any> | void;
   onOverrideScore?: (leadId: string, score: number, reviewId?: string, reason?: string) => Promise<void>;
   onSaveDraft: (
     leadId: string,
@@ -60,19 +64,13 @@ interface LeadDetailModalProps {
   onNavigateLead?: (leadId: string) => void;
 }
 
-function hasColdEmailRouteForUi(lead: LeadRecord): boolean {
-  const email = lead.enrichment?.detectedEmail || lead.raw?.email;
-  if (!email || lead.raw?.contactVerification?.email === 'invalid') return false;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
-
 export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
   lead,
   isOpen,
   onClose,
   onApprove,
   onRejectLead,
-  onQueueForReview,
+  onQueueForReview, onRevalidate,
   onOverrideScore,
   onSaveDraft,
   onSend,
@@ -798,6 +796,10 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
           {/* TAB 1: SALES COCKPIT (Balanced 2-Column Responsive Layout) */}
           {activeTab === 'cockpit' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {onQueueForReview && onRevalidate && !isSynthetic && lead.enrichment && lead.deliveryStatus !== 'suppressed'
+                && !reviewPacket?.outreachControls?.email?.suppressed && !reviewableEmail(lead)
+                && ['verification_required','qualified_no_contact','nurture','awaiting_approval'].includes(lead.status) &&
+                <CallbackReview key={lead.id} lead={lead} onQueue={onQueueForReview} onRefresh={onRevalidate} />}
               <LeadQualityPanel lead={lead} reviewPacket={reviewPacket} onRecordConsent={recordConsent} onSuppress={suppressContact} controlBusy={controlBusy} consentSource={consentSource} onConsentSourceChange={setConsentSource} />
               {/* LEFT COLUMN: Core Proposition & Sales Angles (7 cols on desktop) */}
               <div className="lg:col-span-7 space-y-5">
@@ -1731,7 +1733,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   </div>
                   <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-[#3F4D42] dark:text-[#c9d1d9]">{lead.manualOutreachAsset.message}</p>
                       <ul className="list-disc pl-4 space-y-1 text-[11px] text-[#68756B] dark:text-[#8b949e]">{(lead.manualOutreachAsset.instructions || []).map((instruction, index) => <li key={`${instruction}-${index}`}>{instruction}</li>)}</ul>
-                  <button type="button" onClick={() => void recordManualOutreach()} disabled={manualOutreachBusy} className="rounded-lg bg-[#5B7F63] hover:bg-[#4B6B53] text-white px-3 py-1.5 text-[11px] disabled:opacity-50">{manualOutreachBusy ? 'Recording…' : 'Record manual outreach'}</button>
+                  <button type="button" onClick={() => void recordManualOutreach()} disabled={manualOutreachBusy || lead.manualOutreachAsset.channel === 'email'} className="rounded-lg bg-[#5B7F63] hover:bg-[#4B6B53] text-white px-3 py-1.5 text-[11px] disabled:opacity-50">{manualOutreachBusy ? 'Recording…' : 'Record manual outreach'}</button>
                 </div>
               )}
               {!lead.manualOutreachAsset ? (
@@ -1739,7 +1741,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
               {lead.draft?.channel === 'email' && (
                 <label className="flex items-start gap-2.5 rounded-2xl border border-[#CAD8E2] dark:border-[#30363d] bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.15)] p-3.5 text-[12px] text-[#3B7A8C] dark:text-[#79c0ff]">
                   <input type="checkbox" checked={emailDispatchEnabled} onChange={(event) => setEmailDispatchEnabled(event.target.checked)} className="mt-0.5 accent-[#5B7F63]" />
-                  <span>I reviewed this outreach copy and authorize dispatch for this prospect. Verification &amp; opt-out guardrails will be checked before send.</span>
+                  <span>Run a simulation only. No message will be sent and sales history will stay unchanged.</span>
                 </label>
               )}
 
@@ -1797,6 +1799,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] truncate">Immediate audit pitch</p>
                   </button>
 
+                  {!lead.draft?.reviewEvidence && <>
                   <button
                     onClick={() => setActiveTouchKey('touch2')}
                     className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer min-w-0 ${
@@ -1847,8 +1850,10 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                     </div>
                     <p className="text-[11px] text-[#8C8478] dark:text-[#8b949e] truncate">Final check-in</p>
                   </button>
+                  </>}
                 </div>
 
+                {lead.draft?.reviewEvidence && <p className="break-words text-xs">For {lead.draft.recipient} · {lead.draft.reviewEvidence.role} · Checked {lead.draft.reviewEvidence.confirmedAt.slice(0, 10)} · {lead.draft.reviewEvidence.sourceUrl}</p>}
                 {/* Strategy note */}
                 {lead.draft?.languageNotes && (
                   <div className="p-3 bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] rounded-xl text-[12px] text-[#58524A] dark:text-[#c9d1d9] flex items-start gap-2.5">
@@ -2047,7 +2052,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                       <ul className="list-disc pl-4 space-y-1 text-[10.5px] text-[#68756B] dark:text-[#8b949e]">
                         {(lead.manualOutreachAsset.instructions || []).map((instruction, index) => <li key={`${instruction}-${index}`}>{instruction}</li>)}
                       </ul>
-                      <button type="button" onClick={() => void recordManualOutreach()} disabled={manualOutreachBusy} className="rounded-lg bg-[#5B7F63] hover:bg-[#4B6B53] text-white px-3 py-1.5 text-[10.5px] disabled:opacity-50">
+                      <button type="button" onClick={() => void recordManualOutreach()} disabled={manualOutreachBusy || lead.manualOutreachAsset.channel === 'email'} className="rounded-lg bg-[#5B7F63] hover:bg-[#4B6B53] text-white px-3 py-1.5 text-[10.5px] disabled:opacity-50">
                         {manualOutreachBusy ? 'Recording…' : 'Record manual outreach'}
                       </button>
                     </div>
@@ -2293,7 +2298,7 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                 >
                   {actionBusy ? 'Processing…' : 'Reject lead'}
                 </button>
-                {lead.status === 'awaiting_approval' && <button
+                {lead.status === 'awaiting_approval' && reviewableEmail(lead) && !reviewPacket?.outreachControls?.email?.suppressed && <button
                   onClick={async () => {
                     if (isSynthetic || actionBusy) return;
                     setActionBusy(true);
@@ -2324,29 +2329,6 @@ export const LeadDetailModal: React.FC<LeadDetailModalProps> = ({
                   {actionBusy ? 'Approving…' : 'Approve Outreach'}
                 </button>}
               </>
-            )}
-
-            {onQueueForReview && hasColdEmailRouteForUi(lead) && ['verification_required', 'qualified_no_contact', 'nurture'].includes(lead.status) && (
-              <button
-                type="button"
-                disabled={actionBusy || isSynthetic}
-                onClick={async () => {
-                  if (actionBusy || isSynthetic) return;
-                  setActionBusy(true);
-                  setActionError(null);
-                  try {
-                    await onQueueForReview(lead.id);
-                  } catch (err: any) {
-                    setActionError(err?.message || 'Could not queue this lead for operator review.');
-                  } finally {
-                    setActionBusy(false);
-                  }
-                }}
-                className="px-4 py-1.5 rounded-xl text-[12px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors disabled:opacity-50"
-              >
-                <ClipboardCheck className="h-3.5 w-3.5 inline mr-1" />
-                {actionBusy ? 'Queuing…' : 'Queue for operator review'}
-              </button>
             )}
 
             {lead.status === 'approved' && (

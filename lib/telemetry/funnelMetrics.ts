@@ -3,6 +3,7 @@ import { LeadStatus } from '../../src/types';
 export interface FunnelLead {
   id: string;
   status: LeadStatus;
+  deliveryStatus?: string;
   raw: any;
   finalScore?: number;
   priority?: string;
@@ -67,7 +68,7 @@ export function calculateFunnelMetrics(
   const enriched = allLeads.filter((lead) => reached(lead, 'enriched')).length;
   const highPriority = allLeads.filter((lead) => reached(lead, 'high_priority')).length;
   const approved = allLeads.filter((lead) => reached(lead, 'approved')).length;
-  const outreachRecorded = allLeads.filter((lead) => historyFor(lead).has('sent') || reached(lead, 'contacted')).length;
+  const outreachRecorded = allLeads.filter((lead) => (historyFor(lead).has('sent') && !['simulated', 'not_sent'].includes(lead.deliveryStatus || '')) || reached(lead, 'contacted')).length;
   const contacted = allLeads.filter((lead) => reached(lead, 'contacted')).length;
   const replied = allLeads.filter((lead) => reached(lead, 'replied')).length;
   const meetings = allLeads.filter((lead) => reached(lead, 'meeting')).length;

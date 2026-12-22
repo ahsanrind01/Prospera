@@ -26,14 +26,13 @@ async function probe(url: string): Promise<{ status: InquiryPathStatus; httpStat
       headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36' },
     });
     clearTimeout(timer);
-    if (response.status === 403 || response.status === 429 || response.status === 503) return { status: 'uncertain', httpStatus: response.status, evidence: [`Inquiry path returned HTTP ${response.status} (likely bot blocked).`] };
+    if (response.status === 401 || response.status === 403 || response.status === 405 || response.status === 429 || response.status >= 500) return { status: 'uncertain', httpStatus: response.status, evidence: [`Inquiry path returned HTTP ${response.status} (likely bot blocked).`] };
     if (response.status >= 400) return { status: 'broken', httpStatus: response.status, evidence: [`Inquiry path returned HTTP ${response.status}.`] };
     const contentType = response.headers.get('content-type') || '';
     if (!contentType.includes('html') && !contentType.includes('json')) return { status: 'uncertain', httpStatus: response.status, evidence: ['Inquiry path responded, but its content type could not be validated as a booking or form page.'] };
     return { status: 'working', httpStatus: response.status, evidence: [`Inquiry path responded successfully with HTTP ${response.status}.`] };
   } catch (error: any) {
-    const isSSRF = error?.message?.includes('private') || error?.message?.includes('reserved');
-    return { status: isSSRF ? 'uncertain' : 'broken', httpStatus: null, evidence: [`Inquiry path could not be reached: ${error?.name === 'AbortError' ? 'request timed out' : error?.message || 'network error'}.`] };
+    return { status: 'uncertain', httpStatus: null, evidence: [`Inquiry path could not be reached: ${error?.name === 'AbortError' ? 'request timed out' : error?.message || 'network error'}.`] };
   }
 }
 
@@ -70,12 +69,12 @@ async function probeActionEndpoint(url: string): Promise<{ verdict: 'ok' | 'unve
     if (response.status === 405 || response.status === 501) {
       return { verdict: 'ok', httpStatus: response.status, note: `Form handler responded (HTTP ${response.status} to a non-submitting probe); the endpoint exists.` };
     }
-    if (response.status >= 500) return { verdict: 'broken', httpStatus: response.status, note: `Form action endpoint errored (HTTP ${response.status}); submissions would fail.` };
-    if (response.status === 404 || response.status === 410) return { verdict: 'broken', httpStatus: response.status, note: `Form action endpoint is missing (HTTP ${response.status}); submissions have nowhere to go.` };
+    if (response.status >= 500) return { verdict: 'unverified', httpStatus: response.status, note: `Form action endpoint errored (HTTP ${response.status}); confirm manually.` };
+    if (response.status === 404 || response.status === 410) return { verdict: 'broken', httpStatus: response.status, note: `Form action endpoint is missing (HTTP ${response.status}); check the form manually.` };
     if (response.status >= 400) return { verdict: 'unverified', httpStatus: response.status, note: `Form action endpoint returned HTTP ${response.status}; delivery could not be confirmed.` };
     return { verdict: 'ok', httpStatus: response.status, note: `Form action endpoint is reachable (HTTP ${response.status}).` };
   } catch (error: any) {
-    return { verdict: 'broken', httpStatus: null, note: `Form action endpoint could not be reached: ${error?.name === 'AbortError' ? 'request timed out' : error?.message || 'network error'}.` };
+    return { verdict: 'unverified', httpStatus: null, note: `Form action endpoint could not be reached: ${error?.name === 'AbortError' ? 'request timed out' : error?.message || 'network error'}.` };
   }
 }
 
@@ -247,8 +246,9 @@ export async function auditInquiryPaths(websiteUrl: string, scraped: any, known:
   const whatsappStatus = whatsapp.status;
   const functional = [bookingStatus, formStatus, quoteStatus, phoneStatus, whatsappStatus];
   const failures = checks.flatMap((item) => item.status === 'broken' || item.status === 'missing' ? item.evidence : []);
-  const safeToClaimFailure = checks.some((item) => item.status === 'broken') || (bookingStatus === 'missing' && formStatus === 'missing' && phoneStatus === 'missing' && whatsappStatus === 'missing');
-  const overallStatus = safeToClaimFailure && checks.some((item) => item.status === 'broken') ? 'broken' : functional.every((status) => status === 'missing') ? 'missing' : functional.some((status) => status === 'working') && !functional.some((status) => status === 'broken') ? 'working' : 'partial';
+  // These are non-submitting probes. They cannot establish lost inquiries.
+  const safeToClaimFailure = false;
+  const overallStatus = checks.some((item) => item.status === 'broken') ? 'broken' : functional.every((status) => status === 'missing') ? 'missing' : functional.some((status) => status === 'working') && !functional.includes('uncertain') && !functional.includes('broken') ? 'working' : 'partial';
   return {
     overallStatus,
     checkedAt,

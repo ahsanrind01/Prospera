@@ -1,3 +1,4 @@
+import { isDuplicateLead } from '../lib/leadEngine/dedupe';
 import { randomUUID } from 'node:crypto';
 import { db } from '../server/db/database';
 import { runFinderAgent, FinderLeadList } from '../agents/finder';
@@ -15,6 +16,12 @@ import { emitTrace } from './telemetryEvents';
 import { collectInitialReviewEvidence, attachCompetitiveContext } from './helpers';
 import { checkCellEligibility } from '../lib/leadEngine/cellScheduler';
 import { isNationalGeographyScope } from '../agents/finder/geography';
+
+export function compareCandidates(a: RawLeadData, b: RawLeadData) {
+  return (b.prequalificationScore || 0) - (a.prequalificationScore || 0)
+    || String(a.placeId || a.name).localeCompare(String(b.placeId || b.name))
+    || String(a.website || '').localeCompare(String(b.website || ''));
+}
 
 export interface CandidateDiscoveryResult {
   freshCandidates: RawLeadData[];
@@ -69,6 +76,7 @@ export async function discoverAndQualifyCandidates(
       isResume
         ? resumeLeads!.map((lead) => lead.raw)
         : runFinderAgent({
+            researchOnly: run.researchOnly,
             category: request.category,
             city: request.city,
             country: request.country || request.city.split(',').at(-1)?.trim() || '',
@@ -130,100 +138,37 @@ export async function discoverAndQualifyCandidates(
 
   await db.updateRun(runId, { rawCandidatesDiscovered: rawLeads.length });
 
-  const seenPlaceIds = isResume ? new Set<string>() : await db.getSeenPlaceIds();
-  const candidateList = isResume ? rawLeads : rawLeads.filter((lead) => !lead.placeId || !seenPlaceIds.has(lead.placeId));
-  let skippedCount = rawLeads.length - candidateList.length;
-  let uncertainDuplicateCount = 0;
-
-  const freshCandidates: RawLeadData[] = [];
   const cooldownDays = Math.max(1, Number(process.env.LEAD_RECONTACT_COOLDOWN_DAYS || 90));
   const cooldownSince = new Date(Date.now() - cooldownDays * 86400000).toISOString();
+  const protectedIds = isResume ? new Set<string>() : await db.getProtectedPlaceIds(cooldownSince);
+  const freshCandidates: RawLeadData[] = [];
+  let skippedCount = 0;
+  let uncertainDuplicateCount = 0;
 
-  for (const lead of candidateList) {
-    const match = await db.findExistingLeadIdentity(
-      lead.name,
-      lead.city || request.city,
-      lead.lat,
-      lead.lon,
-      lead.placeId,
-      lead.phone,
-      lead.website,
-      [lead.socialDiscovery?.instagramHandle, lead.socialProfile?.handle].filter(Boolean) as string[],
-      lead.address
-    );
-
-    if (isResume && match && lead.placeId && match.identity.firstSeenPlaceId === lead.placeId) {
-      freshCandidates.push(lead);
-      continue;
-    }
-
-    if (match) {
-      if (match.matchType === 'uncertain_name_city') {
-        const recentActivity = await db.getRecentLeadActivity(lead.name, lead.city || request.city, cooldownSince);
-        if (recentActivity) {
-          skippedCount++;
-          logger.info(
-            { name: lead.name, city: lead.city || request.city, status: recentActivity.status, cooldownDays },
-            '[Finder] Suppressed recently contacted or rejected uncertain duplicate'
-          );
-          continue;
-        }
-      }
-      if (
-        match.matchType === 'confident_place_id' ||
-        match.matchType === 'confident_geo' ||
-        match.matchType === 'confident_identity'
-      ) {
-        skippedCount++;
-        await db.upsertLeadIdentity(
-          lead.name,
-          lead.city || request.city,
-          lead.placeId || match.identity.firstSeenPlaceId,
-          lead.category || request.category,
-          lead.lat,
-          lead.lon,
-          false,
-          lead.phone,
-          lead.website,
-          [lead.socialDiscovery?.instagramHandle, lead.socialProfile?.handle].filter(Boolean) as string[],
-          lead.address
-        );
+  async function addCandidates(batch: RawLeadData[]) {
+    for (const lead of [...batch].sort(compareCandidates)) {
+      if (isResume) {
+        freshCandidates.push(lead);
         continue;
-      } else {
+      }
+      const city = lead.city || request.city;
+      const handles = [lead.socialDiscovery?.instagramHandle, lead.socialProfile?.handle].filter(Boolean) as string[];
+      const match = await db.findExistingLeadIdentity(lead.name, city, lead.lat, lead.lon, lead.placeId, lead.phone, lead.website, handles, lead.address);
+      const aliases = [lead.placeId, ...(match?.identity.allKnownPlaceIds || []), match?.identity.firstSeenPlaceId];
+      if (aliases.some(id => id && protectedIds.has(id)) ||
+          freshCandidates.some(other => (other.placeId && aliases.includes(other.placeId)) || isDuplicateLead(other, lead)) ||
+          (match && await db.getRecentLeadActivity(lead.name, city, cooldownSince))) {
+        skippedCount++;
+        continue;
+      }
+      if (match?.matchType === 'uncertain_name_city') {
         lead.possibleDuplicateUnresolved = true;
         uncertainDuplicateCount++;
-        await db.upsertLeadIdentity(
-          lead.name,
-          lead.city || request.city,
-          lead.placeId || `unknown_${randomUUID()}`,
-          lead.category || request.category,
-          lead.lat,
-          lead.lon,
-          true,
-          lead.phone,
-          lead.website,
-          [lead.socialDiscovery?.instagramHandle, lead.socialProfile?.handle].filter(Boolean) as string[],
-          lead.address
-        );
-        freshCandidates.push(lead);
       }
-    } else {
-      await db.upsertLeadIdentity(
-        lead.name,
-        lead.city || request.city,
-        lead.placeId || `lead_${randomUUID()}`,
-        lead.category || request.category,
-        lead.lat,
-        lead.lon,
-        false,
-        lead.phone,
-        lead.website,
-        [lead.socialDiscovery?.instagramHandle, lead.socialProfile?.handle].filter(Boolean) as string[],
-        lead.address
-      );
       freshCandidates.push(lead);
     }
   }
+  await addCandidates(rawLeads);
 
   if (skippedCount > 0) {
     emitTrace({
@@ -242,7 +187,7 @@ export async function discoverAndQualifyCandidates(
   // Re-running the identical Finder plan when the first pass returns fewer
   // than the UI target only repeats slow provider failures and burns credits.
   // Targeted runs may still use one bounded backfill pass.
-  if (allowPaidBackfill && !run.processAll && freshCandidates.length < run.limit && !rawLeads.some((l) => l.isSynthetic)) {
+  if (!isResume && !run.researchOnly && allowPaidBackfill && !run.processAll && freshCandidates.length < run.limit && !rawLeads.some((l) => l.isSynthetic)) {
     emitTrace({
       runId,
       agent: 'finder',
@@ -256,6 +201,7 @@ export async function discoverAndQualifyCandidates(
       try {
         expandedRaw = await runInAgentTelemetryContext(backfillTelemetry, () =>
           runFinderAgent({
+            researchOnly: run.researchOnly,
             category: request.category,
             city: request.city,
             country: request.country || request.city.split(',').at(-1)?.trim() || '',
@@ -271,55 +217,10 @@ export async function discoverAndQualifyCandidates(
         throw error;
       }
 
-      const existingIds = new Set(freshCandidates.map((l) => l.placeId).filter(Boolean));
-      let additionalCount = 0;
-
-      for (const lead of expandedRaw) {
-        if (!lead.placeId || seenPlaceIds.has(lead.placeId) || existingIds.has(lead.placeId)) {
-          skippedCount++;
-          continue;
-        }
-        const identityMatch = await db.findExistingLeadIdentity(
-          lead.name,
-          lead.city || request.city,
-          lead.lat,
-          lead.lon,
-          lead.placeId,
-          lead.phone,
-          lead.website,
-          [lead.socialDiscovery?.instagramHandle, lead.socialProfile?.handle].filter(Boolean) as string[],
-          lead.address
-        );
-        if (
-          identityMatch?.matchType === 'confident_place_id' ||
-          identityMatch?.matchType === 'confident_geo' ||
-          identityMatch?.matchType === 'confident_identity'
-        ) {
-          skippedCount++;
-          continue;
-        }
-        if (identityMatch?.matchType === 'uncertain_name_city') {
-          lead.possibleDuplicateUnresolved = true;
-          uncertainDuplicateCount++;
-        }
-        await db.upsertLeadIdentity(
-          lead.name,
-          lead.city || request.city,
-          lead.placeId,
-          lead.category || request.category,
-          lead.lat,
-          lead.lon,
-          Boolean(lead.possibleDuplicateUnresolved),
-          lead.phone,
-          lead.website,
-          [lead.socialDiscovery?.instagramHandle, lead.socialProfile?.handle].filter(Boolean) as string[],
-          lead.address
-        );
-        freshCandidates.push(lead);
-        existingIds.add(lead.placeId);
-        additionalCount++;
-      }
-
+      const before = freshCandidates.length;
+      await addCandidates(expandedRaw);
+      await db.updateRun(runId, {rawCandidatesDiscovered: rawLeads.length + expandedRaw.length});
+      const additionalCount = freshCandidates.length - before;
       if (additionalCount > 0) {
         emitTrace({
           runId,
@@ -334,6 +235,14 @@ export async function discoverAndQualifyCandidates(
     }
   }
 
+  // Do not write identities until both discovery passes have read history.
+  if (!isResume) {
+    for (const lead of freshCandidates) {
+      await db.upsertLeadIdentity(lead.name, lead.city || request.city, lead.placeId || `unknown_${randomUUID()}`,
+        lead.category || request.category, lead.lat, lead.lon, Boolean(lead.possibleDuplicateUnresolved),
+        lead.phone, lead.website, [lead.socialDiscovery?.instagramHandle, lead.socialProfile?.handle].filter(Boolean) as string[], lead.address);
+    }
+  }
   const candidatesWithReviews = isResume
     ? freshCandidates
     : await collectInitialReviewEvidence(
@@ -350,7 +259,7 @@ export async function discoverAndQualifyCandidates(
     lead.geographyScope = isNationalGeographyScope() ? 'national' : 'local';
     const yieldAssessment = evaluateCandidateYield(lead, { category: request.category, city: request.city });
     lead.yieldAssessment = yieldAssessment;
-    if (yieldAssessment.yieldBand === 'unviable') {
+    if (!isResume && yieldAssessment.yieldBand === 'unviable') {
       suppressedCandidates.push(lead);
     } else {
       evaluatedCandidates.push(lead);
@@ -372,13 +281,13 @@ export async function discoverAndQualifyCandidates(
 
   const activeCandidates = evaluatedCandidates
     .filter((c) => c.yieldAssessment?.yieldBand === 'high' || c.yieldAssessment?.yieldBand === 'medium')
-    .sort((a, b) => (b.yieldAssessment?.priorityRank || 0) - (a.yieldAssessment?.priorityRank || 0));
+    .sort((a, b) => (b.yieldAssessment?.priorityRank || 0) - (a.yieldAssessment?.priorityRank || 0) || compareCandidates(a, b));
 
   const nearMissCandidates = evaluatedCandidates
     .filter((c) => c.yieldAssessment?.yieldBand === 'near_miss')
-    .sort((a, b) => (b.yieldAssessment?.priorityRank || 0) - (a.yieldAssessment?.priorityRank || 0));
+    .sort((a, b) => (b.yieldAssessment?.priorityRank || 0) - (a.yieldAssessment?.priorityRank || 0) || compareCandidates(a, b));
 
-  const candidateProcessingList = [...activeCandidates, ...nearMissCandidates];
+  const candidateProcessingList = isResume ? [...freshCandidates] : [...activeCandidates, ...nearMissCandidates];
   freshCandidates.splice(0, freshCandidates.length, ...candidateProcessingList);
   const isDemoMode = freshCandidates.some((l) => l.isSynthetic);
   const cohortBenchmark = buildCohortBenchmark(freshCandidates, request.category, request.city);

@@ -1,3 +1,4 @@
+import { verifiedEmail } from '../lib/emailEvidence';
 import React, { useEffect, useState } from 'react';
 import {
   X,
@@ -207,7 +208,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   }, [isOpen, leads, windowHours]);
 
   const exportAsJson = () => {
-    const dataStr = JSON.stringify({ metrics, agentMetrics, rejectionFeedback, leads }, null, 2);
+    const dataStr = JSON.stringify({ metrics, agentMetrics, rejectionFeedback }, null, 2);
     const blob = new Blob([dataStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -218,7 +219,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   };
 
   const exportAsCsv = () => {
-    const headers = ['Lead ID', 'Name', 'Category', 'City', 'Score', 'Priority', 'Yield Band', 'Eligibility', 'Status', 'Channel', 'Verified Route', 'Revenue'];
+    const headers = ['Lead ID', 'Name', 'Category', 'City', 'Score', 'Priority', 'Yield Band', 'Eligibility', 'Status', 'Channel', 'Provider-verified email', 'Revenue'];
     const rows = leads.map((l) => [
       l.id,
       `"${(l.raw.name || '').replace(/"/g, '""')}"`,
@@ -230,7 +231,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
       l.raw.eligibilityDecision || l.raw.commercialEligibility || '',
       l.status,
       l.draft?.channel || '',
-      l.raw.contactVerification?.hasActuallyVerifiedPath ? 'true' : 'false',
+      verifiedEmail(l.raw, l.enrichment) && l.deliveryStatus !== 'suppressed' ? 'true' : 'false',
       l.salesOutcome?.revenueAmount || ''
     ]);
     const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');

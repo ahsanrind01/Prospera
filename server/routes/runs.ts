@@ -1,3 +1,4 @@
+import { getApifyAccountTokens } from '../../lib/budget/apifyClient';
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { db } from '../db/database';
@@ -26,6 +27,7 @@ const runRequestSchema = z.object({
   city: z.string().trim().min(2).max(120),
   country: z.string().trim().min(2).max(80),
   limit: z.coerce.number().int().min(1).max(maxRunLimit).optional(),
+  researchOnly: z.boolean().optional(),
   minQualifyingScore: z.coerce.number().min(0).max(100).optional(),
   mode: z.enum(['website', 'ai_agent', 'instagram', 'facebook', 'reviews']).default(DEFAULT_MODE),
 }).strict().superRefine((value, ctx) => {
@@ -83,11 +85,15 @@ runsRouter.post('/runs', runLimiter, requireAdminAuth, async (req: Request, res:
     if (!parsed.success) return res.status(400).json({ error: 'Invalid run request', code: 'VALIDATION_ERROR', fields: parsed.error.flatten().fieldErrors });
     const { category, city, country, limit, minQualifyingScore, mode } = parsed.data;
 
+    if (parsed.data.researchOnly && !getApifyAccountTokens().length) {
+      return res.status(503).json({ error: 'Callback research needs Maps access. Configure APIFY_NAME1_API_TOKEN or uncheck Callback research for other sources.' });
+    }
     const run = await runOrchestration({
       category: String(category).trim(),
       city: String(city).trim(),
       country: String(country).trim(),
       limit: limit || 4,
+      researchOnly: parsed.data.researchOnly,
       minQualifyingScore,
       mode,
       idempotencyKey: String(req.header('Idempotency-Key') || '').trim() || undefined,

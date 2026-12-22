@@ -139,13 +139,14 @@ export function combineSignals(
 }
 
 const jsonObject = z.object({}).passthrough();
+const defaultResponse = z.union([jsonObject, z.array(jsonObject)]);
 
 export async function requestJson<T>(
   input: RequestInfo | URL,
   init?: RequestOptions,
   fallbackSchema?: z.ZodType<T>
 ): Promise<T> {
-  const schema = init?.schema || fallbackSchema || (jsonObject as unknown as z.ZodType<T>);
+  const schema = init?.schema || fallbackSchema || (defaultResponse as unknown as z.ZodType<T>);
   const timeoutMs = init?.timeoutMs ?? 30000;
   const requestId = init?.requestId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 

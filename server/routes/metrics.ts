@@ -1,3 +1,5 @@
+import { reviewableEmail } from '../../src/lib/emailEvidence';
+import { operational } from '../../lib/telemetry/operationalLead';
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
 import { logger } from '../../lib/core/logger';
@@ -25,16 +27,18 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
     const dayStart = new Date();
     dayStart.setHours(0, 0, 0, 0);
     const artifactCutoff = now - 48 * 60 * 60 * 1000;
-    const [pendingReplies, attempts, demoAgents, allLeads] = await Promise.all([
+    const [pendingReplies, attempts, demoAgents, records] = await Promise.all([
       db.listInboundReplies({ status: 'pending', requiresHumanReview: true }),
       db.listOutreachAttempts(),
       db.listDemoAgents('published'),
       db.listLeads(),
     ]);
 
+    const allLeads = records.filter(operational);
+    const operationalIds = new Set(allLeads.map(lead => lead.id));
     const sendsToday = attempts.filter((attempt) => {
       const createdAt = Date.parse(String(attempt.createdAt || ''));
-      return Number.isFinite(createdAt) && createdAt >= dayStart.getTime() && attempt.status !== 'failed';
+      return Number.isFinite(createdAt) && createdAt >= dayStart.getTime() && operationalIds.has(String(attempt.leadId)) && ['manual_recorded', 'provider_accepted', 'delivered'].includes(String(attempt.status));
     }).length;
     const artifactViews48h = demoAgents
       .filter((agent) => {
@@ -59,14 +63,14 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
         eligible: allLeads.filter((lead) => lead.raw.commercialEligibility === 'eligible').length,
         verificationRequired: allLeads.filter((lead) => lead.status === 'verification_required').length,
         nurture: allLeads.filter((lead) => lead.status === 'nurture').length,
-        outreachReady: allLeads.filter((lead) => ['awaiting_approval', 'approved', 'qualified_no_contact'].includes(lead.status)).length,
-        manualChannelReady: allLeads.filter((lead) => Boolean(lead.draft?.channel && lead.draft.channel !== 'email' && lead.draft.sequence)).length,
-        pipelineConcurrency: Math.max(1, Number(process.env.PIPELINE_LEAD_CONCURRENCY || 1)),
+        outreachReady: allLeads.filter((lead) => ['awaiting_approval', 'approved'].includes(lead.status) && reviewableEmail(lead)).length,
+        manualChannelReady: allLeads.filter((lead) => Boolean(lead.manualOutreachAsset && !lead.draft && lead.deliveryStatus !== 'suppressed')).length,
+        pipelineConcurrency: Math.max(1, Number(process.env.PIPELINE_LEAD_CONCURRENCY || 3)),
         minimumScore: Number(process.env.REJECT_BELOW_SCORE || 45),
         note: 'Counts are observed persisted leads, not a forecast. Email delivery is intentionally excluded from this view.',
       },
       dataNotes: {
-        sendsToday: 'Count of persisted non-failed outreach attempts created since local midnight.',
+        sendsToday: 'Manual records and provider acceptance or delivery events since local midnight.',
         artifactViews48h: 'Sum of published demo view counters for demos viewed in the last 48 hours.',
         deliverability: 'Not measured until signed delivery, bounce, and complaint events are persisted.',
       },
@@ -105,14 +109,15 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
         })),
       });
     }
-    const allLeads = await db.listLeads();
-    const allRuns = await db.listRuns();
+    const allLeads = (await db.listLeads()).filter(operational);
+    const ids = new Set(allLeads.map(lead => lead.id));
+    const allRuns = (await db.listRuns()).filter(run => !run.isDemoMode);
     const allIdentities = await db.listLeadIdentities();
     const costEntries = await db.listCosts();
     const telemetryRecords = await db.listAgentTelemetry();
-    const statusTransitions = await db.listStatusTransitions();
+    const statusTransitions = (await db.listStatusTransitions()).filter(t => ids.has(t.leadId));
     const humanReviews = await db.listHumanReviews();
-    const outreachAttempts = await db.listOutreachAttempts();
+    const outreachAttempts = (await db.listOutreachAttempts()).filter(a => ids.has(String(a.leadId)));
     const funnel = calculateFunnelMetrics(allLeads, allRuns, statusTransitions);
 
     const requestedWindowHours = Number(req.query.windowHours || 24);
@@ -174,7 +179,7 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
       : (pricedTelemetry.length === telemetryRecords.length ? 'complete_for_recorded_work' : 'partial');
     const enriched = funnel.stages.enriched;
     const highPriority = funnel.stages.highPriority;
-    const outreachReady = allLeads.filter((lead) => ['awaiting_approval', 'approved', 'sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'].includes(lead.status)).length;
+    const outreachReady = allLeads.filter(lead => ['awaiting_approval','approved'].includes(lead.status) && reviewableEmail(lead)).length;
     const discovered = allRuns.reduce((sum, run) => sum + (run.rawCandidatesDiscovered || 0), 0);
     const costPer = (denominator: number): number | null => denominator > 0 && costEntries.length > 0 ? Number((knownCostUsd / denominator).toFixed(4)) : null;
     const unitEconomics = {
@@ -291,32 +296,32 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
     const providerReliability = buildProviderReliabilityMetrics(telemetryRecords);
     const verticalCalibration = buildVerticalCalibration(allLeads);
     const leadById = new Map(allLeads.map((lead) => [lead.id, lead]));
-    const measuredOutreachStatuses = new Set(['queued', 'provider_accepted', 'delivered', 'manual_recorded']);
+    const measuredOutreachStatuses = new Set([ 'provider_accepted', 'delivered', 'manual_recorded']);
     const channelNames = ['email', 'whatsapp', 'phone', 'instagram', 'facebook', 'linkedin', 'contact_form'];
     const channelOutcomes = channelNames.map((channel) => {
       const attempts = outreachAttempts.filter((attempt) => attempt.channel === channel);
       const measured = attempts.filter((attempt) => measuredOutreachStatuses.has(String(attempt.status)));
-      const leadsForChannel = measured.map((attempt) => leadById.get(String(attempt.leadId))).filter(Boolean) as typeof allLeads;
+      const leadsForChannel = [...new Set(measured.map((attempt) => leadById.get(String(attempt.leadId))))].filter(Boolean) as typeof allLeads;
       const repliesForChannel = leadsForChannel.filter((lead) => ['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length;
       const meetingsForChannel = leadsForChannel.filter((lead) => ['meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length;
       const wonForChannel = leadsForChannel.filter((lead) => lead.status === 'won').length;
       return {
         channel,
-        attempts: attempts.length,
+        attempts: measured.length,
         simulatedAttempts: attempts.filter((attempt) => String(attempt.status) === 'simulated').length,
         measuredAttempts: measured.length,
         replies: repliesForChannel,
         meetings: meetingsForChannel,
         won: wonForChannel,
-        replyRate: measured.length ? Math.round(repliesForChannel / measured.length * 100) : null,
-        meetingRate: measured.length ? Math.round(meetingsForChannel / measured.length * 100) : null,
-        winRate: measured.length ? Math.round(wonForChannel / measured.length * 100) : null,
+        replyRate: leadsForChannel.length ? Math.round(repliesForChannel / leadsForChannel.length * 100) : null,
+        meetingRate: leadsForChannel.length ? Math.round(meetingsForChannel / leadsForChannel.length * 100) : null,
+        winRate: leadsForChannel.length ? Math.round(wonForChannel / leadsForChannel.length * 100) : null,
         note: measured.length < 5 ? 'Insufficient non-simulated attempts for a reliable channel comparison.' : undefined,
       };
     });
     const channelSelections = channelNames.map((channel) => {
       const selected = allLeads.filter((lead) => lead.contactStrategy?.recommendedChannel === channel);
-      return { channel, selected: selected.length, positiveOutcomes: selected.filter((lead) => ['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length };
+      return { channel, selected: selected.length, positiveOutcomes: selected.filter((lead) => ['interested', 'meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length };
     });
     const arbiterTrend = allRuns.map((run) => {
       const runLeads = allLeads.filter((lead) => lead.runId === run.id);
