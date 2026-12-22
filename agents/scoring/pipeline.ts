@@ -1,5 +1,4 @@
 import { LLMClient } from '../../lib/core/llmClient';
-import { MODEL } from '../../lib/models';
 import {
   BuyerIntelligenceOutput,
   EnrichmentOutput,
@@ -268,7 +267,7 @@ TASK:
   };
 
   const rawResult = await LLMClient.generate<any>('scoring', prompt, schema, {
-    model: MODEL.SMART,
+    tier: 'SMART',
     temperature: temperatureOverride ?? 0,
     systemInstruction:
       'You are the SCORING agent in Prospera. You evaluate lead quality using an additive 7-dimension 100-point sales opportunity model. Always return valid JSON.',

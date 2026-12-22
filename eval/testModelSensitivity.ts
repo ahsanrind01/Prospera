@@ -31,7 +31,7 @@ async function main() {
     .split(',').map(Number).filter(Number.isFinite);
   const repeats = Math.max(1, Math.min(5, Number(process.env.MODEL_BENCHMARK_REPEATS || 1)));
   const rows: any[] = [];
-  const originalGeminiModel = process.env.GEMINI_MODEL;
+  const originalGeminiModel = process.env.MODEL_SMART;
   const originalOpenAiModel = process.env.OPENAI_DRAFTING_MODEL;
 
   try {
@@ -42,7 +42,7 @@ async function main() {
           const started = Date.now();
           try {
             if (provider === 'gemini') {
-              process.env.GEMINI_MODEL = model;
+              process.env.MODEL_SMART = model;
               const scoring = await runScoringAgent(lead, enrichment, undefined, undefined, temperature);
               rows.push({ provider, model, temperature, repeat, agent: 'scoring', valid: Number.isFinite(scoring.score), score: scoring.score, humanScore: fixture.humanScore, absoluteError: Math.abs(scoring.score - fixture.humanScore), durationMs: Date.now() - started });
             } else if (provider === 'openai') {
@@ -60,7 +60,7 @@ async function main() {
       }
     }
   } finally {
-    if (originalGeminiModel === undefined) delete process.env.GEMINI_MODEL; else process.env.GEMINI_MODEL = originalGeminiModel;
+    if (originalGeminiModel === undefined) delete process.env.MODEL_SMART; else process.env.MODEL_SMART = originalGeminiModel;
     if (originalOpenAiModel === undefined) delete process.env.OPENAI_DRAFTING_MODEL; else process.env.OPENAI_DRAFTING_MODEL = originalOpenAiModel;
   }
 

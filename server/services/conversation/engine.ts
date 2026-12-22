@@ -1,5 +1,5 @@
 import { db } from '../../db/database';
-import { LLMClient } from '../../../lib/core/llmClient';
+import { LLMClient, ModelContentPart, toolResponsePart } from '../../../lib/core/llmClient';
 import { CONVERSATION_TOOLS, executeConversationTool } from './tools';
 import { validateConversationGrounding } from './groundingValidator';
 import { validateGrounding } from './groundingValidator';
@@ -87,14 +87,7 @@ COMMERCIAL GUARDRAILS & ANTI-HALLUCINATION RULES:
 5. Keep your tone polite, natural, helpful, and concise. Respond in the customer's language (Urdu in Latin/Nastaliq or English).`;
 
   // 4. Construct message contents array for multi-turn tool calling
-  const contents: Array<{
-    role: 'user' | 'model';
-    parts: Array<{
-      text?: string;
-      functionCall?: { name: string; args: Record<string, any> };
-      functionResponse?: { name: string; response: Record<string, any> };
-    }>;
-  }> = [];
+  const contents: Array<{ role: 'user' | 'model'; parts: ModelContentPart[] }> = [];
 
   // Add history (excluding the current inbound message which we add at the end)
   for (const m of history) {
@@ -133,11 +126,10 @@ COMMERCIAL GUARDRAILS & ANTI-HALLUCINATION RULES:
     });
 
     if (result.functionCalls && result.functionCalls.length > 0) {
-      // Add model's function call intent to history
-      contents.push({
-        role: 'model',
-        parts: result.functionCalls.map((fc) => ({ functionCall: fc })),
-      });
+      // Replay the model's turn exactly as received (Gemini 3 rejects the next
+      // request if its thought signature is missing).
+      contents.push({ role: 'model', parts: result.modelParts });
+      const toolResponses: ModelContentPart[] = [];
 
       // Execute each tool call
       for (const fc of result.functionCalls) {
@@ -154,12 +146,9 @@ COMMERCIAL GUARDRAILS & ANTI-HALLUCINATION RULES:
           ms: toolDuration,
         });
 
-        // Add function response to contents
-        contents.push({
-          role: 'user',
-          parts: [{ functionResponse: { name: fc.name, response: output.result as Record<string, any> } }],
-        });
+        toolResponses.push(toolResponsePart(fc, output.result));
       }
+      contents.push({ role: 'user', parts: toolResponses });
     } else {
       // Model returned final text response
       candidateResponseText = result.text;

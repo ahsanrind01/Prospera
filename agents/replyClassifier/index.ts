@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { LLMClient } from '../../lib/core/llmClient';
-import { MODEL } from '../../lib/models';
 import { InboundReply, ReplyCategory } from '../../src/types';
 import { db } from '../../server/db/database';
 import { logger } from '../../lib/core/logger';
@@ -81,7 +80,7 @@ export async function classifyInboundMessage(text: string): Promise<ReplyClassif
     }
   }
 
-  // 2. LLM Classification with MODEL.CHEAP
+  // 2. LLM Classification with the CHEAP model tier
   const prompt = `Classify the following inbound business reply into exactly ONE of these 10 categories:
 1. interested (wants a call, demo, meeting, or next step)
 2. question (asking questions, requesting pricing, or seeking details)
@@ -126,7 +125,6 @@ Respond with valid JSON:
     };
 
     const res = await LLMClient.generate<ReplyClassificationResult>('reply_classifier', prompt, schema, {
-      model: MODEL.CHEAP,
       temperature: 0,
       systemInstruction: 'You are an accurate inbound sales reply classifier. Always categorize correctly into one of the 10 defined categories and return strictly valid JSON.',
     });

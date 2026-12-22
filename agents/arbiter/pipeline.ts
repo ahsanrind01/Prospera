@@ -1,5 +1,4 @@
 import { LLMClient } from '../../lib/core/llmClient';
-import { MODEL } from '../../lib/models';
 import { logger } from '../../lib/core/logger';
 import { getIndustryProfile } from '../../lib/leadEngine/industryProfiles';
 import { computeWeightedTotal } from '../scoring/lib/scoringMath';
@@ -241,7 +240,8 @@ ${SCORING_POLICY_PROMPT}
       reasoning: string;
     }>('arbiter', prompt, schema, {
       temperature: 0,
-      model: process.env.ARBITER_MODEL || MODEL.SMART,
+      tier: 'SMART',
+      model: process.env.ARBITER_MODEL || undefined,
       systemInstruction: 'You are the ARBITER agent auditing lead evaluations for Prospera.',
     });
   } catch (error: any) {

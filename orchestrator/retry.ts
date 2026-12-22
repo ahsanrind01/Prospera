@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { logger } from '../lib/core/logger';
+import { LlmQuotaExhaustedError } from '../lib/core/modelQuota';
 import { beginAgentTelemetry, finishAgentTelemetry, runInAgentTelemetryContext } from '../lib/telemetry/agentTelemetry';
 
 export interface RetryOptions<T> {
@@ -55,6 +56,8 @@ export async function withRetryAndReason<T>(
       return result;
     } catch (err: any) {
       finishAgentTelemetry(telemetry, 'failure', err);
+      // Asking again cannot create quota; it only burns time.
+      if (err instanceof LlmQuotaExhaustedError) throw err;
       lastError = err.message || String(err);
       logger.warn({ agent: agentName, attempt, maxAttempts, err: lastError }, `Attempt failed`);
       

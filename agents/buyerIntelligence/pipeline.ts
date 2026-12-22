@@ -1,5 +1,4 @@
 import { LLMClient } from '../../lib/core/llmClient';
-import { MODEL } from '../../lib/models';
 import {
   BuyerIntelligenceOutput,
   BuyerIntelligenceEvidence,
@@ -243,7 +242,7 @@ Provide a complete, rigorously validated BuyerIntelligenceOutput JSON object mat
       prompt,
       schema,
       {
-        model: MODEL.SMART,
+        tier: 'SMART',
         temperature: 0.2,
         systemInstruction:
           'You are the BUYER INTELLIGENCE agent in Prospera. You analyze business buying propensity, decision-maker archetypes, commercial problems, and strategic sales angles without hallucinating facts. Always return strictly valid JSON matching the schema.',

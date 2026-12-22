@@ -334,7 +334,7 @@ ${safePromptData('Knowledge Context', kbContext || 'We provide professional serv
     const reply = await LLMClient.generateRawText(
       'demo_agent',
       safePromptData('Customer Message', message),
-      { systemInstruction: systemPrompt, temperature: 0.3 }
+      { systemInstruction: systemPrompt, temperature: 0.3, tier: 'CHAT', maxWaitMs: 3000 }
     );
     demoBudgetUsed += 1;
 

@@ -1,5 +1,4 @@
 import { LLMClient } from '../../lib/core/llmClient';
-import { MODEL } from '../../lib/models';
 import {
   BuyerIntelligenceOutput,
   DraftingOutput,
@@ -227,39 +226,12 @@ LENGTH & FORMAT RULES:
     required: ['channel', 'sequence'],
   };
 
-  let rawResult: any;
-
-  const hasOpenAI = Boolean(
-    process.env.OPENAI_API_KEY &&
-    process.env.OPENAI_API_KEY.startsWith('sk-') &&
-    process.env.OPENAI_API_KEY !== 'YOUR_OPENAI_API_KEY'
-  );
-
-  if (hasOpenAI) {
-    try {
-      rawResult = await LLMClient.generateWithOpenAI<any>('drafting', prompt, {
-        temperature: temperatureOverride ?? 1.0,
-        responseSchema: schema,
-        systemInstruction:
-          'You are the DRAFTING agent in Prospera. You write high-converting 4-touch outreach sequences anchored in specific technical findings. Never write generic spam templates or fabricate contact names. Always return valid JSON with sequence: { touch1, touch2, touch3, touch4 } and languageNotes.',
-      });
-    } catch (gptErr: any) {
-      console.warn(`[DraftingAgent] OpenAI call failed (${gptErr.message}), falling back to Gemini`);
-      rawResult = await LLMClient.generate<any>('drafting', prompt, schema, {
-        model: MODEL.SMART,
-        temperature: temperatureOverride ?? 0.35,
-        systemInstruction:
-          'You are the DRAFTING agent in Prospera. You write high-converting 4-touch outreach sequences anchored in specific technical findings. Never write generic spam templates or fabricate contact names.',
-      });
-    }
-  } else {
-    rawResult = await LLMClient.generate<any>('drafting', prompt, schema, {
-      model: MODEL.SMART,
-      temperature: temperatureOverride ?? 0.35,
-      systemInstruction:
-        'You are the DRAFTING agent in Prospera. You write high-converting 4-touch outreach sequences anchored in specific technical findings. Never write generic spam templates or fabricate contact names.',
-      });
-  }
+  const rawResult: any = await LLMClient.generate<any>('drafting', prompt, schema, {
+    tier: 'WRITER',
+    temperature: temperatureOverride ?? 0.35,
+    systemInstruction:
+      'You are the DRAFTING agent in Prospera. You write high-converting 4-touch outreach sequences anchored in specific technical findings. Never write generic spam templates or fabricate contact names. Always return valid JSON with sequence: { touch1, touch2, touch3, touch4 } and languageNotes.',
+  });
 
   validateDraftModelResult(rawResult);
 

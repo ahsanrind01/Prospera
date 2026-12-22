@@ -15,6 +15,7 @@ repomix-output.xml
 # Runtime Data & Local Artifacts
 data/persistent_cache.json
 data/provider_budget.json
+data/llm_quota.json
 data/visual-audits/
 *.sqlite
 *.sqlite3

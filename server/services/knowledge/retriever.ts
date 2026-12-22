@@ -3,6 +3,19 @@ import { LLMClient } from '../../../lib/core/llmClient';
 import { KnowledgeKind } from '../../../src/types';
 import { RetrievedKnowledgeSnippet } from './types';
 import { logger } from '../../../lib/core/logger';
+import { reindexClientKnowledge } from './embedder';
+
+// Knowledge saved while the old embedding model was dead has no vector. Repair it
+// once per client in the background; keyword search covers the meantime.
+const repairedClients = new Set<string>();
+function repairMissingVectors(clientId: string): void {
+  if (repairedClients.has(clientId)) return;
+  repairedClients.add(clientId);
+  void reindexClientKnowledge(clientId).catch((err: any) => {
+    repairedClients.delete(clientId);
+    logger.warn({ err: err?.message, clientId }, 'Could not rebuild knowledge vectors');
+  });
+}
 
 export interface RetrieveOptions {
   kinds?: KnowledgeKind[];
@@ -32,9 +45,10 @@ export async function retrieveRelevantKnowledge(
   // 1. Compute query vector embedding
   let queryEmbedding: number[] = [];
   try {
-    const embeddings = await LLMClient.embed('knowledge_retriever', [query]);
+    const embeddings = await LLMClient.embed('knowledge_retriever', [query], 'query');
     if (embeddings.length > 0) {
       queryEmbedding = embeddings[0];
+      repairMissingVectors(clientId);
     }
   } catch (err: any) {
     logger.warn({ err: err.message, clientId }, 'Query embedding generation failed; proceeding with keyword-only retrieval');

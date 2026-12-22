@@ -1,5 +1,4 @@
 import { LLMClient } from '../../lib/core/llmClient';
-import { MODEL } from '../../lib/models';
 import { logger } from '../../lib/core/logger';
 import { SCORING_POLICY_PROMPT } from '../scoring/lib/scoringGuardrails';
 import { RawLeadData, EnrichmentOutput } from '../../src/types';
@@ -83,7 +82,8 @@ Score each of the 7 dimensions objectively. Return ONLY JSON matching schema.`;
   try {
     res = await LLMClient.generate<BlindScores>('arbiter', prompt, schema, {
       temperature: 0,
-      model: process.env.ARBITER_MODEL || MODEL.SMART,
+      tier: 'SMART',
+      model: process.env.ARBITER_MODEL || undefined,
       systemInstruction: 'You are the ARBITER agent in Prospera performing blind independent scoring.',
     });
   } catch (error: any) {

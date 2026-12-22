@@ -20,6 +20,7 @@ import { testInquiryPathAudit } from './inquiryPathAudit.test';
 import { testMissedInquiryEvidence } from './missedInquiryEvidence.test';
 import { testStructuralInquiryLoss } from './structuralInquiryLoss.test';
 import { testPainDetectionUpgrades } from './painDetectionUpgrades.test';
+import { testModelQuota } from './modelQuota.test';
 import { db } from '../server/db/database';
 
 async function runAllTests() {
@@ -34,6 +35,7 @@ async function runAllTests() {
   let failed = 0;
 
   const testSuites = [
+    { name: 'AI Model Quota & Fallback Chain', fn: testModelQuota },
     { name: 'SecretBox AES-256-GCM', fn: testSecretBox },
     { name: 'Meta 24-Hour Service Window Policy', fn: testServiceWindow },
     { name: 'Anti-Hallucination Grounding Validator', fn: testAntiHallucination },

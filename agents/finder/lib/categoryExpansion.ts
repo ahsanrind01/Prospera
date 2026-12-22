@@ -44,6 +44,7 @@ Return JSON only matching the schema.`;
       // Category expansion is optional enrichment. If the model is slow or
       // rate-limited, fall back quickly to the exact query instead of holding
       // the entire Finder behind a 45-second LLM timeout.
+      maxWaitMs: 5000,
       timeoutMs: Math.max(3000, Math.min(15000, Number(process.env.FINDER_CATEGORY_EXPANSION_TIMEOUT_MS || 8000))),
       systemInstruction: 'You expand business categories into Google Maps search queries. Return JSON only.',
     });
