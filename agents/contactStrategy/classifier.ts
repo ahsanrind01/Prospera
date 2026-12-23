@@ -8,6 +8,7 @@ import {
   RawLeadData,
 } from '../../src/types';
 import { normalizeE164Phone } from '../../lib/leadEngine/dedupe';
+import { emailBelongsToBusiness } from '../../lib/leadEngine/emailSanity';
 import { DEFAULT_STALENESS_DAYS } from '../../server/services/outreach/suppressionAndOutcomeStore';
 import { EmailEvidenceStatus } from './types';
 
@@ -178,15 +179,7 @@ export function getEmailEvidenceStatus(raw: RawLeadData, enrichment: EnrichmentO
   const email = enrichment.detectedEmail || raw.email;
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return 'invalid';
   if (raw.contactVerification?.email === 'invalid') return 'invalid';
-  const website = raw.website || '';
-  if (website) {
-    try {
-      const websiteHost = new URL(website.startsWith('http') ? website : `https://${website}`).hostname.replace(/^www\./i, '').toLowerCase();
-      const emailHost = email.split('@')[1]?.toLowerCase() || '';
-      const free = /^(gmail|yahoo|hotmail|outlook|icloud|aol|mail|zoho|protonmail)\.com$/.test(emailHost);
-      if (!free && websiteHost && emailHost !== websiteHost && !emailHost.endsWith(`.${websiteHost}`)) return 'invalid';
-    } catch { return 'invalid'; }
-  }
+  if (!emailBelongsToBusiness(email, raw)) return 'invalid';
   const validation = [...(enrichment.contactResearch || [])]
     .reverse()
     .find((record) => record.email?.toLowerCase() === email.toLowerCase() && record.emailStatus && record.emailStatus !== 'unknown');

@@ -45,14 +45,12 @@ const baseEnrichment: EnrichmentOutput = {
 
 const normalized = assessContactVerification(baseLead, baseEnrichment);
 assert.equal(normalized.phoneNormalized, '+923215550199');
-assert.equal(normalized.phoneCountry, '92');
-assert.equal(normalized.phoneLineType, 'unknown');
+assert.equal(normalized.phoneLineType, 'mobile');
 assert.equal(normalized.hasActuallyVerifiedPath, false);
 
 const ambiguousLead = { ...baseLead, address: 'Central district', city: 'Unknown City', phone: '0321 5550199' };
 const ambiguous = assessContactVerification(ambiguousLead, baseEnrichment);
 assert.equal(ambiguous.phoneNormalized, null);
-assert.equal(ambiguous.phoneCountry, null);
 
 const phoneStrategy = await runContactStrategyAgent(baseLead, baseEnrichment, buyer, { score: 70, reasoning: 'Strong website opportunity.', evidenceConfidence: 80 } as any);
 assert.equal(phoneStrategy.recommendedChannel, 'phone');

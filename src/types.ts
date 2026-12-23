@@ -214,10 +214,8 @@ export interface ContactVerification {
   hasActuallyVerifiedPath: boolean;
   reason: string;
   phoneNormalized?: string | null;
-  phoneCountry?: string | null;
   phoneLineType?: 'mobile' | 'landline' | 'voip' | 'unknown' | null;
   phoneValid?: boolean | null;
-  phoneReachability?: 'unknown' | 'likely_valid';
   emailDomain?: string | null;
   emailSource?: string | null;
   entityMatch?: 'matched' | 'partial' | 'unmatched' | 'unknown';
@@ -227,11 +225,21 @@ export interface ContactDiscoveryEvidence {
   value: string;
   kind: 'email' | 'phone' | 'contact_page' | 'contact_form' | 'whatsapp';
   sourceUrl: string;
-  source: 'official_site' | 'directory' | 'social_bio' | 'link_hub' | 'json_ld' | 'web_search' | 'search' | 'prospera_inference' | 'prospera_deep_crawl' | 'prospera_social_bio';
+  source: 'official_site' | 'directory' | 'social_bio' | 'link_hub' | 'json_ld' | 'web_search' | 'search' | 'hunter' | 'prospera_inference';
   observedAt: string;
   match: 'official_domain' | 'business_page' | 'unverified';
   viaWhatsApp?: boolean;
   channel?: string;
+}
+
+/** One question asked while looking for an address, and its answer. */
+export interface ContactResearchRecord {
+  provider: 'dns' | 'quickemailverification' | 'zerobounce' | 'hunter' | SearchProviderName;
+  status: 'completed' | 'skipped' | 'failed';
+  email?: string | null;
+  emailStatus?: 'unknown' | 'valid' | 'invalid' | 'catch_all' | 'disposable' | null;
+  evidence: string[];
+  observedAt: string;
 }
 
 export interface BestContactRoute {
@@ -751,18 +759,7 @@ export interface EnrichmentOutput {
   personalizedOutreachHook?: string;
   jsonLdData?: JsonLdBusinessData;
   linkHubWebsite?: string | null;
-  contactResearch?: {
-    provider: 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | SearchProviderName;
-    status: 'completed' | 'skipped' | 'failed';
-    email?: string | null;
-    emailStatus?: 'unknown' | 'valid' | 'invalid' | 'catch_all' | 'disposable' | null;
-    phoneValid?: boolean | null;
-    phoneNormalized?: string | null;
-    carrier?: string | null;
-    phoneLineType?: 'mobile' | 'landline' | 'voip' | 'unknown' | null;
-    evidence: string[];
-    observedAt: string;
-  }[];
+  contactResearch?: ContactResearchRecord[];
   staleDetectionStatus?: 'stale_signal' | 'no_stale_signal' | 'uncertain';
   seoDetectionStatus?: 'audited' | 'uncertain';
 

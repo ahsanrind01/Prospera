@@ -147,10 +147,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     tavily: 'Tavily web search',
     firecrawl: 'Firecrawl crawl',
     hunter: 'Hunter email finder',
-    snov: 'Snov.io email finder',
+    quickemailverification: 'QuickEmailVerification email check',
     zerobounce: 'ZeroBounce email validation',
     twilio: 'Twilio Lookup',
-    veriphone: 'Veriphone phone verification',
     lobstr: 'Lobstr.io social research',
   };
 

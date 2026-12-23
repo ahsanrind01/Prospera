@@ -63,13 +63,10 @@ const PROVIDER_LABELS: Record<string, { label: string; description: string }> = 
   firecrawl: { label: 'Firecrawl', description: 'Reads website pages' },
   serpapi: { label: 'SerpAPI', description: 'Google search results' },
   hunter: { label: 'Hunter.io', description: 'Finds email addresses' },
-  snov: { label: 'Snov.io', description: 'Finds email addresses' },
+  quickemailverification: { label: 'QuickEmailVerification', description: 'Checks if an email address works (100 free a day)' },
   zerobounce: { label: 'ZeroBounce', description: 'Checks if an email address works' },
-  twilio: { label: 'Twilio', description: 'Checks phone numbers' },
-  veriphone: { label: 'Veriphone', description: 'Checks phone numbers' },
   lobstr: { label: 'Lobstr', description: 'Reads social pages' },
   places: { label: 'Google Places', description: 'Google Maps details' },
-  whoisxml: { label: 'WhoisXML', description: 'Checks who owns a website' },
   browserless: { label: 'Browserless', description: 'Takes pictures of websites' },
 };
 

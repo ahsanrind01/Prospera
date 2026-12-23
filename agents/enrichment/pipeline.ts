@@ -12,7 +12,7 @@ import { collectCustomerIntentSignals } from '../buyerIntelligence/lib/customerI
 import { analyzeReviewIntelligence, buildDigitalPainOpportunity, synthesizePersonalizedOutreachHook } from '../../server/services/reviews/reviewIntelligence';
 import { crawlWebsiteWithFirecrawl, ExternalWebsiteEvidence, WebsitePageEvidence } from './lib/websiteCrawl';
 import { searchWeb } from '../webSearchFinder';
-import { synthesizeBestContactRoute } from '../contactStrategy/lib/bestContactRoute';
+import { bestContactRouteFor } from '../contactStrategy/lib/bestContactRoute';
 import { normalizeAddress, normalizeE164Phone } from '../../lib/leadEngine/dedupe';
 import { fetchExternalSourceEnrichment } from '../../server/services/externalSources';
 
@@ -709,15 +709,7 @@ CLASSIFICATION CRITERIA (websiteQuality)
     }
   }
 
-  output.bestContactRoute = synthesizeBestContactRoute({
-    phone: lead.phone || scraped.contactDiscovery?.phones?.[0]?.value,
-    email: lead.email || scraped.detectedEmail || scraped.contactDiscovery?.emails?.[0]?.value,
-    website: lead.website,
-    whatsappNumber: scraped.contactDiscovery?.phones?.find((p) => p.viaWhatsApp)?.value,
-    socialProfile: lead.socialProfile,
-    socialProfiles: lead.socialProfiles,
-    contactDiscovery: scraped.contactDiscovery,
-  });
+  output.bestContactRoute = bestContactRouteFor(lead, scraped);
 
   output.digitalPainOpportunity = buildDigitalPainOpportunity(output.reviewIntelligence, websiteAudit, conversionOpportunities);
   return output;

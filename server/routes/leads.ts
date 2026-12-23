@@ -338,7 +338,6 @@ leadsRouter.get('/leads/:id/review-packet', requireAdminAuth, async (req: Reques
         phoneObserved: Boolean(lead.raw.phone),
         phoneNormalized: lead.raw.contactVerification?.phoneNormalized || phone,
         phoneProviderValid: lead.raw.contactVerification?.phoneValid ?? null,
-        phoneReachability: lead.raw.contactVerification?.phoneReachability || 'unknown',
         phoneLineType: lead.raw.contactVerification?.phoneLineType || 'unknown',
         emailObserved: Boolean(lead.enrichment?.detectedEmail),
         emailNormalized: email,

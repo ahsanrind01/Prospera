@@ -12,7 +12,7 @@ export async function testServiceStatus() {
   const originalFetch = globalThis.fetch;
   const originalEnv = { ...process.env };
   try {
-    for (const key of Object.keys(process.env)) if (/^(MODEL_|GEMINI_|GROQ_|OPENAI_|LLM_|SNOV|PAGESPEED|SERPAPI|SCREENSHOT|LOBSTR|APIFY_META)/.test(key)) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (/^(MODEL_|GEMINI_|GROQ_|OPENAI_|LLM_|PAGESPEED|SERPAPI|SCREENSHOT|LOBSTR|APIFY_META)/.test(key)) delete process.env[key];
     process.env.GEMINI_API_KEY = 'test-key';
     process.env.SERPAPI_KEY = 'test-key';
     modelQuota.reset();
@@ -24,11 +24,10 @@ export async function testServiceStatus() {
     pauseProvider('serpapi', 60_000, 'Plan limit reached');
     assert.deepEqual(steps('Looking up one business')[0], { name: 'SerpAPI', state: 'paused', detail: 'Plan limit reached' });
 
-    // Half a Snov login cannot make a request, so it is not "ready".
-    process.env.SNOV_API_USER_ID = 'id';
-    assert.equal(steps('Finding an email')[2].state, 'not_set');
-    process.env.SNOV_API_SECRET = 'secret';
-    assert.equal(steps('Finding an email')[2].state, 'ready');
+    delete process.env.QUICKEMAILVERIFICATION_API_KEY;
+    assert.deepEqual(steps('Checking an email').map((step) => step.state).slice(0, 2), ['ready', 'not_set']);
+    process.env.QUICKEMAILVERIFICATION_API_KEY = 'test-key';
+    assert.equal(steps('Checking an email')[1].state, 'ready');
 
     process.env.MODEL_SMART = 'gemini-3.6-flash';
     assert.match(getServiceStatus().warnings.join(' '), /MODEL_SMART/);

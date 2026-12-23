@@ -53,8 +53,11 @@ const MAILBOX_PROVIDERS = new Set([
 ]);
 
 /** Hosts that many unrelated businesses share. */
-const SHARED_HOSTS = /(?:^|\.)(?:wixsite|wordpress|weebly|godaddysites|square|business|carrd|site123|mystrikingly|webflow|blogspot|github)\.(?:com|site|co|me|io)$/;
-const NAME_FILLER = new Set(['the', 'and', 'inc', 'llc', 'ltd', 'co', 'company', 'service', 'services', 'group', 'solutions']);
+const SHARED_HOSTS = /(?:^|\.)(?:wixsite|wordpress|weebly|godaddysites|square|business|carrd|site123|mystrikingly|webflow|blogspot|github|facebook|instagram|linkedin|tiktok|yelp|google|linktr)\.(?:com|site|co|me|io|ee)$/;
+const NAME_FILLER = new Set(['the', 'and', 'of', 'inc', 'llc', 'ltd', 'co', 'company', 'service', 'services', 'group', 'solutions']);
+
+/** Inboxes that a person reads, but not the person who buys. */
+const SIDE_INBOX = /^(?:careers?|jobs?|hr|recruit\w*|billing|accounts?|accounting|invoices?|payables?|privacy|legal|dmca|abuse|webmaster|press|media)@/;
 
 export function isMailboxProvider(domain: string): boolean {
   return MAILBOX_PROVIDERS.has(domain.toLowerCase());
@@ -81,22 +84,47 @@ export function isOnBusinessDomain(email: string, website: string | null | undef
   return domain === host || domain.endsWith(`.${host}`) || host.endsWith(`.${domain}`);
 }
 
+/** The words that make a business name its own: "Mike's Plumbing & Co" -> ["mikes", "plumbing"] */
+export function nameWords(name: string | null | undefined): string[] {
+  const words = (name || '').toLowerCase().replace(/['\u2019]/g, '').match(/[a-z0-9]+/g) || [];
+  return words.filter((word) => !NAME_FILLER.has(word));
+}
+
+/** True when a domain carries the business's name. One shared word is not enough. */
+export function domainCarriesName(domain: string, name: string | null | undefined): boolean {
+  const label = mainLabel(domain.toLowerCase().replace(/^www\./, '')).replace(/-/g, '');
+  const words = nameWords(name);
+  return words.length >= 2 && [words.slice(0, 2).join(''), words.join('')].some((joined) => joined.length >= 6 && label.includes(joined));
+}
+
 /**
  * True when an address published by a business is its own: on its domain, on a
  * sister domain with the same name, or with a mailbox provider. The address of
- * the agency that built the website is not.
+ * the agency that built the website is not. Without a website there is nothing
+ * to compare, so the address is taken as published.
  */
 export function emailBelongsToBusiness(email: string, business: { website?: string | null; name?: string | null }): boolean {
   const domain = email.split('@')[1]?.toLowerCase() || '';
   if (!domain) return false;
-  if (isMailboxProvider(domain) || isOnBusinessDomain(email, business.website)) return true;
+  const host = hostOf(business.website);
+  if (!host || SHARED_HOSTS.test(host) || isMailboxProvider(domain) || isOnBusinessDomain(email, business.website)) return true;
 
   const label = mainLabel(domain).replace(/-/g, '');
-  const siteLabel = mainLabel(hostOf(business.website)).replace(/-/g, '');
+  const siteLabel = mainLabel(host).replace(/-/g, '');
   const [short, long] = label.length <= siteLabel.length ? [label, siteLabel] : [siteLabel, label];
-  if (short.length >= 5 && long.includes(short)) return true;
+  return (short.length >= 5 && long.includes(short)) || domainCarriesName(domain, business.name);
+}
 
-  const words = (business.name || '').toLowerCase().match(/[a-z0-9]+/g)?.filter((word) => !NAME_FILLER.has(word)) || [];
-  const joined = words.slice(0, 2).join('');
-  return joined.length >= 6 && label.includes(joined);
+export function isSideInbox(email: string): boolean {
+  return SIDE_INBOX.test(email);
+}
+
+/** The business's own addresses, best one first. Addresses of other companies are left out. */
+export function rankBusinessEmails(emails: string[], business: { website?: string | null; name?: string | null }): string[] {
+  const rank = (email: string) => (isSideInbox(email) ? 2 : isOnBusinessDomain(email, business.website) ? 0 : 1);
+  return [...new Set(emails.map((email) => email.toLowerCase().trim()))]
+    .filter((email) => isPlausibleBusinessEmail(email) && emailBelongsToBusiness(email, business))
+    .map((email, order) => ({ email, order, rank: rank(email) }))
+    .sort((a, b) => a.rank - b.rank || a.order - b.order)
+    .map((entry) => entry.email);
 }

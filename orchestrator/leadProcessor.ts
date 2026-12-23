@@ -21,7 +21,7 @@ import { buildDecisionSummary } from '../lib/leadEngine/decisionSummary';
 import { getModeDefinition, DEFAULT_MODE } from '../lib/leadEngine/leadGenModes';
 import { assessClaimCorroboration, buildLeadTruthClaims, hasStaleCriticalEvidence } from '../lib/leadEngine/leadTruth';
 import { validateScoringOutput } from '../agents/drafting';
-import { researchContacts, researchDecisionMaker } from '../agents/contactStrategy';
+import { applyContactResearch, researchContacts } from '../agents/contactStrategy';
 import type { ContactResearchResult } from '../agents/contactStrategy';
 import { reconcileLeadState, reconciledLeadPatch } from './leadStateReconciler';
 import {
@@ -775,137 +775,27 @@ export async function processCandidateWork(
     // 2b. CONTACT & DECISION-MAKER RESEARCH (Prior to Buyer Intel & Scoring)
     // ----------------------------------------------------
     await ensureActive();
-    if (!raw.decisionMakerResearch) {
-      try {
-        const researchedDecisionMaker = await researchDecisionMaker(raw);
-        if (researchedDecisionMaker) {
-          raw.decisionMakerResearch = researchedDecisionMaker;
-          await updateLeadChecked(leadId, { raw });
-        }
-      } catch (error) {
-        logger.warn({ lead: raw.name, err: error instanceof Error ? error.message : String(error) }, '[BuyerIntel] Decision-maker research failed gracefully');
-      }
+    if (!raw.decisionMakerResearch && enrichment.ownerName) {
+      raw.decisionMakerResearch = { name: enrichment.ownerName, role: 'owner', confidence: 80, evidence: 'Named as the owner on the business website.', sourceUrl: raw.website, observedAt: new Date().toISOString() };
     }
-
-    raw.contactVerification = assessContactVerification(raw, enrichment);
+    const contactResearch = await researchContacts(raw, enrichment);
+    await ensureActive();
+    applyContactResearch(raw, enrichment, contactResearch);
     emitTrace({
       runId,
       leadId,
       leadName: raw.name,
       agent: 'contact_strategy',
       status: 'info',
-      message: `Researching contact routes for "${raw.name}" (official-site evidence first, paid fallbacks only when eligible).`,
-      data: { provider: 'contact_research', score: raw.prequalificationScore || 50, minimumScore: Number(process.env.CONTACT_RESEARCH_MIN_SCORE || 55) },
+      message: contactResearch.email
+        ? `Best address for "${raw.name}": ${contactResearch.email} (${contactResearch.emailStatus === 'catch_all' ? 'likely' : contactResearch.emailStatus === 'unknown' ? 'not confirmed' : contactResearch.emailStatus}).`
+        : `No email address was found for "${raw.name}".`,
+      data: { provider: 'contact_research', records: contactResearch.records.map(({ provider, status, emailStatus }) => ({ provider, status, emailStatus })) },
     });
-
-    // ----------------------------------------------------
-    // 2c. EMAIL-SEARCH PIPELINE (deep-crawl → social-bio → inferred SMTP role)
-    // Runs BEFORE the paid Hunter/Snov path so the cheaper free strategies get
-    // a chance first. Each new channel appends to contactDiscovery so the
-    // truth-claim builder records the provenance.
-    // ----------------------------------------------------
-    await ensureActive();
-    try {
-      const { runEmailSearch, enrichWithEmailSearch } = await import('../lib/leadEngine/emailSearchPipeline');
-      const emailSearch = await runEmailSearch({ raw, enrichment });
-      const newEnrichment = enrichWithEmailSearch(enrichment, emailSearch);
-      // Only update detectedEmail if the search pipeline produced a verified answer.
-      if (emailSearch.detectedEmail && emailSearch.deliverable && emailSearch.detectedEmail !== enrichment.detectedEmail) {
-        newEnrichment.detectedEmail = emailSearch.detectedEmail;
-        raw.email = emailSearch.detectedEmail;
-        // Promote contactVerification to the new email source.
-        raw.contactVerification = assessContactVerification(raw, newEnrichment);
-      }
-      enrichment.contactDiscovery = newEnrichment.contactDiscovery;
-      enrichment.detectedEmail = newEnrichment.detectedEmail;
-      emitTrace({
-        runId,
-        leadId,
-        leadName: raw.name,
-        agent: 'email_search',
-        status: emailSearch.detectedEmail ? 'completed' : 'info',
-        message: emailSearch.detectedEmail
-          ? `Email-search found ${emailSearch.detectedEmail} via ${emailSearch.provenance} (deliverable: ${emailSearch.deliverable}) in ${emailSearch.durationMs}ms`
-          : `Email-search ran for ${emailSearch.durationMs}ms without finding a verified email`,
-        data: {
-          provenance: emailSearch.provenance,
-          deliverable: emailSearch.deliverable,
-          verification: emailSearch.verification,
-          contactPagesFetched: emailSearch.contactPages?.pagesFetched || 0,
-          socialBiosScanned: emailSearch.socialBios?.platformsScanned || [],
-          patternsTested: emailSearch.inferred.tested,
-        },
-      });
-    } catch (err: any) {
-      logger.warn({ lead: raw.name, err: err?.message || String(err) }, '[LeadProcessor] email-search pipeline failed gracefully');
-    }
-    await ensureActive();
-    const persistedContactResearch = existingResumeLead?.enrichment?.contactResearch;
-    const persistedResearchEmail = [...(persistedContactResearch || [])]
-      .reverse()
-      .find((record) => typeof record.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(record.email));
-    const currentResearchEmail = enrichment.detectedEmail || persistedResearchEmail?.email || null;
-    const persistedEmailValidated = Boolean(currentResearchEmail && persistedContactResearch?.some((record) =>
-      record.email?.toLowerCase() === currentResearchEmail.toLowerCase() &&
-      record.emailStatus &&
-      record.emailStatus !== 'unknown'
-    ));
-    const reusablePersistedResearch = persistedContactResearch?.some((record) => record.status === 'completed' || Boolean(record.email) || typeof record.phoneValid === 'boolean') &&
-      (!currentResearchEmail || persistedEmailValidated);
-    const contactResearch: ContactResearchResult = reusablePersistedResearch
-      ? {
-          records: persistedContactResearch!,
-          email: enrichment.detectedEmail || persistedResearchEmail?.email || null,
-          emailStatus: persistedResearchEmail?.emailStatus || null,
-          phoneLineType: raw.contactVerification.phoneLineType || null,
-          phoneValid: raw.contactVerification.phoneValid ?? null,
-          phoneNormalized: raw.contactVerification.phoneNormalized || null,
-        }
-      : await researchContacts(raw, enrichment, raw.prequalificationScore || 50);
-    await ensureActive();
-    emitTrace({
-      runId,
-      leadId,
-      leadName: raw.name,
-      agent: 'contact_strategy',
-      status: 'info',
-      message: contactResearch.records.length
-        ? `${reusablePersistedResearch ? 'Reused persisted' : 'Contact research completed'} for "${raw.name}": ${contactResearch.records.map((record) => `${record.provider} ${record.status}`).join(', ')}.`
-        : `No additional contact provider was used for "${raw.name}".`,
-      data: { provider: 'contact_research', reusedFromCheckpoint: Boolean(reusablePersistedResearch), records: contactResearch.records.map((record) => ({ provider: record.provider, status: record.status, emailStatus: record.emailStatus, phoneValid: record.phoneValid, phoneLineType: record.phoneLineType })) },
-    });
-    if (contactResearch.records.length) {
-      enrichment.contactResearch = reusablePersistedResearch
-        ? persistedContactResearch!
-        : [...(enrichment.contactResearch || []), ...contactResearch.records];
-      // Differs only when the site had no address, or had a dead one.
-      if (contactResearch.email && contactResearch.email !== enrichment.detectedEmail) {
-        enrichment.detectedEmail = contactResearch.email;
-        const emailProvider = contactResearch.records.find((record) => record.email === contactResearch.email)?.provider || 'contact research provider';
-        enrichment.emailEvidence = [...(enrichment.emailEvidence || []), `Email discovered by ${emailProvider} for the confirmed business domain; validation status: ${contactResearch.emailStatus || 'unknown'}.`];
-        enrichment.contactDiscovery = enrichment.contactDiscovery || { emails: [], phones: [], contactPages: [], contactForms: [], whatsappLinks: [], researchedAt: new Date().toISOString() };
-        enrichment.contactDiscovery.emails.unshift({ value: contactResearch.email, kind: 'email', sourceUrl: raw.website || '', source: 'search', observedAt: new Date().toISOString(), match: 'official_domain' });
-      }
-      const providerEmail = contactResearch.emailStatus === 'valid';
-      if (providerEmail) raw.contactVerification.email = 'provider_verified';
-      if (contactResearch.emailStatus === 'invalid' || contactResearch.emailStatus === 'disposable') raw.contactVerification.email = 'invalid';
-      if (contactResearch.email) raw.contactVerification.hasUsablePath = true;
-      if (contactResearch.phoneLineType) raw.contactVerification.phoneLineType = contactResearch.phoneLineType;
-      if (contactResearch.phoneNormalized) raw.contactVerification.phoneNormalized = contactResearch.phoneNormalized;
-      if (typeof contactResearch.phoneValid === 'boolean') {
-        raw.contactVerification.phoneValid = contactResearch.phoneValid;
-        raw.contactVerification.phone = contactResearch.phoneValid ? 'provider_verified' : 'invalid';
-        raw.contactVerification.phoneReachability = contactResearch.phoneValid ? 'likely_valid' : 'unknown';
-        if (contactResearch.phoneValid) raw.contactVerification.hasUsablePath = true;
-      }
-      const providerVerifiedEmail = contactResearch.emailStatus === 'valid' || contactResearch.records.some((record) => record.email === enrichment.detectedEmail && record.emailStatus === 'valid');
-      const providerVerifiedPhone = contactResearch.phoneValid === true;
-      raw.contactVerification.hasActuallyVerifiedPath = raw.contactVerification.hasActuallyVerifiedPath || providerVerifiedEmail || providerVerifiedPhone;
-      const refreshedClaims = buildLeadTruthClaims(leadId, raw, enrichment).filter((claim) => !truthClaims.some((existing) => existing.id === claim.id));
-      if (refreshedClaims.length) {
-        truthClaims = [...truthClaims, ...refreshedClaims];
-        await db.appendTruthClaims(refreshedClaims);
-      }
+    const refreshedClaims = buildLeadTruthClaims(leadId, raw, enrichment).filter((claim) => !truthClaims.some((existing) => existing.id === claim.id));
+    if (refreshedClaims.length) {
+      truthClaims = [...truthClaims, ...refreshedClaims];
+      await db.appendTruthClaims(refreshedClaims);
       enrichment.truthClaimIds = truthClaims.map((claim) => claim.id);
     }
     await updateLeadChecked(leadId, { raw, enrichment });

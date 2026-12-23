@@ -28,6 +28,7 @@ import { testReviewComplaints } from './reviewComplaints.test';
 import { testSiteFacts } from './siteFacts.test';
 import { testWebsiteReading } from './websiteReading.test';
 import { testTrades } from './trades.test';
+import { testContactResearch } from './contactResearch.test';
 import { db } from '../server/db/database';
 
 async function runAllTests() {
@@ -50,6 +51,7 @@ async function runAllTests() {
     { name: 'Facts Read From Website Text', fn: testSiteFacts },
     { name: 'Website Reading, Emails And Phones', fn: testWebsiteReading },
     { name: 'Trades And Job Values', fn: testTrades },
+    { name: 'One Checked Address Per Lead', fn: testContactResearch },
     { name: 'SecretBox AES-256-GCM', fn: testSecretBox },
     { name: 'Meta 24-Hour Service Window Policy', fn: testServiceWindow },
     { name: 'Anti-Hallucination Grounding Validator', fn: testAntiHallucination },

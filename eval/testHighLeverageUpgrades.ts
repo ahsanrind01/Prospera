@@ -168,17 +168,16 @@ async function runHighLeverageTestSuite() {
   // -------------------------------------------------------------------------
   console.log('\n--- 3. Testing Best Contact Route Synthesis ---');
 
-  test('Best Contact Route prioritizes direct WhatsApp number when available', () => {
+  test('Best Contact Route is email even when a WhatsApp number exists', () => {
     const route = synthesizeBestContactRoute({
       phone: '+15125550199',
       whatsappNumber: '+15125550199',
       email: 'drsmith@gmail.com',
       website: 'https://austindental.com',
     });
-    assert.equal(route.channel, 'whatsapp');
-    assert.equal(route.destination, '+15125550199');
-    assert.equal(route.confidence, 'high');
-    assert.ok(route.actionPrompt.includes('Message on WhatsApp'));
+    assert.equal(route.channel, 'email');
+    assert.equal(route.destination, 'drsmith@gmail.com');
+    assert.deepEqual(route.alternativeRoutes.map((item) => item.channel), ['phone', 'whatsapp']);
   });
 
   test('Best Contact Route prioritizes official domain email over generic freemail', () => {
@@ -189,7 +188,7 @@ async function runHighLeverageTestSuite() {
     assert.equal(route.channel, 'email');
     assert.equal(route.destination, 'dr@austindental.com');
     assert.equal(route.confidence, 'high');
-    assert.ok(route.reasoning.includes('Official domain email'));
+    assert.ok(route.reasoning.includes('own domain'));
   });
 
   test('Best Contact Route falls back to direct telephone when email/whatsapp absent', () => {

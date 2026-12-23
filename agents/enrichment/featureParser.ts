@@ -1,7 +1,7 @@
 import {
   ContactDiscoveryEvidence, EmbeddedFormWidget, EnrichmentFeatureDetections, FormEndpoint, WebsiteExistenceStatus,
 } from '../../src/types';
-import { emailBelongsToBusiness, isOnBusinessDomain, isPlausibleBusinessEmail } from '../../lib/leadEngine/emailSanity';
+import { emailBelongsToBusiness, isOnBusinessDomain, isPlausibleBusinessEmail, rankBusinessEmails } from '../../lib/leadEngine/emailSanity';
 import { findPhones, normalizeE164Phone } from '../../lib/leadEngine/phone';
 import { extractWhatsAppLinksFromHtml } from '../../server/services/outreach/whatsappNormalization';
 import { isLinkHubUrl, expandLinkHub } from '../socialEnrichment/lib/linkHubExpander';
@@ -126,19 +126,6 @@ export function extractEmailsFromHtml(html: string): string[] {
     ...[...text.matchAll(/data-cfemail=["']([a-f0-9]{6,})["']|\/cdn-cgi\/l\/email-protection#([a-f0-9]{6,})/gi)].map((match) => decodeCloudflareEmail(match[1] || match[2])),
   ];
   return [...new Set(found.map((email) => email.toLowerCase().trim()))].filter(isPlausibleBusinessEmail);
-}
-
-/** Inboxes that a person reads, but not the person who buys. */
-const SIDE_INBOX = /^(?:careers?|jobs?|hr|recruit\w*|billing|accounts?|accounting|invoices?|payables?|privacy|legal|dmca|abuse|webmaster|press|media)$/;
-
-/** The business's own addresses, best one first. Addresses of other companies are left out. */
-export function rankBusinessEmails(emails: string[], business: { website?: string | null; name?: string | null }): string[] {
-  const rank = (email: string) => (SIDE_INBOX.test(email.split('@')[0]) ? 2 : isOnBusinessDomain(email, business.website) ? 0 : 1);
-  return [...new Set(emails.map((email) => email.toLowerCase().trim()))]
-    .filter((email) => isPlausibleBusinessEmail(email) && emailBelongsToBusiness(email, business))
-    .map((email, order) => ({ email, order, rank: rank(email) }))
-    .sort((a, b) => a.rank - b.rank || a.order - b.order)
-    .map((entry) => entry.email);
 }
 
 // ---- Social profiles -------------------------------------------------------------

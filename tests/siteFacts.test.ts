@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { extractEmailsFromHtml, parseFeaturesAndSignals, rankBusinessEmails } from '../agents/enrichment/featureParser';
+import { extractEmailsFromHtml, parseFeaturesAndSignals } from '../agents/enrichment/featureParser';
 import { detectSiteTools, findBookingLinks, readAdTags, readTagManagerContainer, findOwnerName } from '../agents/enrichment/lib/siteFacts';
-import { isPlausibleBusinessEmail, emailBelongsToBusiness } from '../lib/leadEngine/emailSanity';
+import { isPlausibleBusinessEmail, emailBelongsToBusiness, rankBusinessEmails } from '../lib/leadEngine/emailSanity';
 
 const page = (body: string, head = '<meta name="viewport" content="width=device-width, initial-scale=1">') =>
   `<html><head><title>Smith Tree Service</title>${head}</head><body><h1>Smith Tree Service</h1><p>We are the best and the service is great. Contact us about services.</p>${body}</body></html>`;

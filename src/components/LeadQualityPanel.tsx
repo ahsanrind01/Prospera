@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ExternalLink, Eye, MapPin, Phone, ShieldCheck } from 'lucide-react';
 import { LeadRecord } from '../types';
 import { channelLabel, humanize } from '../lib/labels';
+import { emailBelongsToBusiness } from '../../lib/leadEngine/emailSanity';
 
 interface LeadQualityPanelProps {
   lead: LeadRecord;
@@ -63,9 +64,7 @@ const Screenshot: React.FC<{ src: string; title: string; note?: string; name: st
 export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({ lead, reviewPacket }) => {
   const raw = lead.raw;
   const candidatePrimaryRoute: any = lead.contactStrategy?.primaryRoute || raw.bestContactRoute || lead.enrichment?.bestContactRoute;
-  const websiteHost = (() => { try { return raw.website ? new URL(raw.website.startsWith('http') ? raw.website : `https://${raw.website}`).hostname.replace(/^www\./i, '').toLowerCase() : ''; } catch { return ''; } })();
-  const primaryEmailHost = candidatePrimaryRoute?.channel === 'email' ? String(candidatePrimaryRoute.destination || '').split('@')[1]?.toLowerCase() : '';
-  const primaryEmailMismatch = Boolean(candidatePrimaryRoute?.channel === 'email' && websiteHost && primaryEmailHost && primaryEmailHost !== websiteHost && !primaryEmailHost.endsWith(`.${websiteHost}`));
+  const primaryEmailMismatch = Boolean(candidatePrimaryRoute?.channel === 'email' && candidatePrimaryRoute.destination && !emailBelongsToBusiness(String(candidatePrimaryRoute.destination), raw));
   const primaryEmailInvalid = Boolean(candidatePrimaryRoute?.channel === 'email' && raw.contactVerification?.email === 'invalid');
   const rejectedEmailRoute = primaryEmailMismatch || primaryEmailInvalid;
   const primaryRoute: any = rejectedEmailRoute

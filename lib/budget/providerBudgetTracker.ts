@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { logger } from '../core/logger';
 
-export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | 'lobstr' | 'places' | 'pagespeed' | 'whoisxml' | 'browserless';
+export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'quickemailverification' | 'zerobounce' | 'lobstr' | 'places' | 'pagespeed' | 'browserless';
 
 type BudgetFile = Record<string, Partial<Record<MeteredProvider, number>>>;
 
@@ -20,20 +20,13 @@ function cap(provider: MeteredProvider): number {
     firecrawl: 1000,
     serpapi: 250,
     browserless: 1000,
-    // These are optional final-mile providers. A key is still required, and
-    // the lead score gate in contactResearch.ts prevents broad usage.
     hunter: 50,
-    snov: 100,
+    quickemailverification: 3000, // 100 free checks every day
     zerobounce: 100,
-    twilio: 100,
-    veriphone: 1000,
     lobstr: 100,
-    // New signal-harvest external providers. Ceilings are monthly call counts
-    // sized conservatively so the free allowances (Places 1,000 calls a month, PSI free tier,
-    // WhoisXML free tier) cannot be overrun. Override with *_MONTHLY_CREDIT_CAP.
+    // Free calls per month. Override any of these with <PROVIDER>_MONTHLY_CREDIT_CAP.
     places: 1000,
     pagespeed: 10000,
-    whoisxml: 500,
   };
   const envName = `${provider.toUpperCase()}_MONTHLY_CREDIT_CAP`;
   const parsed = Number(process.env[envName]);
@@ -75,26 +68,21 @@ export function isProviderConfigured(provider: MeteredProvider): boolean {
     return keys.some((k) => isUsableToken(process.env[k]));
   }
 
-  // These need two values; one alone cannot make a request.
   const has = (...names: string[]) => names.some((name) => isUsableToken(process.env[name]));
-  if (provider === 'snov') return has('SNOV_API_USER_ID', 'SNOV_API_KEY') && has('SNOV_API_SECRET', 'SNOV_USER_SECRET');
-  if (provider === 'twilio') return has('TWILIO_ACCOUNT_SID') && has('TWILIO_AUTH_TOKEN');
   if (provider === 'pagespeed') return has('PAGESPEED_API_KEY') || (process.env.PAGESPEED_INSIGHTS_ENABLED === 'true' && has('PAGESPEED_INSIGHTS_API_KEY'));
 
-  const envMap: Record<Exclude<MeteredProvider, 'browserless' | 'snov' | 'twilio' | 'pagespeed'>, string[]> = {
+  const envMap: Record<Exclude<MeteredProvider, 'browserless' | 'pagespeed'>, string[]> = {
     tavily: ['TAVILY_API_KEY'],
     firecrawl: ['FIRECRAWL_API_KEY'],
     serpapi: ['SERPAPI_KEY', 'SERPAPI_API_KEY'],
     hunter: ['HUNTER_API_KEY'],
+    quickemailverification: ['QUICKEMAILVERIFICATION_API_KEY'],
     zerobounce: ['ZEROBOUNCE_API_KEY'],
-    veriphone: ['VERIPHONE_API_KEY'],
     lobstr: ['LOBSTR_API_KEY'],
     places: ['GOOGLE_PLACES_API_KEY', 'GOOGLE_MAPS_API_KEY'],
-    whoisxml: ['WHOISXML_API_KEY'],
   };
 
-  const keys = (envMap as any)[provider] || [];
-  return keys.some((k: string) => isUsableToken(process.env[k]));
+  return has(...envMap[provider]);
 }
 
 export function getProviderUsage(provider: MeteredProvider): number {
@@ -109,13 +97,10 @@ export function getProviderBudgetSnapshot(includeAll = false) {
     'browserless',
     'pagespeed',
     'hunter',
-    'snov',
+    'quickemailverification',
     'zerobounce',
-    'twilio',
-    'veriphone',
     'lobstr',
     'places',
-    'whoisxml',
   ];
 
   // In testing or when explicit, include all. In standard usage, filter out unconfigured phantom providers.

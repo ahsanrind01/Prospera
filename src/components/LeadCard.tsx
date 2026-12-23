@@ -82,20 +82,25 @@ const needsManualCheck = (lead: LeadRecord) =>
   );
 
 const emailSourceChip = (lead: LeadRecord) => {
-  const emails = lead.enrichment?.contactDiscovery?.emails || [];
-  if ((lead.raw.discoverySources || []).includes('apify_contact_email')) {
-    return <Chip tone={GOOD} title="The business published this address on Google, so replies are more likely">Email from Google profile</Chip>;
+  const address = lead.enrichment?.detectedEmail?.toLowerCase();
+  // Older leads used other names for the same places.
+  const source: string | undefined = lead.enrichment?.contactDiscovery?.emails?.find((email) => email.value.toLowerCase() === address)?.source;
+  if (!source) return null;
+  if (lead.raw.contactVerification?.email === 'invalid') return <Chip tone={PROBLEM} title="The mail server says this address does not exist">Dead email</Chip>;
+  switch (source) {
+    case 'official_site': case 'json_ld': case 'link_hub': case 'directory': case 'prospera_deep_crawl':
+      return <Chip tone={GOOD} title="The business publishes this address itself">Email from website</Chip>;
+    case 'social_bio': case 'prospera_social_bio':
+      return <Chip tone={INFO} title="Found in the business's public social profile">Email from social profile</Chip>;
+    case 'web_search': case 'search':
+      return <Chip tone={INFO} title="Found on another page about this business">Email found online</Chip>;
+    case 'hunter':
+      return <Chip tone={INFO} title="Hunter lists this address for their website">Email from Hunter</Chip>;
+    case 'prospera_inference':
+      return <Chip tone={NOTICE} title="A usual inbox name that the email checker confirmed. The business does not publish it">Guessed email</Chip>;
+    default:
+      return null;
   }
-  if (emails.some((email) => email.source === 'prospera_deep_crawl')) {
-    return <Chip tone={GOOD} title="Found on the business's own contact page">Email from website</Chip>;
-  }
-  if (emails.some((email) => email.source === 'prospera_social_bio')) {
-    return <Chip tone={INFO} title="Found in a public social profile">Email from social profile</Chip>;
-  }
-  if (emails.some((email) => email.source === 'prospera_inference')) {
-    return <Chip tone={NOTICE} title="Guessed from a common pattern such as info@. The business never published it, so replies are less likely">Guessed email</Chip>;
-  }
-  return null;
 };
 
 export interface LeadCardProps {

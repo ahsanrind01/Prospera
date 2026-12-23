@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mapZeroBounceStatus, pickHunterEmail, researchContacts } from '../agents/contactStrategy/lib/contactResearch';
+import { pickHunterEmail, researchContacts } from '../agents/contactStrategy/lib/contactResearch';
+import { mapQuickEmailStatus, mapZeroBounceStatus } from '../agents/contactStrategy/lib/emailCheck';
 import { captureBrowserlessScreenshot } from '../lib/budget/browserlessClient';
 import { googleMapsContactInput } from '../lib/budget/apifyClient';
 import { resetProviderCircuits } from '../lib/budget/providerCircuitBreaker';
@@ -24,7 +25,7 @@ export async function testProviderCalls() {
   const lead = (name: string, extra: object = {}): any => ({ placeId: name, name, city: 'Austin', website: `https://${name}-${tag}.com`, prequalificationScore: 80, ...extra });
 
   try {
-    for (const key of Object.keys(process.env)) if (/^(BROWSERLESS|HUNTER|SNOV|ZEROBOUNCE|VERIPHONE|TWILIO|TAVILY|FIRECRAWL|SERPAPI|APIFY_(ENABLE|DISABLE))/.test(key)) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (/^(BROWSERLESS|HUNTER|QUICKEMAIL|ZEROBOUNCE|TAVILY|FIRECRAWL|SERPAPI|APIFY_(ENABLE|DISABLE))/.test(key)) delete process.env[key];
     resetProviderCircuits();
 
     // Email check results. info@ is a normal, usable address for a local business.
@@ -34,6 +35,10 @@ export async function testProviderCalls() {
     assert.equal(mapZeroBounceStatus('do_not_mail', 'disposable'), 'disposable');
     assert.equal(mapZeroBounceStatus('spamtrap', ''), 'invalid');
     assert.equal(mapZeroBounceStatus('unknown', 'timeout_exceeded'), 'unknown');
+    // QuickEmailVerification writes yes and no as text.
+    assert.equal(mapQuickEmailStatus({ result: 'valid', accept_all: 'false', disposable: 'false' }), 'valid');
+    assert.equal(mapQuickEmailStatus({ result: 'valid', accept_all: 'true', disposable: 'false' }), 'catch_all');
+    assert.equal(mapQuickEmailStatus({ result: 'invalid', disposable: 'true' }), 'disposable');
 
     // The owner first, then the shared inbox, then anyone else; never another domain.
     const emails = [
@@ -46,43 +51,20 @@ export async function testProviderCalls() {
     assert.equal(pickHunterEmail(emails, 'acme.com')?.status, 'valid');
     assert.equal(pickHunterEmail(emails.slice(0, 3), 'acme.com')?.email, 'info@acme.com');
 
-    // Hunter goes before Snov, and an address Hunter already checked is not paid for twice.
-    process.env.HUNTER_API_KEY = 'h'; process.env.SNOV_API_USER_ID = 's'; process.env.SNOV_API_SECRET = 's'; process.env.ZEROBOUNCE_API_KEY = 'z';
-    const acme = lead('acme');
-    respondWith(() => json({ data: { emails: [{ value: `sam@acme-${tag}.com`, type: 'personal', confidence: 95, position: 'Owner', verification: { status: 'valid' } }] } }));
-    let result = await researchContacts(acme, {} as any, 80);
-    assert.deepEqual(hosts(), ['api.hunter.io']);
-    assert.equal(result.emailStatus, 'valid');
-
-    // A dead address from the website is replaced instead of being mailed.
-    const beta = lead('beta');
-    respondWith((url) => url.hostname === 'api.zerobounce.net'
-      ? json(url.searchParams.get('email')!.startsWith('old@') ? { status: 'invalid', sub_status: 'mailbox_not_found' } : { status: 'do_not_mail', sub_status: 'role_based' })
-      : json({ data: { emails: [{ value: `info@beta-${tag}.com`, type: 'generic', confidence: 90 }] } }));
-    result = await researchContacts(beta, { detectedEmail: `old@beta-${tag}.com` } as any, 80);
-    assert.equal(result.email, `info@beta-${tag}.com`);
-    assert.equal(result.emailStatus, 'valid');
-
     // A Facebook page is not the business's own mail domain.
+    const mailServerExists = async () => true;
+    process.env.HUNTER_API_KEY = 'h'; process.env.ZEROBOUNCE_API_KEY = 'z';
     respondWith(() => json({ data: { emails: [] } }));
-    await researchContacts(lead('gamma', { website: `https://www.facebook.com/gamma${tag}` }), {} as any, 80);
-    assert.ok(!calls.some((call) => call.url.hostname === 'api.hunter.io'));
+    await researchContacts(lead('gamma', { website: `https://www.facebook.com/gamma${tag}` }), {} as any, mailServerExists);
+    assert.ok(!hosts().includes('api.hunter.io'));
 
     // Out-of-credit answers arrive as HTTP 200; they must not read as "checked".
     resetProviderCircuits();
     respondWith(() => json({ error: 'Invalid API key or your account ran out of credits' }));
-    result = await researchContacts(lead('delta'), { detectedEmail: `info@delta-${tag}.com` } as any, 80);
-    assert.equal(result.records.find((record) => record.provider === 'zerobounce')?.status, 'failed');
-
-    // One phone check is enough when it gives a clear answer.
+    const unchecked = await researchContacts(lead('delta'), { detectedEmail: `info@delta-${tag}.com` } as any, mailServerExists);
+    assert.equal(unchecked.records.find((record) => record.provider === 'zerobounce')?.status, 'failed');
+    assert.equal(unchecked.emailStatus, 'unknown');
     resetProviderCircuits();
-    process.env.VERIPHONE_API_KEY = 'v'; process.env.TWILIO_ACCOUNT_SID = 't'; process.env.TWILIO_AUTH_TOKEN = 't';
-    delete process.env.HUNTER_API_KEY; delete process.env.SNOV_API_USER_ID; delete process.env.ZEROBOUNCE_API_KEY;
-    const digits = String(Date.now()).slice(-7);
-    respondWith(() => json({ status: 'success', phone_valid: true, phone_type: 'mobile', e164: `+1512${digits}` }));
-    result = await researchContacts(lead('epsilon', { phone: `+1512${digits}` }), {} as any, 80);
-    assert.deepEqual(hosts(), ['api.veriphone.io']);
-    assert.equal(result.phoneLineType, 'mobile');
 
     // Browserless: current address, only fields its API accepts.
     process.env.BROWSERLESS_API_KEY = 'b'; process.env.BROWSERLESS_NAME2_API_TOKEN = 'c';

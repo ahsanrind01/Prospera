@@ -1,51 +1,34 @@
+import { readPhone } from '../../../lib/leadEngine/phone';
 import { EnrichmentOutput, RawLeadData, ContactVerification, ContactVerificationStatus } from '../../../src/types';
 
-/** Deliberately does not call external verification services or claim deliverability. */
+const lastDigits = (value: string) => value.replace(/\D/g, '').slice(-9);
+
+/** What is known about each contact path without asking anyone. It never claims that a message will arrive. */
 export function assessContactVerification(lead: RawLeadData, enrichment?: EnrichmentOutput): ContactVerification {
-  const phoneRaw = lead.phone || '';
-  const phoneDigits = phoneRaw.replace(/\D/g, '');
-  const location = `${lead.city || ''} ${lead.address || ''}`.toLowerCase();
-  const countryCode: string | null = /pakistan|islamabad|lahore|karachi|rawalpindi/.test(location) ? '92'
-    : /united arab emirates|dubai|abu dhabi/.test(location) ? '971'
-      : /united kingdom|london|england|scotland|wales/.test(location) ? '44'
-        : /india|delhi|mumbai|bangalore/.test(location) ? '91'
-          : /united states|usa|canada|new york|california|texas|florida/.test(location) ? '1'
-            : null;
-  const normalizedPhone = phoneDigits
-    ? phoneRaw.trim().startsWith('+')
-      ? `+${phoneDigits}`
-      : countryCode && (phoneDigits.startsWith(countryCode) || countryCode !== null)
-        ? `+${countryCode}${phoneDigits.startsWith(countryCode) ? '' : phoneDigits.replace(/^0+/, '')}`
-        : null
-    : null;
-  const phone: ContactVerificationStatus = phoneDigits.length >= 7 ? 'syntactically_valid' : 'missing';
-  const emailValue = enrichment?.detectedEmail || '';
-  const email: ContactVerificationStatus = emailValue && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue) ? 'syntactically_valid' : 'missing';
-  const whatsapp: ContactVerificationStatus = enrichment?.contactDiscovery?.whatsappLinks?.length || enrichment?.detectedFeatures?.hasWhatsAppCta ? 'present_unverified' : 'missing';
-  const discoveredPhoneDigits = (enrichment?.contactDiscovery?.phones || []).map((item) => item.value.replace(/\D/g, ''));
-  const entityMatch = phone !== 'missing'
-    ? discoveredPhoneDigits.some((value) => value === phoneDigits || value.endsWith(phoneDigits.slice(-7)) || phoneDigits.endsWith(value.slice(-7))) ? 'matched' : 'partial'
-    : email !== 'missing' && enrichment?.contactDiscovery?.emails?.some((item) => item.value.toLowerCase() === emailValue.toLowerCase()) ? 'matched' : 'unknown';
-  const hasContactForm = Boolean(enrichment?.contactDiscovery?.contactForms?.length);
-  // No operator verification source is currently wired into discovery, so this
-  // must remain false until an explicit human/provider verification is recorded.
-  const hasActuallyVerifiedPath = false;
+  const contacts = enrichment?.contactDiscovery;
+  const number = readPhone(lead.phone, [lead.address, lead.city, lead.country].filter(Boolean).join(', '));
+  const phone: ContactVerificationStatus = number?.valid ? 'syntactically_valid' : lead.phone?.trim() ? 'invalid' : 'missing';
+  const address = enrichment?.detectedEmail?.toLowerCase() || '';
+  const email: ContactVerificationStatus = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) ? 'syntactically_valid' : 'missing';
+  const whatsapp: ContactVerificationStatus = contacts?.whatsappLinks?.length || enrichment?.detectedFeatures?.hasWhatsAppCta ? 'present_unverified' : 'missing';
+  const published = contacts?.emails?.find((item) => item.value.toLowerCase() === address);
+  const phoneOnSite = Boolean(number) && Boolean(contacts?.phones?.some((item) => lastDigits(item.value) === lastDigits(number!.e164)));
+  const paths = [
+    phone === 'syntactically_valid' && 'phone', email !== 'missing' && 'email',
+    whatsapp !== 'missing' && 'WhatsApp link', contacts?.contactForms?.length && 'contact form',
+  ].filter(Boolean);
   return {
     phone,
     email,
     whatsapp,
-    hasUsablePath: phone !== 'missing' || email !== 'missing' || whatsapp !== 'missing' || hasContactForm,
-    hasActuallyVerifiedPath,
-    phoneNormalized: normalizedPhone,
-    phoneCountry: countryCode,
-    phoneLineType: 'unknown',
-    phoneValid: null,
-    phoneReachability: 'unknown',
-    emailDomain: emailValue ? emailValue.split('@')[1].toLowerCase() : null,
-    emailSource: enrichment?.contactDiscovery?.emails?.find((item) => item.value.toLowerCase() === emailValue.toLowerCase())?.sourceUrl || null,
-    entityMatch,
-    reason: phone !== 'missing' || email !== 'missing' || whatsapp !== 'missing' || hasContactForm
-      ? `Contact path found (${[phone !== 'missing' ? 'phone' : '', email !== 'missing' ? 'email' : '', whatsapp !== 'missing' ? 'WhatsApp link' : '', hasContactForm ? 'contact form' : ''].filter(Boolean).join(', ')}), but deliverability has not been independently verified.`
-      : 'No usable contact path was detected.',
+    hasUsablePath: paths.length > 0,
+    hasActuallyVerifiedPath: false,
+    phoneNormalized: number?.valid ? number.e164 : null,
+    phoneLineType: number?.lineType || 'unknown',
+    phoneValid: number ? number.valid : null,
+    emailDomain: address.split('@')[1] || null,
+    emailSource: published?.sourceUrl || null,
+    entityMatch: phoneOnSite ? 'matched' : phone === 'syntactically_valid' ? 'partial' : published ? 'matched' : 'unknown',
+    reason: paths.length ? `Found: ${paths.join(', ')}. Whether a message arrives was not tested here.` : 'No usable contact path was found.',
   };
 }

@@ -8,8 +8,10 @@ import {
 } from '../../../src/types';
 import { determineContactabilityRung } from '../../../lib/leadEngine/fourDimensionRouter';
 import { annotateContactRouteForSalesRep } from '../../../lib/leadEngine/salesRepEmailFilter';
+import { emailBelongsToBusiness } from '../../../lib/leadEngine/emailSanity';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const AGENT_TRADES = /real estate|estate agent|realtor|insurance|mortgage/i;
 
 function now(): string { return new Date().toISOString(); }
 
@@ -29,23 +31,13 @@ export function buildContactRoutes(raw: RawLeadData, enrichment?: EnrichmentOutp
   const email = enrichment?.detectedEmail || raw.email;
   const emailStatus = raw.contactVerification?.email;
   // Invalid provider results remain evidence, never actionable routes.
-  if (email && EMAIL_RE.test(email) && emailStatus !== 'invalid') {
-    let emailMatchesWebsite = true;
-    if (raw.website) {
-      try {
-        const websiteHost = new URL(raw.website.startsWith('http') ? raw.website : `https://${raw.website}`).hostname.replace(/^www\./i, '').toLowerCase();
-        const emailHost = email.split('@')[1]?.toLowerCase() || '';
-        const free = /^(gmail|yahoo|hotmail|outlook|icloud|aol|mail|zoho|protonmail)\.com$/.test(emailHost);
-        emailMatchesWebsite = free || emailHost === websiteHost || emailHost.endsWith(`.${websiteHost}`);
-      } catch { emailMatchesWebsite = false; }
-    }
-    if (!emailMatchesWebsite) {
-      // Preserve the observation in enrichment/contact evidence, but never
-      // promote a different-company inbox into a contact route.
-    } else {
-      const verified = raw.contactVerification?.email === 'provider_verified' || raw.contactVerification?.email === 'operator_verified';
-      addRoute(routes, annotateContactRouteForSalesRep({ type: 'email', value: email, confidence: verified ? 'verified' : 'likely', source: enrichment?.contactDiscovery?.emails?.[0]?.source || raw.contactVerification?.emailSource || 'public_business_data', lastCheckedAt: observedAt, targetRole: null, permissionBasis: 'public_business_route', verificationCostUsd: null }));
-    }
+  // Another company's inbox stays visible as evidence but is never a route either.
+  if (email && EMAIL_RE.test(email) && emailStatus !== 'invalid' && emailBelongsToBusiness(email, raw)) {
+    const verified = emailStatus === 'provider_verified' || emailStatus === 'operator_verified';
+    const source = enrichment?.contactDiscovery?.emails?.find((item) => item.value.toLowerCase() === email.toLowerCase())?.source || 'public_business_data';
+    const route: ContactRoute = { type: 'email', value: email, confidence: verified ? 'verified' : 'likely', source, lastCheckedAt: observedAt, targetRole: null, permissionBasis: 'public_business_route', verificationCostUsd: null };
+    // An agent's inbox at a brokerage is not the brokerage. Anywhere else a personal name is the owner.
+    addRoute(routes, AGENT_TRADES.test(raw.category || '') ? annotateContactRouteForSalesRep(route) : route);
   }
   const forms = enrichment?.contactDiscovery?.contactForms || [];
   for (const form of forms) addRoute(routes, { type: 'contact_form', value: form, confidence: 'likely', source: 'official_site', lastCheckedAt: observedAt, targetRole: 'operations or practice manager', permissionBasis: 'public_business_route', verificationCostUsd: null });

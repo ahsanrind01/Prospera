@@ -1,6 +1,8 @@
-import { BestContactRoute, RawLeadData, SocialProfile, ContactDiscoveryEvidence } from '../../../src/types';
+import { BestContactRoute, SocialProfile, ContactDiscoveryEvidence, EnrichmentOutput, RawLeadData } from '../../../src/types';
+import { emailBelongsToBusiness, isOnBusinessDomain } from '../../../lib/leadEngine/emailSanity';
 
 interface ContactSynthesisInput {
+  name?: string | null;
   phone?: string | null;
   email?: string | null;
   website?: string | null;
@@ -19,21 +21,25 @@ interface ContactSynthesisInput {
 
 type UsableRouteChannel = Exclude<BestContactRoute['channel'], 'none'>;
 
-const FREEMAIL_DOMAINS = new Set([
-  'gmail.com',
-  'yahoo.com',
-  'hotmail.com',
-  'outlook.com',
-  'icloud.com',
-  'aol.com',
-  'mail.com',
-  'zoho.com',
-  'protonmail.com',
-]);
+/** The best route from everything known about a lead right now. */
+export function bestContactRouteFor(lead: RawLeadData, found: Pick<EnrichmentOutput, 'detectedEmail' | 'contactDiscovery'>): BestContactRoute {
+  const phones = found.contactDiscovery?.phones || [];
+  return synthesizeBestContactRoute({
+    name: lead.name,
+    website: lead.website,
+    email: found.detectedEmail || lead.email,
+    phone: lead.phone || phones[0]?.value,
+    whatsappNumber: phones.find((item) => item.viaWhatsApp)?.value,
+    socialProfile: lead.socialProfile,
+    socialProfiles: lead.socialProfiles,
+    contactDiscovery: found.contactDiscovery,
+  });
+}
 
 /**
- * Synthesizes all discovered contact channels into a single ranked "Best Contact Route"
- * with an actionable prompt, confidence rating, 1-line rationale, and alternative routes.
+ * Ranks every way to reach the business and picks one. Email comes first: it is
+ * the channel used for first contact. WhatsApp comes last, because writing there
+ * without permission breaks its rules.
  */
 export function synthesizeBestContactRoute(input: ContactSynthesisInput): BestContactRoute {
   const routes: Array<{
@@ -59,12 +65,6 @@ export function synthesizeBestContactRoute(input: ContactSynthesisInput): BestCo
     (kind ? [...(input.contactDiscovery?.phones || []), ...(input.contactDiscovery?.emails || [])]
       .filter((e) => e.kind === kind) : [...(input.contactDiscovery?.phones || []), ...(input.contactDiscovery?.emails || [])])
       .find((e) => e.value.trim().toLowerCase() === value.trim().toLowerCase());
-
-  const officialHostMatch = (value: string): boolean => {
-    if (!websiteHost) return false;
-    const domain = value.split('@').pop()?.toLowerCase().trim() || '';
-    return domain === websiteHost || domain.endsWith(`.${websiteHost}`);
-  };
 
   const officialUrl = (value: string): boolean => {
     if (!websiteHost) return false;
@@ -95,52 +95,25 @@ export function synthesizeBestContactRoute(input: ContactSynthesisInput): BestCo
       reasoning: verifiedOwnership
         ? 'WhatsApp route is directly supported by business-matched evidence.'
         : 'WhatsApp link or number was observed, but business ownership was not independently confirmed.',
-      priorityScore: verifiedOwnership ? 95 : 45,
+      priorityScore: verifiedOwnership ? 40 : 30,
     });
   }
 
-  // 2. Email Channels (Domain vs Freemail)
-  const discoveredEmails = [
-    input.email,
-    ...(input.contactDiscovery?.emails || []).map((e) => e.value),
-  ].filter((e): e is string => typeof e === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.trim()));
-
-  const uniqueEmails = Array.from(new Set(discoveredEmails.map((e) => e.toLowerCase())));
-
-  for (const email of uniqueEmails) {
-    const emailDomain = email.split('@')[1] || '';
-    const emailEvidence = evidenceFor(email, 'email');
-    const isDomainEmail = officialHostMatch(email);
-    const isFreemail = FREEMAIL_DOMAINS.has(emailDomain);
-
-    if (isDomainEmail) {
-      routes.push({
-        channel: 'email',
-        destination: email,
-        actionPrompt: `Email ${email} with structured pitch`,
-        confidence: (emailEvidence?.match === 'official_domain' || (!emailEvidence && input.email === email && isDomainEmail)) ? 'high' : 'medium',
-        reasoning: `Official domain email (${email}) directly attached to the business website.`,
-        priorityScore: 90,
-      });
-    } else if (!isFreemail && !websiteHost) {
-      routes.push({
-        channel: 'email',
-        destination: email,
-        actionPrompt: `Email ${email}`,
-        confidence: 'medium',
-        reasoning: `Business inbox (${email}) discovered during website and directory audit; website domain was not available for comparison.`,
-        priorityScore: 80,
-      });
-    } else {
-      routes.push({
-        channel: 'email',
-        destination: email,
-        actionPrompt: `Email ${email}`,
-        confidence: 'medium',
-        reasoning: `Public contact email (${email}) found on web profile.`,
-        priorityScore: 70,
-      });
-    }
+  // 2. Email. The address of another company is not a way to reach this one.
+  const discoveredEmails = [input.email, ...(input.contactDiscovery?.emails || []).map((item) => item.value)]
+    .filter((value): value is string => typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()))
+    .map((value) => value.trim().toLowerCase());
+  for (const email of new Set(discoveredEmails)) {
+    if (!emailBelongsToBusiness(email, input)) continue;
+    const onDomain = isOnBusinessDomain(email, input.website);
+    routes.push({
+      channel: 'email',
+      destination: email,
+      actionPrompt: `Email ${email}`,
+      confidence: onDomain ? 'high' : 'medium',
+      reasoning: onDomain ? `${email} is on the business's own domain.` : `${email} is a mailbox the business published.`,
+      priorityScore: onDomain ? 95 : 90,
+    });
   }
 
   // 3. Direct Phone Number
@@ -159,7 +132,7 @@ export function synthesizeBestContactRoute(input: ContactSynthesisInput): BestCo
       reasoning: phoneMatched
         ? `Direct telephone line (${phone}) is supported by business-matched evidence.`
         : `Telephone (${phone}) was observed, but primary-source ownership is not confirmed.`,
-      priorityScore: phoneMatched ? 85 : 55,
+      priorityScore: phoneMatched ? 70 : 55,
     });
   }
 
@@ -178,7 +151,7 @@ export function synthesizeBestContactRoute(input: ContactSynthesisInput): BestCo
         actionPrompt: `Send direct message on Instagram to @${sp.handle.replace(/^@/, '')}`,
         confidence: isMatched ? 'medium' : 'low',
         reasoning: `Active Instagram profile (@${sp.handle}) with direct direct-message inbox.`,
-        priorityScore: isMatched ? 65 : 45,
+        priorityScore: isMatched ? 60 : 45,
       });
     } else if (sp.platform === 'facebook' && sp.handle) {
       routes.push({
@@ -187,7 +160,7 @@ export function synthesizeBestContactRoute(input: ContactSynthesisInput): BestCo
         actionPrompt: `Message via Facebook Page ${sp.handle}`,
         confidence: 'medium',
         reasoning: `Official Facebook page with messenger inbox.`,
-        priorityScore: 60,
+        priorityScore: 58,
       });
     }
   }
@@ -201,7 +174,7 @@ export function synthesizeBestContactRoute(input: ContactSynthesisInput): BestCo
       actionPrompt: `Submit pitch via website contact form at ${contactPage}`,
       confidence: 'medium',
       reasoning: 'Website contact form available as fallback communication route.',
-      priorityScore: 50,
+      priorityScore: 80,
     });
   }
 

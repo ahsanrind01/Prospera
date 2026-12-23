@@ -32,6 +32,7 @@ import { LeadQualityPanel } from './LeadQualityPanel';
 import { LeadReviewBreakdown } from './LeadReviewBreakdown';
 import { LeadDetailErrorBoundary } from './LeadDetailErrorBoundary';
 import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
+import { emailBelongsToBusiness } from '../../lib/leadEngine/emailSanity';
 import {
   approvalBlocker,
   channelLabel,
@@ -80,6 +81,10 @@ const firstOutcome = (lead: LeadRecord): SalesOutcomeStatus => {
   const allowed = allowedOutcomes(lead);
   const saved = lead.salesOutcome?.status;
   return saved && allowed.includes(saved) ? saved : allowed[0] || 'contacted';
+};
+
+const CONTACT_SERVICE_NAMES: Record<string, string> = {
+  dns: 'Mail server test', quickemailverification: 'QuickEmailVerification', zerobounce: 'ZeroBounce', serpapi: 'SerpAPI', duckduckgo: 'DuckDuckGo',
 };
 
 function hasColdEmailRouteForUi(lead: LeadRecord): boolean {
@@ -620,8 +625,7 @@ const LeadDetailDialog: React.FC<
   const registryConflict = companiesHouse?.companyStatus === 'dissolved' || companiesHouse?.companyStatus === 'liquidation' || companiesHouse?.companyStatus === 'receivership';
   const observedEmail = lead.enrichment?.detectedEmail || lead.raw?.email || null;
   const websiteHost = (() => { try { return lead.raw?.website ? new URL(lead.raw.website.startsWith('http') ? lead.raw.website : `https://${lead.raw.website}`).hostname.replace(/^www\./i, '').toLowerCase() : ''; } catch { return ''; } })();
-  const observedEmailHost = observedEmail?.split('@')[1]?.toLowerCase() || '';
-  const emailDomainMismatch = Boolean(observedEmail && websiteHost && observedEmailHost && observedEmailHost !== websiteHost && !observedEmailHost.endsWith(`.${websiteHost}`));
+  const emailDomainMismatch = Boolean(observedEmail && !emailBelongsToBusiness(observedEmail, lead.raw));
   const hasDisagreement = lead.arbiter && !lead.arbiter.agrees;
   const isSynthetic = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
   const industryProfile = getIndustryProfile(lead.raw?.category || lead.scoring?.industryProfile || '');
@@ -2102,21 +2106,18 @@ const LeadDetailDialog: React.FC<
                     {contactResearch.map((record, index) => (
                       <div key={`${record.provider}-${record.observedAt}-${index}`} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 text-[12px]">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] capitalize">{record.provider === 'zerobounce' ? 'ZeroBounce' : record.provider === 'twilio' ? 'Twilio Lookup' : record.provider === 'veriphone' ? 'Veriphone' : record.provider}</span>
+                          <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] capitalize">{CONTACT_SERVICE_NAMES[record.provider] || record.provider}</span>
                           <span className={`rounded-full px-2 py-0.5 capitalize ${record.status === 'completed' ? 'bg-[#E9F0E9] text-[#3F5A45] dark:bg-[rgba(46,160,67,0.16)] dark:text-[#7ee787]' : record.status === 'failed' ? 'bg-[#F5E9E5] text-[#8A4B3C] dark:bg-[rgba(248,81,73,0.12)] dark:text-[#ffaba5]' : 'bg-[#FFF8E8] text-[#8A6427] dark:bg-[rgba(210,153,34,0.12)] dark:text-[#f2cc60]'}`}>{humanize(record.status)}</span>
                         </div>
                         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[#58524A] dark:text-[#c9d1d9]">
                           {record.email && <span>Email: <strong>{record.email}</strong> · {humanize(record.emailStatus || 'not checked').toLowerCase()}</span>}
-                          {record.phoneNormalized && <span>Phone: <strong>{record.phoneNormalized}</strong></span>}
-                          {record.phoneValid != null && <span>Number: <strong>{record.phoneValid ? 'valid' : 'not valid'}</strong></span>}
-                          {record.phoneLineType && <span>Line: <strong className="">{humanize(record.phoneLineType)}</strong></span>}
                         </div>
                         {record.evidence?.length > 0 && <p className="mt-1.5 text-[#736B60] dark:text-[#8b949e]">{record.evidence.join(' ')}</p>}
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">No extra check was paid for. The details come from public pages.</p>
+                  <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">No address has been checked yet. The details come from public pages.</p>
                 )}
 
                 {contactDiscovery && (contactDiscovery.emails?.length > 0 || contactDiscovery.phones?.length > 0 || contactDiscovery.contactPages?.length > 0 || contactDiscovery.contactForms?.length > 0 || contactDiscovery.whatsappLinks?.length > 0) && (
