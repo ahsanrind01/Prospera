@@ -71,11 +71,11 @@ async function runComprehensiveSpecPhaseTests() {
   assert(unreachableTheme !== undefined, 'customer_reported_unreachable theme must be detected');
   assert.equal(unreachableTheme.count, 2, 'Must match exactly the 2 negative reviews, excluding the positive review');
   assert(unreachableTheme.quotes && unreachableTheme.quotes.length === 2, 'Quote-level evidence must be captured');
-  assert.equal(unreachableTheme.quotes[0].reviewId, 'rev_unreachable_1');
+  assert(unreachableTheme.quotes.some((quote) => quote.reviewId === 'rev_unreachable_1'));
 
   // Hook generation
   const hook = synthesizePersonalizedOutreachHook(reviewIntel, 'Premier Dental Clinic');
-  assert(hook !== undefined && hook.includes('difficulty reaching Premier Dental Clinic by phone'));
+  assert(hook !== undefined && hook.includes('hard to reach Premier Dental Clinic'));
   console.log('✅ Phase 2: customer_reported_unreachable extracted with quotes and positive sentiment safeguard.\n');
 
   // --------------------------------------------------------------------------
@@ -273,7 +273,7 @@ async function runComprehensiveSpecPhaseTests() {
 
   assert.equal(nurtureRouting.disposition, 'nurture');
   assert.equal(nurtureRouting.priority, 'P4');
-  assert.equal(nurtureRouting.contactability, 'C0');
+  assert.equal(nurtureRouting.contactability, 'C2');
   assert(nurtureRouting.nurtureReason !== null);
   console.log('✅ Phase 5: Four-dimension model correctly evaluates HOT, WARM, NURTURE, and REJECT.\n');
 

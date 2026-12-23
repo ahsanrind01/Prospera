@@ -1,4 +1,4 @@
-import { CohortBenchmark, EnrichmentOutput, HarvestedSignal, PublicReviewSnippet } from '../../src/types';
+import { CohortBenchmark, EnrichmentOutput, HarvestedSignal, PublicReviewSnippet, ReviewQuoteEvidence } from '../../src/types';
 import { PlaceVerification } from './types';
 import { hasActionableDirectionalReviewEvidence, hasSufficientReviewEvidence } from '../../server/services/reviews/reviewIntelligence';
 import { ageDaysFromTimestamp, freshnessForAgeDays } from './recency';
@@ -87,13 +87,10 @@ export function detectReviewSignals(input: ReviewSignalInput): HarvestedSignal[]
   // longer grace window because reputation problems persist.
   const daysSinceNewest = deriveDaysSinceLastReview(input);
   const reviewFreshness = freshnessForAgeDays(daysSinceNewest, { graceDays: 120, decayDays: 540 });
-  // Freshness for a theme keyed off its newest quote when available.
-  const themeFreshness = (quotes?: Array<{ observedAt?: string; rating?: number }>, snippets?: PublicReviewSnippet[]): number => {
-    const ages = (snippets || [])
-      .map((snippet) => ageDaysFromTimestamp(snippet.publishedAt))
-      .filter((value): value is number => value !== null);
-    if (ages.length === 0) return reviewFreshness;
-    return freshnessForAgeDays(Math.min(...ages), { graceDays: 120, decayDays: 540 });
+  // A complaint is as old as the review that states it, not as the newest review.
+  const complaintFreshness = (quotes: ReviewQuoteEvidence[] = []): number => {
+    const ages = quotes.map((quote) => ageDaysFromTimestamp(quote.publishedAt)).filter((age): age is number => age !== null);
+    return ages.length ? freshnessForAgeDays(Math.min(...ages), { graceDays: 120, decayDays: 540 }) : reviewFreshness;
   };
 
   // recent_negative_trend — most urgent. avg(last 5) − overallAvg ≤ −0.5.
@@ -115,76 +112,44 @@ export function detectReviewSignals(input: ReviewSignalInput): HarvestedSignal[]
     signals.push({ kind: 'pain', type: 'unanswered_negative_reviews', strength: 'strong', weight: 30, detail: `${unansweredNegative} negative reviews have no owner response.`, value: { unansweredNegativeReviewCount: unansweredNegative }, source: 'apify_maps', sourceUrl, observedAt, corroborated: false, freshness: reviewFreshness });
   }
 
-  // customer_reported_unreachable (first-class signal with quote-level evidence)
-  // unanswered_phone preserved as backward-compatible alias.
-  const unreachableTheme = reviewIntel?.themes?.find(
-    (theme) => theme.theme === 'customer_reported_unreachable' || theme.theme === 'unanswered_phone'
-  );
-  const unreachableCount = unreachableTheme?.count ?? 0;
-  if (hasSufficientReviewEvidence(reviewIntel) && unreachableCount >= 2) {
-    const quotes = unreachableTheme?.quotes || [];
-    const topQuote = quotes[0]?.quotedText || unreachableTheme?.examples[0] || '';
+  // The best door: a customer said in public that this business lost their inquiry.
+  // One explicit complaint is a fact; more of them, or fresher ones, weigh more.
+  const unreachable = reviewIntel?.themes?.find((theme) => theme.theme === 'customer_reported_unreachable' || theme.theme === 'unanswered_phone');
+  const usableReviews = (reviewIntel?.entityMatchConfidence ?? 100) >= 80;
+  if (unreachable && unreachable.count > 0 && usableReviews) {
+    const quotes = [...(unreachable.quotes || [])].sort((a, b) => (ageDaysFromTimestamp(a.publishedAt) ?? Infinity) - (ageDaysFromTimestamp(b.publishedAt) ?? Infinity));
+    const topQuote = quotes[0]?.quotedText || unreachable.examples[0] || '';
     signals.push({
       kind: 'pain',
       type: 'customer_reported_unreachable',
-      strength: unreachableCount >= 3 ? 'strong' : 'medium',
-      weight: unreachableCount >= 3 ? 45 : 30,
-      detail: `${unreachableCount} public review${unreachableCount === 1 ? '' : 's'} report unanswered calls, unreturned voicemails, or difficulty reaching the business: "${topQuote.slice(0, 100)}${topQuote.length > 100 ? '...' : ''}"`,
-      value: {
-        unreachableReviewCount: unreachableCount,
-        quotes,
-        topQuote,
-        reviewId: quotes[0]?.reviewId || null,
-        reviewUrl: quotes[0]?.reviewUrl || null,
-      },
+      strength: unreachable.count >= 2 ? 'strong' : 'medium',
+      weight: unreachable.count >= 3 ? 50 : unreachable.count === 2 ? 45 : 35,
+      detail: `${unreachable.count} public review${unreachable.count === 1 ? ' says' : 's say'} the business could not be reached or did not reply: "${topQuote.slice(0, 160)}${topQuote.length > 160 ? '...' : ''}"`,
+      value: { unreachableReviewCount: unreachable.count, quotes, topQuote, reviewId: quotes[0]?.reviewId || null, reviewUrl: quotes[0]?.reviewUrl || null, publishedAt: quotes[0]?.publishedAt || null },
       source: 'apify_maps',
       sourceUrl: quotes[0]?.reviewUrl || sourceUrl,
       observedAt,
       corroborated: false,
-      freshness: themeFreshness(quotes, input.reviewSnippets),
+      freshness: complaintFreshness(quotes),
     });
-    signals.push({
-      kind: 'pain',
-      type: 'unanswered_phone',
-      strength: unreachableCount >= 3 ? 'strong' : 'medium',
-      weight: unreachableCount >= 3 ? 35 : 20,
-      detail: `${unreachableCount} public review${unreachableCount === 1 ? '' : 's'} mention unanswered calls, voicemail, or difficulty reaching the business.`,
-      value: { unansweredPhoneReviewCount: unreachableCount, quotes },
-      source: 'apify_maps',
-      sourceUrl,
-      observedAt,
-      corroborated: false,
-      freshness: themeFreshness(quotes, input.reviewSnippets),
-    });
-  }
-
-  // R6/W3/W7 — Directional capped pain. When review coverage is only
-  // directional (not sufficient for a broad conclusion) but there is actionable
-  // digital-friction evidence, emit a low-weight, clearly-flagged directional
-  // signal instead of nothing. This lets thin-data leads enter nurture rather
-  // than vanish, while its small capped weight keeps precision on the gate.
-  const sufficient = hasSufficientReviewEvidence(reviewIntel);
-  if (!sufficient && hasActionableDirectionalReviewEvidence(reviewIntel)) {
-    const directionalThemes = (reviewIntel?.themes || []).filter((theme) =>
-      ['booking_friction', 'customer_reported_unreachable', 'unanswered_phone', 'outdated_website', 'customer_service', 'availability'].includes(theme.theme)
-    );
-    const topTheme = directionalThemes.sort((a, b) => b.count - a.count)[0];
-    if (topTheme) {
-      const topQuote = topTheme.quotes?.[0]?.quotedText || topTheme.examples?.[0] || '';
+  } else if (hasActionableDirectionalReviewEvidence(reviewIntel)) {
+    // Trouble booking or a broken form, in the customer's own words. Useful
+    // context, but too weak to qualify a business on its own.
+    const theme = reviewIntel!.themes.find((item) => ['booking_friction', 'outdated_website', 'customer_service', 'availability'].includes(item.theme));
+    if (theme) {
+      const quote = theme.quotes?.[0]?.quotedText || theme.examples[0] || '';
       signals.push({
         kind: 'pain',
         type: 'directional_review_pain',
         strength: 'weak',
-        // Capped low weight; directional evidence should inform nurture priority,
-        // not clear a full pain gate on its own.
         weight: 15,
-        detail: `Directional (thin-coverage) review evidence of a "${topTheme.theme.replace(/_/g, ' ')}" problem${topQuote ? `: "${topQuote.slice(0, 90)}${topQuote.length > 90 ? '...' : ''}"` : ''}. Broader review coverage is still recommended before a firm conclusion.`,
-        value: { theme: topTheme.theme, count: topTheme.count, coverageStatus: reviewIntel?.coverageStatus, directional: true, capped: true },
+        detail: `A public review describes a ${theme.theme.replace(/_/g, ' ')} problem: "${quote.slice(0, 160)}${quote.length > 160 ? '...' : ''}"`,
+        value: { theme: theme.theme, count: theme.count, topQuote: quote, quotes: theme.quotes || [] },
         source: 'apify_maps',
-        sourceUrl: topTheme.evidenceUrls?.[0] || sourceUrl,
+        sourceUrl: theme.evidenceUrls?.[0] || sourceUrl,
         observedAt,
         corroborated: false,
-        freshness: reviewFreshness,
+        freshness: complaintFreshness(theme.quotes),
       });
     }
   }

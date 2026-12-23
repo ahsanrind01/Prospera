@@ -24,6 +24,7 @@ import { testServiceStatus } from './serviceStatus.test';
 import { testProviderCalls } from './providerCalls.test';
 import { testSearchChain } from './searchChain.test';
 import { testModelQuota } from './modelQuota.test';
+import { testReviewComplaints } from './reviewComplaints.test';
 import { db } from '../server/db/database';
 
 async function runAllTests() {
@@ -42,6 +43,7 @@ async function runAllTests() {
     { name: 'Best-First Web Search', fn: testSearchChain },
     { name: 'Paid Provider Requests', fn: testProviderCalls },
     { name: 'Service Status & Measured Facts', fn: testServiceStatus },
+    { name: 'Real Complaints In Reviews', fn: testReviewComplaints },
     { name: 'SecretBox AES-256-GCM', fn: testSecretBox },
     { name: 'Meta 24-Hour Service Window Policy', fn: testServiceWindow },
     { name: 'Anti-Hallucination Grounding Validator', fn: testAntiHallucination },
@@ -57,7 +59,7 @@ async function runAllTests() {
     { name: 'Functional Inquiry Path Audit', fn: testInquiryPathAudit },
     { name: 'Missed-Inquiry Evidence Gates', fn: testMissedInquiryEvidence },
     { name: 'Structural Inquiry-Loss Pain Signals', fn: testStructuralInquiryLoss },
-    { name: 'Pain Detection Upgrades (clusters, recency, capture-proxy, fuzzy, gate override)', fn: testPainDetectionUpgrades },
+    { name: 'Pain Detection Upgrades (clusters, recency, capture-proxy, gate override)', fn: testPainDetectionUpgrades },
   ];
 
   for (const suite of testSuites) {

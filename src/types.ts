@@ -946,9 +946,11 @@ export interface ReviewCacheRecord {
 export interface ReviewQuoteEvidence {
   reviewId?: string | null;
   reviewUrl?: string | null;
+  /** The sentence that states the complaint, word for word. */
   quotedText: string;
   observedAt: string;
   rating?: number;
+  publishedAt?: string | null;
 }
 
 export interface ReviewTheme {
@@ -959,12 +961,6 @@ export interface ReviewTheme {
   evidenceUrls: string[];
   quotes?: ReviewQuoteEvidence[];
   linkedOpportunityTypes: ConversionOpportunityType[];
-  /**
-   * R2/W2/W8 — number of matches for this theme that came only from the fuzzy
-   * paraphrase matcher (not an exact regex rule). Fuzzy-only themes are
-   * directional and must not alone clear a hard gate.
-   */
-  fuzzyMatchCount?: number;
 }
 
 export interface ReviewIntelligence {

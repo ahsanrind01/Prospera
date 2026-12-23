@@ -2,7 +2,6 @@ import { strict as assert } from 'node:assert';
 import { clusterPainSignals } from '../lib/signals/signalClusters';
 import { freshnessForAgeDays, ageDaysFromTimestamp } from '../lib/signals/recency';
 import { detectCaptureFailureSignals, gradeResponsiveness } from '../lib/signals/captureFailureSignals';
-import { fuzzyMatchThemes } from '../server/services/reviews/fuzzyThemeMatcher';
 import { evaluateGates, scoreSignals } from '../lib/signals/moneyPainGates';
 import { EnrichmentOutput, HarvestedSignal, RawLeadData, SignalHarvestOutput } from '../src/types';
 
@@ -118,18 +117,6 @@ export async function testPainDetectionUpgrades() {
     ] } as unknown as RawLeadData;
     const q = detectCaptureFailureSignals({ websiteExistenceStatus: 'none' } as EnrichmentOutput, rawQ);
     assert.ok(q.some((s) => s.type === 'unanswered_public_questions'), 'two unanswered questions → signal');
-  }
-
-  // R2/W2/W8 — fuzzy matcher catches paraphrases the fixed regex misses.
-  {
-    const m1 = fuzzyMatchThemes('I called three times and nobody ever picked up the phone');
-    assert.ok(m1.some((m) => m.theme === 'customer_reported_unreachable'), 'paraphrase of unreachable is caught');
-
-    const m2 = fuzzyMatchThemes('the food was great and the staff were wonderful, loved it');
-    assert.ok(!m2.some((m) => m.theme === 'customer_reported_unreachable'), 'praise does not trip a complaint theme');
-
-    const m3 = fuzzyMatchThemes('impossible to shedule an apointment online'); // typos
-    assert.ok(m3.some((m) => m.theme === 'booking_friction'), 'typos still match via edit distance');
   }
 
   console.log('  painDetectionUpgrades: all assertions passed');

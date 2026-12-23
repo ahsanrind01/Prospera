@@ -24,5 +24,5 @@ if (!result) throw new Error('Review intelligence was not produced');
 if (result.analyzedReviewCount !== 4) throw new Error('Review sample count is incorrect');
 if (result.injectionWarnings !== 1) throw new Error('Review prompt-injection warning was not recorded');
 if (!result.themes.some((theme) => theme.theme === 'booking_friction' && theme.count >= 2)) throw new Error('Booking complaint theme was not detected');
-if (!result.themes.some((theme) => theme.theme === 'unanswered_phone' && theme.count >= 2)) throw new Error('Unanswered-phone theme was not detected');
+if (!result.themes.some((theme) => theme.theme === 'customer_reported_unreachable' && theme.count >= 2)) throw new Error('Unanswered-phone theme was not detected');
 console.log('Review intelligence tests passed.');
