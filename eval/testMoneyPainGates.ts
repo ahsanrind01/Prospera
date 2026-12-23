@@ -11,8 +11,8 @@ const raw = { placeId: 'p1', name: 'Fixture', address: 'Lahore', phone: '1', web
 const harvest = (signals: HarvestedSignal[]): SignalHarvestOutput => ({ mode: 'reviews', signals, moneyScore: 0, painScore: 0, stagesCompleted: ['stage0_local'], skipped: [], harvestedAt: new Date().toISOString() });
 
 for (const mode of ['website', 'ai_agent', 'instagram', 'facebook', 'reviews'] as const) {
-  const result = evaluateGates({ mode, signals: [signal('money', 'analytics_only', 5)], harvest: harvest([]), enrichment: base, raw, estimatedDealValue: 1_000_000 });
-  assert.equal(result.allPassed, false, `GA4-only lead must fail ${mode}`);
+  const result = evaluateGates({ mode, signals: [signal('money', 'hiring_signal', 5)], harvest: harvest([]), enrichment: base, raw, estimatedDealValue: 1_000_000 });
+  assert.equal(result.allPassed, false, `A lead that is only hiring must fail ${mode}`);
 }
 const reviewSignals = [signal('money', 'meta_pixel', 30), signal('pain', 'unanswered_negative_reviews', 30)];
 assert.equal(evaluateGates({ mode: 'reviews', signals: reviewSignals, harvest: harvest(reviewSignals), enrichment: base, raw, estimatedDealValue: 100_000 }).allPassed, true);

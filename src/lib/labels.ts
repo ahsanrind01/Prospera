@@ -1,3 +1,4 @@
+import { signalLabel } from '../../lib/signals/signalList';
 import type { LeadRecord } from '../types';
 
 /**
@@ -9,6 +10,8 @@ import type { LeadRecord } from '../types';
  */
 
 export function humanize(value: unknown): string {
+  const known = signalLabel(String(value ?? ''));
+  if (known) return known;
   const text = String(value ?? '').replace(/[_-]+/g, ' ').trim();
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
 }

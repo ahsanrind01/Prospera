@@ -46,7 +46,7 @@ async function runBudgetSignalTests() {
     ],
     summary: 'Active dental practice spending on ads with growth hiring.',
     detectedAdSpend: true,
-    detectedEcommercePlatform: 'shopify',
+    detectedEcommercePlatform: 'Shopify',
     hiringSignal: true,
     socialPlatformCount: 3,
     detectedSocials: ['Instagram', 'Facebook', 'LinkedIn'],
@@ -56,7 +56,7 @@ async function runBudgetSignalTests() {
   const confidence1 = calculateEvidenceConfidence(lead1, enrichment1);
   assert(enrichment1.detectedAdSpend === true, 'Enrichment captures detectedAdSpend = true');
   assert(enrichment1.hiringSignal === true, 'Enrichment captures hiringSignal = true');
-  assert(enrichment1.detectedEcommercePlatform === 'shopify', 'E-commerce platform correctly detected as shopify');
+  assert(enrichment1.detectedEcommercePlatform === 'Shopify', 'E-commerce platform correctly detected as shopify');
   assert(enrichment1.socialPlatformCount === 3, 'Social platform count correctly equals 3');
   
   // Baseline confidence with reviews (25) + phone (20) + website (25) + email (15) + ad spend (+15) + hiring (+10) -> clamped at 100
@@ -111,7 +111,7 @@ async function runBudgetSignalTests() {
     'Bot-protected site does NOT emit false "hosting expiration / broken DNS" claims'
   );
   assert(
-    parsedCfSignals.heuristicFlags.some((f) => f.includes('bot protection or JS rendering')),
+    parsedCfSignals.heuristicFlags.some((f) => f.includes('could not be read fully')),
     'Bot-protected site emits appropriate unverified inspection warning flag'
   );
 

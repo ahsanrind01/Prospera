@@ -25,6 +25,27 @@ export interface ModeDefinition {
 
 export const PRIMARY_PRODUCT = 'Missed-inquiry recovery: missed-call text-back, web chat booking, and after-hours response';
 
+/**
+ * Proof that customers who want to buy cannot get through: the "doors" of
+ * PROSPERA_SYSTEM_SPEC.md §4.3. Every email mode uses the same list, because
+ * every one of them sells the same product. A falling rating or few reviews
+ * still count in the score, but they do not show a lost inquiry by themselves.
+ */
+export const INQUIRY_LOSS_SIGNALS: PainSignalType[] = [
+  'customer_reported_unreachable',
+  'booking_path_broken', 'inquiry_form_broken', 'ads_to_weak_landing', 'form_capture_at_risk',
+  'emergency_promise_closed_hours', 'closed_evenings_evening_demand', 'slow_response_badge',
+  'no_online_booking_appointment_trade', 'phone_only_no_digital_capture',
+  'no_booking_capability', 'no_website_or_dead', 'unanswered_negative_reviews',
+];
+
+/** Proof that the business spends money to win or serve customers, or has many of them. */
+export const DEMAND_SIGNALS: MoneySignalType[] = [
+  'google_ads_active', 'google_ads_pixel', 'meta_sustained_ads', 'meta_active_ads', 'meta_pixel', 'tiktok_pixel',
+  'call_tracking', 'field_service_software', 'booking_saas', 'aggregator_listing', 'ecommerce_platform',
+  'multi_branch', 'high_review_volume', 'review_velocity_positive',
+];
+
 export const LEAD_GEN_MODES: Record<LeadGenMode, ModeDefinition> = Object.freeze({
   website: {
     id: 'website',
@@ -32,11 +53,11 @@ export const LEAD_GEN_MODES: Record<LeadGenMode, ModeDefinition> = Object.freeze
     discoverySource: 'apify_maps',
     moneyGate: {
       minMoneyScore: 30,
-      anyOf: ['google_ads_pixel', 'meta_pixel', 'booking_saas', 'ecommerce_platform', 'aggregator_listing', 'multi_branch', 'meta_active_ads', 'high_review_volume'],
+      anyOf: DEMAND_SIGNALS,
     },
     painGate: {
       minPainScore: 25,
-      anyOf: ['no_website_or_dead', 'no_booking_capability', 'ads_to_weak_landing', 'no_online_booking_appointment_trade', 'closed_evenings_evening_demand', 'phone_only_no_digital_capture', 'measured_capture_failure', 'unanswered_public_questions', 'form_action_broken', 'form_capture_at_risk', 'embedded_widget_broken', 'inquiry_form_mobile_broken', 'inquiry_form_broken', 'booking_path_broken'],
+      anyOf: INQUIRY_LOSS_SIGNALS,
     },
     monthlyFeeTarget: 700,
     dealValueFloorMultiple: 0,
@@ -51,11 +72,11 @@ export const LEAD_GEN_MODES: Record<LeadGenMode, ModeDefinition> = Object.freeze
     discoverySource: 'ad_library_first',
     moneyGate: {
       minMoneyScore: 40,
-      anyOf: ['meta_sustained_ads', 'meta_active_ads', 'google_ads_pixel', 'meta_pixel', 'high_review_volume'],
+      anyOf: DEMAND_SIGNALS,
     },
     painGate: {
       minPainScore: 30,
-      anyOf: ['unanswered_price_comments', 'unanswered_negative_reviews', 'customer_reported_unreachable', 'unanswered_phone', 'no_booking_capability', 'dm_to_order_language', 'ads_to_weak_landing', 'no_online_booking_appointment_trade', 'closed_evenings_evening_demand', 'phone_only_no_digital_capture', 'measured_capture_failure', 'slow_response_badge', 'unanswered_public_questions', 'form_action_broken', 'form_capture_at_risk', 'embedded_widget_broken', 'inquiry_form_mobile_broken', 'inquiry_form_broken'],
+      anyOf: [...INQUIRY_LOSS_SIGNALS, 'unanswered_price_comments', 'dm_to_order_language'],
     },
     monthlyFeeTarget: 700,
     dealValueFloorMultiple: 0,
@@ -108,11 +129,11 @@ export const LEAD_GEN_MODES: Record<LeadGenMode, ModeDefinition> = Object.freeze
     discoverySource: 'apify_maps',
     moneyGate: {
       minMoneyScore: 25,
-      anyOf: ['google_ads_pixel', 'meta_pixel', 'meta_active_ads', 'booking_saas', 'aggregator_listing', 'multi_branch', 'review_velocity_positive', 'high_review_volume'],
+      anyOf: DEMAND_SIGNALS,
     },
     painGate: {
       minPainScore: 30,
-      anyOf: ['recent_negative_trend', 'unanswered_negative_reviews', 'customer_reported_unreachable', 'unanswered_phone', 'rating_below_threshold', 'low_review_volume_vs_cohort', 'stalled_review_velocity', 'no_online_booking_appointment_trade', 'closed_evenings_evening_demand', 'phone_only_no_digital_capture', 'directional_review_pain', 'unanswered_public_questions', 'measured_capture_failure'],
+      anyOf: INQUIRY_LOSS_SIGNALS,
     },
     monthlyFeeTarget: 700,
     dealValueFloorMultiple: 0,

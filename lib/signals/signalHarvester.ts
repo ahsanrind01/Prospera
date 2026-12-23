@@ -3,16 +3,16 @@ import { emitTrace } from '../../orchestrator/runOrchestrator';
 import { runInAgentTelemetryContext, beginAgentTelemetry, finishAgentTelemetry } from '../telemetry/agentTelemetry';
 import { makeTruthClaim } from '../leadEngine/leadTruth';
 import * as providerBudget from '../budget/providerBudgetTracker';
-import { detectAdPixels, detectAdsToWeakLanding, PixelDetectionPage } from './adPixelDetection';
+import { detectAdsToWeakLanding, detectWebsiteSignals } from './websiteSignals';
 import { detectReviewSignals } from './reviewSignals';
 import { detectStructuralInquiryLoss } from './structuralInquiryLoss';
-import { detectCaptureFailureSignals } from './captureFailureSignals';
 import { triggersToSignals } from './changeSignals';
 import { lookupAdsForBusiness, adSignalsFromLookup } from './metaAdLibrary';
 import { verifyPlaceStatus } from './placeStatus';
 import { fetchPageSpeed } from './pageSpeed';
 import { harvestSocialIntentSignals } from './socialIntentSignals';
 import { evaluateGates, scoreSignals } from './moneyPainGates';
+import { painCauseOf } from './signalList';
 import { getBaseDealValue } from '../leadEngine/industryProfiles';
 import { logger } from '../core/logger';
 import { getActiveWeights } from '../../server/services/calibration/weightOverrides';
@@ -42,10 +42,9 @@ import { PlaceVerification } from './types';
  * context and emits traces at start, per stage, and on completion.
  */
 
-const HOMEPAGE_FETCH_TIMEOUT_MS = 8000;
 const REVIEW_SIGNAL_TYPES = new Set([
   'recent_negative_trend', 'unanswered_negative_reviews', 'rating_below_threshold',
-  'unanswered_phone', 'customer_reported_unreachable', 'directional_review_pain',
+  'customer_reported_unreachable', 'directional_review_pain',
   'low_review_volume_vs_cohort', 'stalled_review_velocity', 'review_velocity_positive', 'high_review_volume',
 ]);
 
@@ -59,29 +58,6 @@ function hostOf(url: string | null | undefined): string | null {
     return new URL(url.startsWith('http') ? url : `https://${url}`).hostname.replace(/^www\./i, '').toLowerCase();
   } catch {
     return null;
-  }
-}
-
-/** Free Stage-0 read of the homepage HTML for local pixel detection. */
-async function fetchHomepageHtml(website: string | null): Promise<PixelDetectionPage[]> {
-  if (!website) return [];
-  const url = website.startsWith('http') ? website : `https://${website}`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), HOMEPAGE_FETCH_TIMEOUT_MS);
-  try {
-    const response = await fetch(url, {
-      method: 'GET',
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ProsperaBot/1.0; +https://prospera.local/bot)' },
-    });
-    if (!response.ok) return [];
-    const html = await response.text();
-    return html ? [{ url, html }] : [];
-  } catch {
-    return []; // unreachable homepage is not a signal; absence is never fabricated
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -123,7 +99,6 @@ function domainForSignal(signal: HarvestedSignal): LeadTruthDomain {
   switch (signal.type) {
     case 'recent_negative_trend':
     case 'unanswered_negative_reviews':
-    case 'unanswered_phone':
     case 'customer_reported_unreachable':
     case 'rating_below_threshold':
     case 'low_review_volume_vs_cohort':
@@ -136,7 +111,6 @@ function domainForSignal(signal: HarvestedSignal): LeadTruthDomain {
     case 'booking_path_broken':
     case 'inquiry_form_broken':
     case 'inquiry_path_mobile_failure':
-    case 'inquiry_path_missing':
     case 'no_website_or_dead': return 'website';
     default: return 'commercial';
   }
@@ -173,73 +147,14 @@ function buildClaimsForSignals(leadId: string, signals: HarvestedSignal[]): { cl
 // --- Corroboration and dedupe -------------------------------------------------
 
 /**
- * Corroborates signals based on:
- * 1. Direct same-type support across ≥2 distinct source values (e.g. review intel + Places API).
- * 2. Cross-source commercial intent: ≥2 distinct money signal sources (e.g., local_html pixel + meta_ad_library_api ads,
- *    or local_html + places_api), or verified sustained/active ads with high matching confidence.
- * 3. Cross-source pain: review complaint (places/apify) corroborated by technical/landing defects (local_html/pagespeed).
- * 4. Authoritative verified platforms: booking SaaS with verified domain or active Ad Library matches.
+ * A signal is confirmed when a second, different source says the same thing:
+ * the same signal, or another signal with the same cause. Two unrelated
+ * problems do not confirm each other.
  */
 function markCorroboration(signals: HarvestedSignal[]): void {
-  const sourcesByType = new Map<string, Set<string>>();
-  const sourcesByKind = new Map<string, Set<string>>();
-
+  const meaning = (signal: HarvestedSignal) => signal.kind === 'pain' ? painCauseOf(signal.type) || signal.type : signal.kind;
   for (const signal of signals) {
-    const typeSet = sourcesByType.get(signal.type) || new Set<string>();
-    typeSet.add(signal.source);
-    sourcesByType.set(signal.type, typeSet);
-
-    const kindSet = sourcesByKind.get(signal.kind) || new Set<string>();
-    kindSet.add(signal.source);
-    sourcesByKind.set(signal.kind, kindSet);
-  }
-
-  const hasAuthoritativeAds = signals.some((s) => (s.type === 'meta_sustained_ads' || s.type === 'meta_active_ads') && s.strength === 'strong');
-  const hasBookingSaas = signals.some((s) => s.type === 'booking_saas' || s.type === 'ecommerce_platform');
-  const commercialExternalSources = new Set(['meta_ad_library_api', 'apify_ad_library', 'places_api', 'apify_maps', 'cohort']);
-  const reviewSources = new Set(['places_api', 'apify_maps']);
-  const technicalSources = new Set(['local_html', 'psi_api']);
-
-  for (const signal of signals) {
-    // 1. Direct same-type multi-source corroboration
-    if ((sourcesByType.get(signal.type)?.size || 0) >= 2) {
-      signal.corroborated = true;
-      continue;
-    }
-
-    // 2. Cross-source commercial corroboration
-    if (signal.kind === 'money') {
-      const hasIndependentCommercialEvidence = signals.some((candidate) =>
-        candidate !== signal && candidate.kind === 'money' && candidate.source !== signal.source &&
-        (commercialExternalSources.has(candidate.source) || candidate.type === 'meta_active_ads' || candidate.type === 'meta_sustained_ads')
-      );
-      if (hasIndependentCommercialEvidence && (signal.source === 'local_html' || commercialExternalSources.has(signal.source))) {
-        signal.corroborated = true;
-        continue;
-      }
-      if (hasAuthoritativeAds && (signal.source === 'meta_ad_library_api' || signal.source === 'apify_ad_library')) {
-        signal.corroborated = true;
-        continue;
-      }
-      if (hasBookingSaas && signal.type === 'booking_saas') {
-        signal.corroborated = true;
-        continue;
-      }
-    }
-
-    // 3. Cross-source pain corroboration
-    if (signal.kind === 'pain') {
-      const hasReviewEvidence = signals.some((candidate) => candidate !== signal && candidate.kind === 'pain' && reviewSources.has(candidate.source));
-      const hasTechnicalEvidence = signals.some((candidate) => candidate !== signal && candidate.kind === 'pain' && technicalSources.has(candidate.source));
-      if ((reviewSources.has(signal.source) && hasTechnicalEvidence) || (technicalSources.has(signal.source) && hasReviewEvidence)) {
-        signal.corroborated = true;
-        continue;
-      }
-      if (signal.type === 'ads_to_weak_landing') {
-        signal.corroborated = true;
-        continue;
-      }
-    }
+    signal.corroborated ||= signals.some((other) => other.source !== signal.source && meaning(other) === meaning(signal));
   }
 }
 
@@ -253,62 +168,6 @@ function dedupeByType(signals: HarvestedSignal[]): HarvestedSignal[] {
     }
   }
   return [...byType.values()];
-}
-
-// --- Stage 0 pain signals derived from existing enrichment --------------------
-
-function detectStructuralPain(enrichment: EnrichmentOutput, raw: RawLeadData): HarvestedSignal[] {
-  const observedAt = nowIso();
-  const signals: HarvestedSignal[] = [];
-  const sourceUrl = raw.website || null;
-
-  const noWebsite = enrichment.hasWebsite === false || enrichment.websiteExistenceStatus === 'none';
-  if (noWebsite) {
-    signals.push({ kind: 'pain', type: 'no_website_or_dead', strength: 'strong', weight: 30, detail: 'No owned website was verified from the business record.', value: { websiteExistenceStatus: enrichment.websiteExistenceStatus ?? null, hasWebsite: enrichment.hasWebsite }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
-  }
-
-  if (enrichment.inquiryPathAudit?.bookingStatus === 'missing' && enrichment.websiteExistenceStatus === 'exists') {
-    signals.push({ kind: 'pain', type: 'no_booking_capability', strength: 'medium', weight: 20, detail: 'No booking, scheduling, ordering, or payment capability detected.', value: { bookingDetectionStatus: enrichment.bookingDetectionStatus }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
-  }
-
-  const inquiry = enrichment.inquiryPathAudit;
-  if (inquiry?.bookingStatus === 'broken') {
-    signals.push({ kind: 'pain', type: 'booking_path_broken', strength: 'strong', weight: 45, detail: `A detected booking path is unreachable or returned an error. ${inquiry.failureReasons.slice(0, 2).join(' ')}`, value: inquiry, source: 'local_html', sourceUrl, observedAt, corroborated: false });
-  }
-  if (inquiry?.formStatus === 'broken' || inquiry?.quoteStatus === 'broken') {
-    signals.push({ kind: 'pain', type: 'inquiry_form_broken', strength: 'strong', weight: 45, detail: `A detected inquiry or quote form is unreachable or returned an error. ${inquiry.failureReasons.slice(0, 2).join(' ')}`, value: inquiry, source: 'local_html', sourceUrl, observedAt, corroborated: false });
-  }
-
-  // Fix 3/7 — form present but structurally unable to deliver a submission.
-  const captureRisk = inquiry?.formCaptureRisk;
-  if (captureRisk?.level === 'broken') {
-    // A confirmed dead action endpoint / no-form-rendered case.
-    signals.push({ kind: 'pain', type: 'form_action_broken', strength: 'strong', weight: 45, detail: `A form is present but its submission cannot be delivered: ${captureRisk.reasons.slice(0, 2).join(' ')}`, value: { reasons: captureRisk.reasons, endpointFindings: captureRisk.endpointFindings }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
-  } else if (captureRisk?.level === 'at_risk') {
-    // Risky-but-unconfirmed patterns (mailto-only, no action, JS-only). Capped
-    // directional weight so it informs priority without a false hard pass.
-    signals.push({ kind: 'pain', type: 'form_capture_at_risk', strength: 'medium', weight: 25, detail: `A form is present but its capture path is at risk of silently losing inquiries: ${captureRisk.reasons.slice(0, 2).join(' ')}`, value: { reasons: captureRisk.reasons, endpointFindings: captureRisk.endpointFindings, directional: true, capped: true }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
-  }
-
-  // Fix 4 — a broken embedded form/booking widget.
-  const brokenWidget = (inquiry?.checks || []).find((c) => (c.kind === 'inquiry_form' || c.kind === 'booking') && c.status === 'broken' && (c.evidence || []).some((e) => /embedded .* widget is unreachable/i.test(e)));
-  if (brokenWidget) {
-    signals.push({ kind: 'pain', type: 'embedded_widget_broken', strength: 'strong', weight: 40, detail: brokenWidget.evidence[0] || 'An embedded form/booking widget is unreachable.', value: { url: brokenWidget.url, httpStatus: brokenWidget.httpStatus }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
-  }
-
-  // Fix 5 — the inquiry form is confirmed broken specifically on mobile.
-  const mobileFormAudit = inquiry?.mobileFormAudit;
-  if (mobileFormAudit?.status === 'degraded') {
-    signals.push({ kind: 'pain', type: 'inquiry_form_mobile_broken', strength: 'medium', weight: 30, detail: `A live mobile-viewport render found the inquiry form hard or impossible to use on a phone: ${(mobileFormAudit.evidence || []).slice(0, 2).join(' ')}`, value: mobileFormAudit, source: 'local_html', sourceUrl, observedAt, corroborated: false });
-  } else if (inquiry?.mobileStatus === 'degraded' && ['working', 'partial', 'broken'].includes(inquiry.overallStatus)) {
-    signals.push({ kind: 'pain', type: 'inquiry_path_mobile_failure', strength: 'strong', weight: 35, detail: 'The inquiry path is not verified as usable on mobile and the site shows degraded mobile behavior.', value: inquiry, source: 'local_html', sourceUrl, observedAt, corroborated: false });
-  }
-
-  if (enrichment.hiringSignal) {
-    signals.push({ kind: 'money', type: 'hiring_signal', strength: 'weak', weight: 15, detail: 'A hiring/recruiting signal indicates active growth spend.', value: { hiringSignal: true }, source: 'local_html', sourceUrl, observedAt, corroborated: false });
-  }
-
-  return signals;
 }
 
 function buildReviewInput(enrichment: EnrichmentOutput, raw: RawLeadData, cohort: CohortBenchmark, place: PlaceVerification | null) {
@@ -336,11 +195,8 @@ function summarizeMoneyEvidence(signals: HarvestedSignal[]): Pick<SignalHarvestO
   if (money.some((signal) => signal.type === 'meta_active_ads')) {
     return { moneyEvidenceQuality: 'active_ads', moneyEvidenceSummary: 'Active Meta advertising was independently matched. This indicates current demand acquisition, not a measured spend amount.' };
   }
-  if (money.some((signal) => ['google_ads_pixel', 'meta_pixel', 'tiktok_pixel', 'booking_saas', 'ecommerce_platform', 'aggregator_listing', 'multi_branch', 'hiring_signal'].includes(signal.type))) {
+  if (money.some((signal) => ['google_ads_pixel', 'meta_pixel', 'tiktok_pixel', 'call_tracking', 'field_service_software', 'booking_saas', 'ecommerce_platform', 'aggregator_listing', 'multi_branch', 'hiring_signal'].includes(signal.type))) {
     return { moneyEvidenceQuality: 'setup_observed', moneyEvidenceSummary: 'Commercial or acquisition infrastructure was observed, but current spend and budget were not measured.' };
-  }
-  if (money.some((signal) => signal.type === 'analytics_only')) {
-    return { moneyEvidenceQuality: 'weak', moneyEvidenceSummary: 'Web analytics were observed without evidence of an advertising conversion setup. Do not treat this as proof of paid demand.' };
   }
   return { moneyEvidenceQuality: 'none', moneyEvidenceSummary: 'No qualifying commercial-activity evidence was observed; this is unknown, not proof of no budget.' };
 }
@@ -369,21 +225,8 @@ export async function harvestSignals(input: {
 
     try {
       // ---- Stage 0 — free, local, always runs --------------------------------
-      const pages = await fetchHomepageHtml(raw.website);
-      const discoveredUrls = [
-        ...(enrichment.detectedSocialUrls || []),
-        enrichment.socialAudit?.externalUrl || '',
-        ...(raw.socialLinks || []).map((link) => link.url),
-        ...(raw.socialProfiles || []).flatMap((profile) => [profile.profileUrl, profile.linkedWebsiteOrContact].filter(Boolean) as string[]),
-        ...(enrichment.externalWebsiteEvidence || []).map((evidence) => evidence.url),
-      ].filter(Boolean);
-      signals.push(...detectAdPixels(pages, enrichment, discoveredUrls));
-      signals.push(...detectStructuralPain(enrichment, raw));
+      signals.push(...detectWebsiteSignals(enrichment, raw));
       signals.push(...detectStructuralInquiryLoss(enrichment, raw));
-      // R1/W1 — capture-failure proxies (live probe result, responsiveness
-      // badge, unanswered public Q&A) turn the invisible missed-inquiry pain
-      // into concrete observed evidence.
-      signals.push(...detectCaptureFailureSignals(enrichment, raw));
       // Review signals from the free reviewIntelligence estimate (place added in Stage 1).
       signals.push(...detectReviewSignals(buildReviewInput(enrichment, raw, cohort, null)));
       // Temporal change signals from unexpired active triggers

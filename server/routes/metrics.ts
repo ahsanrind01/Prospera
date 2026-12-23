@@ -1,3 +1,4 @@
+import { SIGNALS } from '../../lib/signals/signalList';
 import { getServiceStatus } from '../../lib/telemetry/serviceStatus';
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
@@ -435,48 +436,7 @@ metricsRouter.get('/evaluation/outcome-calibration', requireAdminAuth, async (_r
   res.json(buildOutcomeCalibrationReport(leads));
 });
 
-const ALL_CANONICAL_SIGNALS: Array<{ type: string; kind: 'money' | 'pain' | 'change' }> = [
-  { type: 'meta_sustained_ads', kind: 'money' },
-  { type: 'meta_active_ads', kind: 'money' },
-  { type: 'google_ads_pixel', kind: 'money' },
-  { type: 'meta_pixel', kind: 'money' },
-  { type: 'tiktok_pixel', kind: 'money' },
-  { type: 'booking_saas', kind: 'money' },
-  { type: 'ecommerce_platform', kind: 'money' },
-  { type: 'aggregator_listing', kind: 'money' },
-  { type: 'multi_branch', kind: 'money' },
-  { type: 'hiring_signal', kind: 'money' },
-  { type: 'review_velocity_positive', kind: 'money' },
-  { type: 'boosted_social_posts', kind: 'money' },
-  { type: 'follower_scale', kind: 'money' },
-  { type: 'analytics_only', kind: 'money' },
-  { type: 'customer_reported_unreachable', kind: 'pain' },
-  { type: 'unanswered_phone', kind: 'pain' },
-  { type: 'unanswered_price_comments', kind: 'pain' },
-  { type: 'ads_to_weak_landing', kind: 'pain' },
-  { type: 'recent_negative_trend', kind: 'pain' },
-  { type: 'unanswered_negative_reviews', kind: 'pain' },
-  { type: 'dm_to_order_language', kind: 'pain' },
-  { type: 'no_booking_capability', kind: 'pain' },
-  { type: 'rating_below_threshold', kind: 'pain' },
-  { type: 'low_review_volume_vs_cohort', kind: 'pain' },
-  { type: 'stalled_review_velocity', kind: 'pain' },
-  { type: 'wa_link_in_bio', kind: 'pain' },
-  { type: 'no_website_or_dead', kind: 'pain' },
-  { type: 'missing_response_badge', kind: 'pain' },
-  { type: 'demo_viewed', kind: 'pain' },
-  { type: 'demo_engaged', kind: 'pain' },
-  { type: 'demo_booking_intent', kind: 'pain' },
-  { type: 'rating_declined', kind: 'change' },
-  { type: 'review_count_rose', kind: 'change' },
-  { type: 'new_review_complaint_theme', kind: 'change' },
-  { type: 'meta_ad_campaign_started', kind: 'change' },
-  { type: 'meta_ad_campaign_stopped', kind: 'change' },
-  { type: 'website_became_unreachable', kind: 'change' },
-  { type: 'booking_system_removed', kind: 'change' },
-  { type: 'website_redesigned', kind: 'change' },
-  { type: 'temporal_change_detected', kind: 'change' },
-];
+const ALL_CANONICAL_SIGNALS = Object.entries(SIGNALS).map(([type, info]) => ({ type, kind: info.kind }));
 
 /**
  * GET /api/metrics/signal-emissions

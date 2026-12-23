@@ -1,5 +1,8 @@
 import { RawLeadData } from '../../src/types';
 import { reconcileLeadIdentity } from './identityReconciliation';
+import { normalizeE164Phone } from './phone';
+
+export { normalizeE164Phone };
 
 /**
  * Normalizes business names for consistent deduplication across all discovery modules.
@@ -16,66 +19,6 @@ export function normalizeName(name: string = ''): string {
     .replace(/^the\s+/i, '')
     .replace(/[^a-z0-9]/g, '')
     .trim();
-}
-
-/**
- * Normalizes phone numbers to standard E.164 format (+[country][number]).
- * Uses international prefix detection and country heuristics.
- */
-export function normalizeE164Phone(value: string = '', locationOrCountry?: string): string {
-  if (!value || typeof value !== 'string') return '';
-  const trimmed = value.trim();
-  if (!trimmed) return '';
-
-  const cleanDigits = trimmed.replace(/\D/g, '');
-  if (!cleanDigits || cleanDigits.length < 5) return '';
-
-  // If already starts with '+', keep country code if valid digits
-  if (trimmed.startsWith('+')) {
-    return `+${cleanDigits}`;
-  }
-
-  const loc = (locationOrCountry || '').toLowerCase();
-
-  // United Kingdom (+44)
-  if (/\b(uk|united kingdom|gb|great britain|london|england|scotland|wales)\b/i.test(loc)) {
-    const withoutZero = cleanDigits.replace(/^0+/, '');
-    return `+44${withoutZero}`;
-  }
-
-  // Pakistan (+92)
-  if (/\b(pk|pakistan|lahore|karachi|islamabad|rawalpindi)\b/i.test(loc)) {
-    const withoutZero = cleanDigits.replace(/^0+/, '');
-    return `+92${withoutZero}`;
-  }
-
-  // Australia (+61)
-  if (/\b(au|australia|sydney|melbourne|brisbane|perth)\b/i.test(loc)) {
-    const withoutZero = cleanDigits.replace(/^0+/, '');
-    return `+61${withoutZero}`;
-  }
-
-  // Germany (+49)
-  if (/\b(de|germany|deutschland|berlin|munich|hamburg|frankfurt)\b/i.test(loc)) {
-    const withoutZero = cleanDigits.replace(/^0+/, '');
-    return `+49${withoutZero}`;
-  }
-
-  // UAE (+971)
-  if (/\b(uae|united arab emirates|ae|dubai|abu dhabi|sharjah)\b/i.test(loc)) {
-    const withoutZero = cleanDigits.replace(/^0+/, '');
-    return `+971${withoutZero}`;
-  }
-
-  // North America (+1) (US, Canada)
-  if (cleanDigits.length === 10) {
-    return `+1${cleanDigits}`;
-  }
-  if (cleanDigits.length === 11 && cleanDigits.startsWith('1')) {
-    return `+${cleanDigits}`;
-  }
-
-  return `+${cleanDigits}`;
 }
 
 export function normalizePhone(value: string = ''): string {
@@ -102,7 +45,7 @@ export function getLeadBlockingKeys(lead: RawLeadData): string[] {
     }
   }
 
-  const phone = normalizeE164Phone(lead.phone || '', lead.city);
+  const phone = normalizeE164Phone(lead.phone, `${lead.city || ''}, ${lead.country || ''}`);
   if (phone && phone.length >= 8) {
     keys.push(`phone:${phone}`);
   }

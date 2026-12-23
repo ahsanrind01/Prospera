@@ -1,20 +1,7 @@
 import { EnrichmentOutput, GateResult, HarvestedSignal, LeadGenMode, PainClusterBreakdown, RawLeadData, SignalHarvestOutput } from '../../src/types';
-import { getModeDefinition } from '../leadEngine/leadGenModes';
+import { DEMAND_SIGNALS, getModeDefinition } from '../leadEngine/leadGenModes';
 import { getSaturationLevel } from '../leadEngine/industryProfiles';
 import { clusterPainSignals, effectivePainWeight } from './signalClusters';
-
-/**
- * Money signal types that are themselves proof that demand/budget is moving.
- * A pain-only qualification (strongPainOverride) is only allowed to bypass the
- * money threshold when at least one of these is present, so a broken path on a
- * business with zero demand can no longer qualify. (R5/W6.)
- */
-const DEMAND_PROOF_MONEY_TYPES = new Set([
-  'meta_sustained_ads', 'meta_active_ads', 'google_ads_pixel', 'meta_pixel',
-  'tiktok_pixel', 'booking_saas', 'ecommerce_platform', 'aggregator_listing',
-  'multi_branch', 'boosted_social_posts', 'follower_scale',
-  'review_velocity_positive', 'high_review_volume', 'hiring_signal',
-]);
 
 /**
  * Pure, deterministic, no I/O. The two-part hunting test — money moving AND a
@@ -100,9 +87,7 @@ export function evaluateGates(input: EvaluateGatesInput): { gateResults: GateRes
   // (or the strong pain signal is itself demand-proof, e.g. ads_to_weak_landing
   // which implies ad spend). This closes the "broken path on a business with no
   // demand still qualifies" hole while preserving the two-part hunting test.
-  const hasDemandProof = deduped.some(
-    (signal) => signal.kind === 'money' && DEMAND_PROOF_MONEY_TYPES.has(signal.type)
-  );
+  const hasDemandProof = deduped.some((signal) => signal.kind === 'money' && (DEMAND_SIGNALS as string[]).includes(signal.type));
   const strongPainSignal = deduped.find((signal) =>
     signal.kind === 'pain' &&
     effectivePainWeight(signal, input.weightOverrides) >= 40 &&

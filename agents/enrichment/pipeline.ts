@@ -13,7 +13,7 @@ import { analyzeReviewIntelligence, buildDigitalPainOpportunity, synthesizePerso
 import { crawlWebsiteWithFirecrawl, ExternalWebsiteEvidence, WebsitePageEvidence } from './lib/websiteCrawl';
 import { searchWeb } from '../webSearchFinder';
 import { synthesizeBestContactRoute } from '../contactStrategy/lib/bestContactRoute';
-import { normalizeAddress } from '../../lib/leadEngine/dedupe';
+import { normalizeAddress, normalizeE164Phone } from '../../lib/leadEngine/dedupe';
 import { fetchExternalSourceEnrichment } from '../../server/services/externalSources';
 
 import { ScrapedSignals } from './types';
@@ -63,24 +63,26 @@ export async function runEnrichmentAgent(
     scraped.pageTypes = ['home'];
   }
 
+  // Firecrawl costs up to 4 credits, so it only reads sites that we could not read
+  // ourselves. A dead address stays dead, and robots.txt is respected.
   const needsDeepFallback = Boolean(
-      lead.website && !cachedDiscoveryEvidence && (
-      ['js_rendered_uncertain', 'inaccessible'].includes(scraped.websiteExistenceStatus) ||
-      (scraped.featureDetectionConfidence !== undefined && scraped.featureDetectionConfidence < 0.7)
-    )
+    lead.website && !cachedDiscoveryEvidence &&
+    ['js_rendered_uncertain', 'inaccessible'].includes(scraped.websiteExistenceStatus) &&
+    !['gone', 'robots'].includes(scraped.unreadReason || '')
   );
   if (needsDeepFallback && lead.website) {
     onProgress?.(`Native/browser audit was inconclusive for "${lead.name}"; starting targeted Firecrawl crawl.`, { provider: 'firecrawl', website: lead.website });
     const firecrawl = await crawlWebsiteWithFirecrawl(lead.website);
     if (firecrawl?.html) {
       const firecrawlIsHttps = firecrawl.finalUrl.toLowerCase().startsWith('https://');
-      const firecrawlSignals = await parseFeaturesAndSignals(firecrawl.html, firecrawl.finalUrl, firecrawlIsHttps, false, false, 200, false);
+      const firecrawlSignals = await parseFeaturesAndSignals(firecrawl.html, firecrawl.finalUrl, firecrawlIsHttps, false, false, 200, false, { isWholeSite: firecrawl.pages.length > 1 });
       // Firecrawl returned inspectable page content. Its feature evidence is
       // authoritative for conversion analysis; retain the native probe result
       // separately so a crawler limitation cannot masquerade as customer loss.
       scraped = {
         ...scraped,
         ...firecrawlSignals,
+        unreadReason: undefined,
         detectedEmail: scraped.detectedEmail || firecrawlSignals.detectedEmail,
         detectedSocials: Array.from(new Set([...scraped.detectedSocials, ...firecrawlSignals.detectedSocials])),
         detectedSocialUrls: Array.from(new Set([...(scraped.detectedSocialUrls || []), ...(firecrawlSignals.detectedSocialUrls || [])])),
@@ -97,7 +99,7 @@ export async function runEnrichmentAgent(
         sourceUrls: firecrawl.sourceUrls,
         pages: firecrawl.pages,
         observedAt: new Date().toISOString(),
-        reason: 'Firecrawl was used because the initial website audit was inconclusive or had limited coverage.',
+        reason: 'Firecrawl read the site because our own check could not.',
       };
       onProgress?.(`Firecrawl inspected ${firecrawl.pages.length} page(s) for "${lead.name}".`, { provider: 'firecrawl', pages: firecrawl.pages.length, status: websiteCrawl.status });
     } else {
@@ -133,11 +135,6 @@ export async function runEnrichmentAgent(
     phone: lead.phone,
     phoneValid: lead.contactVerification?.phoneValid,
     whatsappVerified: lead.contactVerification?.whatsapp === 'provider_verified' || lead.contactVerification?.whatsapp === 'operator_verified',
-    // Fix 2/5 — render the inquiry page in a real browser (desktop + mobile) to
-    // confirm the form actually works. Enabled when the site fetched OK; can be
-    // disabled via env for constrained environments.
-    enableRenderProbe: process.env.INQUIRY_RENDER_PROBE !== 'false' && scraped.fetchSucceeded === true && Boolean(lead.website),
-    primaryInquiryUrl: scraped.contactDiscovery?.contactPages?.find((page: string) => /contact|book|appoint|enquir|inquir/i.test(page)) || lead.website || null,
   });
   scraped.socialPlatformCount = scraped.detectedSocials.length;
   if (lead.website && scraped.fetchSucceeded) {
@@ -208,9 +205,7 @@ export async function runEnrichmentAgent(
 
   if (lead.socialDiscovery?.instagramHandle || lead.socialProfile?.platform === 'instagram') {
     const handle = lead.socialDiscovery?.instagramHandle || lead.socialProfile?.handle || '';
-    scraped.heuristicFlags.push(
-      `Active Instagram presence discovered (@${handle}) — high engagement potential but no conversion funnel`
-    );
+    scraped.heuristicFlags.push(`Instagram profile found (@${handle.replace(/^@/, '')})`);
     if (!scraped.detectedSocials.includes('Instagram')) {
       scraped.detectedSocials.push('Instagram');
       scraped.socialPlatformCount = scraped.detectedSocials.length;
@@ -219,9 +214,7 @@ export async function runEnrichmentAgent(
 
   if (lead.socialDiscovery?.facebookHandle || lead.socialProfile?.platform === 'facebook') {
     const handle = lead.socialDiscovery?.facebookHandle || lead.socialProfile?.handle || '';
-    scraped.heuristicFlags.push(
-      `Active Facebook presence discovered (${handle}) — social presence without owned conversion funnel`
-    );
+    scraped.heuristicFlags.push(`Facebook page found (${handle})`);
     if (!scraped.detectedSocials.includes('Facebook')) {
       scraped.detectedSocials.push('Facebook');
       scraped.socialPlatformCount = scraped.detectedSocials.length;
@@ -229,9 +222,7 @@ export async function runEnrichmentAgent(
   }
 
   if (lead.socialDiscovery?.hasLinktree) {
-    scraped.heuristicFlags.push(
-      'Relies on temporary Linktree / bio link for customer intake instead of an owned branded website'
-    );
+    scraped.heuristicFlags.push('Its social profile links to a link page (such as Linktree)');
   }
 
   const popInfo =
@@ -550,6 +541,7 @@ CLASSIFICATION CRITERIA (websiteQuality)
     hasWebsite: activeWebsite,
     websiteQuality: safeWebsiteQuality,
     websiteExistenceStatus: scraped.websiteExistenceStatus,
+    unreadReason: scraped.unreadReason,
     directWebsiteExistenceStatus: directWebsiteExistenceStatus !== scraped.websiteExistenceStatus ? directWebsiteExistenceStatus : undefined,
     websiteAudit,
     websiteQualityEvidence: derivedQuality.evidence,
@@ -594,8 +586,12 @@ CLASSIFICATION CRITERIA (websiteQuality)
     seoDetectionStatus: isUncertain ? 'uncertain' : 'audited',
     evidence,
     detectedAdSpend: adSpendObserved,
-    detectedEcommercePlatform: rawResult.detectedEcommercePlatform || scraped.detectedEcommercePlatform || null,
-    hiringSignal: Boolean(rawResult.hiringSignal ?? scraped.hiringSignal),
+    siteTools: scraped.siteTools || [],
+    adTags: scraped.adTags,
+    ownerName: scraped.ownerName || null,
+    promisesEmergencyService: Boolean(scraped.promisesEmergencyService),
+    detectedEcommercePlatform: scraped.detectedEcommercePlatform,
+    hiringSignal: scraped.hiringSignal,
     socialPlatformCount: scraped.socialPlatformCount,
     socialAudit,
     promptInjectionDetected: Boolean(scraped.promptInjectionDetected || socialInjectionDetected || modelOutputInjectionDetected),
@@ -668,9 +664,9 @@ CLASSIFICATION CRITERIA (websiteQuality)
   }
 
   if (lead.website && (lead.phone || lead.address)) {
-    const sitePhones = (scraped.contactDiscovery?.phones || []).map((p) => p.value.replace(/\D/g, ''));
-    const listingPhoneDigits = (lead.phone || '').replace(/\D/g, '');
-    const phoneMatched = listingPhoneDigits.length >= 7 && sitePhones.some((p) => p.includes(listingPhoneDigits) || listingPhoneDigits.includes(p));
+    const place = `${lead.city || ''}, ${lead.country || ''}`;
+    const listingPhone = normalizeE164Phone(lead.phone, place);
+    const phoneMatched = Boolean(listingPhone) && (scraped.contactDiscovery?.phones || []).some((phone) => normalizeE164Phone(phone.value, place) === listingPhone);
 
     if (phoneMatched) {
       output.evidence = [

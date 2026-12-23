@@ -601,8 +601,6 @@ const LeadDetailDialog: React.FC<
     lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.bookingStatus) ||
     lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.formStatus) ||
     lead.enrichment?.inquiryPathAudit?.safeToClaimFailure && ['broken'].includes(lead.enrichment.inquiryPathAudit.quoteStatus) ||
-    lead.enrichment?.inquiryPathAudit?.formCaptureRisk?.level === 'broken' ||
-    lead.enrichment?.inquiryPathAudit?.mobileFormAudit?.status === 'degraded' ||
     lead.enrichment?.digitalPainOpportunity?.corroborated === true ||
     lead.enrichment?.reviewIntelligence?.coverageStatus === 'sufficient' && lead.enrichment.reviewIntelligence.themes.length > 0
   );
@@ -1081,9 +1079,8 @@ const LeadDetailDialog: React.FC<
                         const isFresh = sig.freshness == null || sig.freshness >= 0.7;
                         const sigValue = (sig.value ?? {}) as Record<string, unknown>;
                         const isDirectional = sig.type === 'directional_review_pain' || sig.type === 'form_capture_at_risk' || sigValue.directional === true || sigValue.capped === true;
-                        const isCaptureTest = sig.type === 'measured_capture_failure';
-                        const isProxy = sig.type === 'slow_response_badge' || sig.type === 'missing_response_badge' || sig.type === 'unanswered_public_questions';
-                        const isFormFailure = ['form_action_broken', 'form_capture_at_risk', 'embedded_widget_broken', 'inquiry_form_mobile_broken', 'inquiry_form_broken', 'booking_path_broken'].includes(sig.type);
+                        const isCaptureTest = sig.type === 'inquiry_form_broken' || sig.type === 'booking_path_broken';
+                        const isProxy = sig.type === 'slow_response_badge' || sig.type === 'missing_response_badge';
                         return (
                           <div
                             key={idx}
@@ -1114,11 +1111,6 @@ const LeadDetailDialog: React.FC<
                                 {isDirectional && (
                                   <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" title="Useful for ordering leads, but not proof on its own">
                                     Hint only
-                                  </span>
-                                )}
-                                {isFormFailure && (
-                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300" title="A contact form or booking tool does not work properly">
-                                    Form problem
                                   </span>
                                 )}
                               </div>

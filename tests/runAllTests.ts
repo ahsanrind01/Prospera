@@ -25,6 +25,9 @@ import { testProviderCalls } from './providerCalls.test';
 import { testSearchChain } from './searchChain.test';
 import { testModelQuota } from './modelQuota.test';
 import { testReviewComplaints } from './reviewComplaints.test';
+import { testSiteFacts } from './siteFacts.test';
+import { testWebsiteReading } from './websiteReading.test';
+import { testTrades } from './trades.test';
 import { db } from '../server/db/database';
 
 async function runAllTests() {
@@ -44,6 +47,9 @@ async function runAllTests() {
     { name: 'Paid Provider Requests', fn: testProviderCalls },
     { name: 'Service Status & Measured Facts', fn: testServiceStatus },
     { name: 'Real Complaints In Reviews', fn: testReviewComplaints },
+    { name: 'Facts Read From Website Text', fn: testSiteFacts },
+    { name: 'Website Reading, Emails And Phones', fn: testWebsiteReading },
+    { name: 'Trades And Job Values', fn: testTrades },
     { name: 'SecretBox AES-256-GCM', fn: testSecretBox },
     { name: 'Meta 24-Hour Service Window Policy', fn: testServiceWindow },
     { name: 'Anti-Hallucination Grounding Validator', fn: testAntiHallucination },

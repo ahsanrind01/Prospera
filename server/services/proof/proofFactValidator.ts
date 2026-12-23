@@ -1,17 +1,8 @@
-import { ProofFact, SignalHarvestOutput, ReputationScorecard, MoneySignalType, PainSignalType } from '../../../src/types';
+import { SIGNALS } from '../../../lib/signals/signalList';
+import { ProofFact, SignalHarvestOutput, ReputationScorecard } from '../../../src/types';
 
 export const ALLOWED_DERIVED_FROM_METRICS = new Set<string>([
-  // Money signals
-  'meta_sustained_ads', 'meta_active_ads', 'google_ads_pixel', 'meta_pixel',
-  'tiktok_pixel', 'booking_saas', 'ecommerce_platform', 'aggregator_listing',
-  'multi_branch', 'hiring_signal', 'review_velocity_positive',
-  'boosted_social_posts', 'follower_scale', 'analytics_only',
-  // Pain signals
-  'unanswered_price_comments', 'ads_to_weak_landing', 'recent_negative_trend',
-  'unanswered_negative_reviews', 'dm_to_order_language', 'no_booking_capability',
-  'rating_below_threshold', 'low_review_volume_vs_cohort', 'stalled_review_velocity',
-  'wa_link_in_bio', 'no_website_or_dead', 'missing_response_badge',
-  'demo_viewed', 'demo_engaged', 'demo_booking_intent',
+  ...Object.keys(SIGNALS),
   // Deterministic computations & audits
   'googleRating',
   'googleReviewCount',

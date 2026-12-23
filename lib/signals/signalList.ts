@@ -1,0 +1,101 @@
+import type { PainCause } from '../../src/types';
+
+interface SignalInfo {
+  kind: 'money' | 'pain' | 'change' | 'engagement';
+  /** The words that the screens show. */
+  label: string;
+  /** Problems with the same cause count once in the score, not twice. */
+  cause?: PainCause;
+}
+
+/** Every signal that the app can find. The types, the scores, the reports and the screens all read this list. */
+export const SIGNALS = {
+  // Money: the business pays to win or serve customers, or has many of them.
+  google_ads_active: { kind: 'money', label: 'Runs Google ads now' },
+  meta_sustained_ads: { kind: 'money', label: 'Runs Facebook ads for a long time' },
+  meta_active_ads: { kind: 'money', label: 'Runs Facebook ads now' },
+  google_ads_pixel: { kind: 'money', label: 'Has Google Ads tracking' },
+  meta_pixel: { kind: 'money', label: 'Has Facebook ad tracking' },
+  tiktok_pixel: { kind: 'money', label: 'Has TikTok ad tracking' },
+  call_tracking: { kind: 'money', label: 'Pays for call tracking' },
+  field_service_software: { kind: 'money', label: 'Pays for job software' },
+  booking_saas: { kind: 'money', label: 'Pays for booking software' },
+  aggregator_listing: { kind: 'money', label: 'Buys leads from a marketplace' },
+  ecommerce_platform: { kind: 'money', label: 'Sells online' },
+  multi_branch: { kind: 'money', label: 'Has more than one branch' },
+  hiring_signal: { kind: 'money', label: 'Is hiring' },
+  high_review_volume: { kind: 'money', label: 'Has many customers' },
+  review_velocity_positive: { kind: 'money', label: 'Gets new reviews often' },
+  boosted_social_posts: { kind: 'money', label: 'Pays to boost social posts' },
+  follower_scale: { kind: 'money', label: 'Has many followers' },
+
+  // Pain: customers who want to buy do not get through.
+  customer_reported_unreachable: { kind: 'pain', label: 'Customers say nobody answers', cause: 'unresponsive' },
+  emergency_promise_closed_hours: { kind: 'pain', label: 'Promises 24/7 help but closes', cause: 'unresponsive' },
+  closed_evenings_evening_demand: { kind: 'pain', label: 'Closed when customers call', cause: 'unresponsive' },
+  slow_response_badge: { kind: 'pain', label: 'Slow to reply on Facebook', cause: 'unresponsive' },
+  missing_response_badge: { kind: 'pain', label: 'No reply time shown on Facebook', cause: 'unresponsive' },
+  unanswered_price_comments: { kind: 'pain', label: 'Price questions left unanswered', cause: 'unresponsive' },
+  unanswered_negative_reviews: { kind: 'pain', label: 'Bad reviews left unanswered', cause: 'unresponsive' },
+  booking_path_broken: { kind: 'pain', label: 'Booking link does not work', cause: 'broken_path' },
+  inquiry_form_broken: { kind: 'pain', label: 'Contact page does not work', cause: 'broken_path' },
+  form_capture_at_risk: { kind: 'pain', label: 'Contact form may lose messages', cause: 'broken_path' },
+  inquiry_path_mobile_failure: { kind: 'pain', label: 'Site is hard to use on a phone', cause: 'broken_path' },
+  ads_to_weak_landing: { kind: 'pain', label: 'Pays for ads but loses visitors', cause: 'ad_leak' },
+  no_online_booking_appointment_trade: { kind: 'pain', label: 'Works by appointment, no online booking', cause: 'no_digital_capture' },
+  phone_only_no_digital_capture: { kind: 'pain', label: 'Phone is the only way in', cause: 'no_digital_capture' },
+  no_booking_capability: { kind: 'pain', label: 'No online booking', cause: 'no_digital_capture' },
+  no_website_or_dead: { kind: 'pain', label: 'No working website', cause: 'no_digital_capture' },
+  wa_link_in_bio: { kind: 'pain', label: 'Takes orders over WhatsApp', cause: 'no_digital_capture' },
+  dm_to_order_language: { kind: 'pain', label: 'Takes orders in messages', cause: 'no_digital_capture' },
+  directional_review_pain: { kind: 'pain', label: 'Some complaints in reviews', cause: 'reputation_decline' },
+  recent_negative_trend: { kind: 'pain', label: 'Reviews are getting worse', cause: 'reputation_decline' },
+  rating_below_threshold: { kind: 'pain', label: 'Low star rating', cause: 'reputation_decline' },
+  stalled_review_velocity: { kind: 'pain', label: 'Few new reviews', cause: 'reputation_decline' },
+  low_review_volume_vs_cohort: { kind: 'pain', label: 'Fewer reviews than its rivals', cause: 'low_demand_footprint' },
+  demo_viewed: { kind: 'pain', label: 'Opened your demo' },
+  demo_engaged: { kind: 'pain', label: 'Used your demo' },
+  demo_booking_intent: { kind: 'pain', label: 'Tried to book in your demo' },
+
+  // Change: something new since the last check.
+  rating_declined: { kind: 'change', label: 'Rating went down' },
+  review_count_rose: { kind: 'change', label: 'More reviews' },
+  review_volume_increased: { kind: 'change', label: 'More reviews' },
+  new_negative_review: { kind: 'change', label: 'New bad review' },
+  new_review_complaint_theme: { kind: 'change', label: 'New kind of complaint' },
+  review_complaint_theme_increased: { kind: 'change', label: 'More of the same complaint' },
+  meta_ad_campaign_started: { kind: 'change', label: 'Started Facebook ads' },
+  meta_ad_campaign_stopped: { kind: 'change', label: 'Stopped Facebook ads' },
+  ads_appeared: { kind: 'change', label: 'Started to advertise' },
+  ad_activity_increased: { kind: 'change', label: 'Advertises more' },
+  website_became_unreachable: { kind: 'change', label: 'Website stopped working' },
+  website_recently_disappeared: { kind: 'change', label: 'Website disappeared' },
+  website_recently_launched: { kind: 'change', label: 'New website' },
+  website_redesigned: { kind: 'change', label: 'Website redesigned' },
+  website_quality_declined: { kind: 'change', label: 'Website got worse' },
+  booking_system_removed: { kind: 'change', label: 'Online booking removed' },
+  booking_path_became_broken: { kind: 'change', label: 'Booking link stopped working' },
+  booking_path_recovered: { kind: 'change', label: 'Booking link works again' },
+  inquiry_form_became_broken: { kind: 'change', label: 'Contact page stopped working' },
+  inquiry_form_recovered: { kind: 'change', label: 'Contact page works again' },
+  inquiry_path_mobile_degraded: { kind: 'change', label: 'Site got harder to use on a phone' },
+  business_status_changed: { kind: 'change', label: 'Opened or closed' },
+  address_changed: { kind: 'change', label: 'Moved' },
+  hours_changed: { kind: 'change', label: 'New opening hours' },
+  temporal_change_detected: { kind: 'change', label: 'Something changed' },
+} as const satisfies Record<string, SignalInfo>;
+
+type SignalOfKind<K extends SignalInfo['kind']> = {
+  [T in keyof typeof SIGNALS]: (typeof SIGNALS)[T]['kind'] extends K ? T : never;
+}[keyof typeof SIGNALS];
+
+export type MoneySignalType = SignalOfKind<'money'>;
+export type PainSignalType = SignalOfKind<'pain'>;
+export type ChangeSignalType = SignalOfKind<'change'>;
+
+const known: Record<string, SignalInfo | undefined> = SIGNALS;
+
+/** Plain words for a signal, or null when the signal is not in the list. */
+export const signalLabel = (type: string): string | null => known[type]?.label || null;
+
+export const painCauseOf = (type: string): PainCause | undefined => known[type]?.cause;

@@ -4,7 +4,6 @@ import { apifyBudgetTracker } from '../budget/apifyBudgetTracker';
 import { safePromptData } from '../../agents/enrichment/lib/untrustedContent';
 import { logger } from '../core/logger';
 import { EnrichmentOutput, HarvestedSignal, LeadGenMode, RawLeadData } from '../../src/types';
-import { gradeResponsiveness } from './captureFailureSignals';
 
 /**
  * Stage 2 — metered (Apify credits). Invoked ONLY for `instagram` / `facebook`
@@ -14,6 +13,30 @@ import { gradeResponsiveness } from './captureFailureSignals';
  * a real account; only the Apify actors are used. When Apify is not live or no
  * actor is configured, this returns [] rather than fabricating any signal.
  */
+
+/** Facebook/Meta responsiveness descriptor, normalized. */
+export type ResponsivenessGrade = 'instant' | 'fast' | 'slow' | 'absent' | 'unknown';
+
+/**
+ * Interprets the raw responsiveness value captured from a Facebook page into a
+ * grade. Conservative: anything we cannot confidently classify → 'unknown'.
+ */
+export function gradeResponsiveness(value: unknown, hasBadge: boolean | null): ResponsivenessGrade {
+  if (typeof value === 'string') {
+    const text = value.toLowerCase();
+    if (/instant|very responsive|minutes/.test(text)) return 'instant';
+    if (/hour|within a day/.test(text)) return 'fast';
+    if (/days?|slow|rarely/.test(text)) return 'slow';
+  }
+  if (typeof value === 'number') {
+    // Treat a response rate < 0.5 as slow, ≥ 0.9 as fast.
+    if (value >= 0.9) return 'fast';
+    if (value < 0.5) return 'slow';
+    return 'fast';
+  }
+  if (hasBadge === false) return 'absent';
+  return 'unknown';
+}
 
 /** DM-to-order intent phrases (case-insensitive). Single source of truth. */
 export const DM_TO_ORDER_PHRASES = [

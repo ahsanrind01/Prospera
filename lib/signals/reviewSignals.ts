@@ -129,7 +129,8 @@ export function detectReviewSignals(input: ReviewSignalInput): HarvestedSignal[]
       source: 'apify_maps',
       sourceUrl: quotes[0]?.reviewUrl || sourceUrl,
       observedAt,
-      corroborated: false,
+      // Two customers who wrote the same thing are two independent sources.
+      corroborated: unreachable.count >= 2,
       freshness: complaintFreshness(quotes),
     });
   } else if (hasActionableDirectionalReviewEvidence(reviewIntel)) {

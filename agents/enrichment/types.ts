@@ -7,6 +7,8 @@ import {
   InquiryPathAudit,
   FormEndpoint,
   EmbeddedFormWidget,
+  SiteTool,
+  UnreadReason,
 } from '../../src/types';
 
 export interface ScrapedSignals {
@@ -15,6 +17,7 @@ export interface ScrapedSignals {
   sslStatus: 'https' | 'https_invalid_certificate' | 'http_only' | 'none' | 'unknown';
   sslVerified?: boolean;
   fetchSucceeded: boolean;
+  unreadReason?: UnreadReason;
   statusCode?: number;
   mobileOptimizedHint: boolean;
   mobileDetectionStatus?: 'responsive' | 'not_detected' | 'uncertain';
@@ -51,6 +54,13 @@ export interface ScrapedSignals {
     hasCanonical: boolean;
     hasSchemaOrg: boolean;
   };
+  /** Tools the site loads: booking, chat, call tracking, text-back and so on. */
+  siteTools?: SiteTool[];
+  adTags?: { googleAds: boolean; metaPixel: boolean; tiktokPixel: boolean };
+  /** Name of the owner, only when the site or its business data says who it is. */
+  ownerName?: string | null;
+  /** The site promises 24/7 or emergency service. */
+  promisesEmergencyService?: boolean;
   detectedAdSpend: boolean;
   detectedEcommercePlatform: string | null;
   hiringSignal: boolean;
@@ -83,6 +93,10 @@ export interface ScrapedSignals {
 export interface HeadlessBrowserResult {
   html: string;
   finalUrl: string;
+  /** HTTP status of the page itself. */
+  status?: number;
+  /** Every address the page asked for: scripts, tags and widgets. */
+  requestedUrls?: string[];
   tlsError?: boolean;
   performanceTiming?: ScrapedSignals['performanceTiming'];
 }

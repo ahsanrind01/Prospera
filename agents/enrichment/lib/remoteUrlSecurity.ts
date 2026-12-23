@@ -114,10 +114,3 @@ export async function safeRemoteFetch(value: string, init: RequestInit = {}): Pr
     request.end();
   });
 }
-
-/** Convert a validated target into a Playwright URL while preserving Host. */
-export function pinnedPlaywrightRequest(target: SafeRemoteTarget): { url: string; headers: Record<string, string> } {
-  const pinned = new URL(target.url.toString());
-  pinned.hostname = target.address;
-  return { url: pinned.toString(), headers: { Host: target.url.host } };
-}

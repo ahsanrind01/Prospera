@@ -63,9 +63,13 @@ export const ScoreBadge: React.FC<{ lead: LeadRecord }> = ({ lead }) => {
 /** Plain wording for the signals that matter when scanning a list. */
 const SIGNAL_CHIPS: Array<{ types: string[]; label: string; title: string; tone: string }> = [
   { types: ['ads_to_weak_landing'], label: 'Ads lead to a weak page', title: 'Pays for ads that open a broken or slow page', tone: NOTICE },
-  { types: ['customer_reported_unreachable', 'unanswered_phone'], label: 'Hard to reach by phone', title: 'Customers say so in reviews', tone: NOTICE },
+  { types: ['customer_reported_unreachable'], label: 'Customers say nobody answers', title: 'Seen in public reviews', tone: PROBLEM },
+  { types: ['emergency_promise_closed_hours'], label: 'Promises 24/7, but closes', title: 'The website promises help at any hour, but the Google hours say closed', tone: PROBLEM },
+  { types: ['booking_path_broken', 'inquiry_form_broken'], label: 'Contact link does not work', title: 'We opened the link twice and the page does not exist', tone: PROBLEM },
   { types: ['meta_active_ads', 'meta_sustained_ads'], label: 'Runs Facebook ads', title: 'Active ads found on Facebook or Instagram', tone: INFO },
+  { types: ['google_ads_active'], label: 'Runs Google ads', title: 'Found in Google\'s public list of ads', tone: INFO },
   { types: ['google_ads_pixel'], label: 'Tracks Google ads', title: 'Google Ads tag found on the website', tone: INFO },
+  { types: ['call_tracking'], label: 'Pays for call tracking', title: 'Phone calls are worth money to this business', tone: INFO },
   { types: ['meta_pixel'], label: 'Tracks Facebook ads', title: 'Facebook tracking tag found on the website', tone: INFO },
   { types: ['booking_saas'], label: 'Uses a booking tool', title: 'An online booking service was found', tone: INFO },
   { types: ['aggregator_listing'], label: 'Listed on a marketplace', title: 'Found on a directory or marketplace', tone: INFO },

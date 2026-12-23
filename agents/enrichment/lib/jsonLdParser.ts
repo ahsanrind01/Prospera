@@ -1,6 +1,14 @@
 import { JsonLdBusinessData } from '../../../src/types';
 import { normalizeE164Phone } from '../../../lib/leadEngine/dedupe';
 
+const OWNER_TITLE = /\b(?:owner|founder|co-founder|proprietor|principal|managing director|president)\b/i;
+
+function personName(value: unknown): string | null {
+  const person = (Array.isArray(value) ? value[0] : value) as any;
+  const name = (typeof person === 'string' ? person : person?.name)?.trim?.();
+  return typeof name === 'string' && /^\p{L}[\p{L}.'’-]*(?: \p{L}[\p{L}.'’-]*){1,3}$/u.test(name) ? name : null;
+}
+
 /**
  * Extracts and parses JSON-LD structured data blocks from HTML.
  * Inspects LocalBusiness, Organization, Restaurant, Dentist, and related schemas.
@@ -39,6 +47,7 @@ export function extractJsonLdData(html: string, locationOrCountry?: string): Jso
   if (jsonBlocks.length === 0) return null;
 
   const businessNodes: Record<string, any>[] = [];
+  let ownerName: string | null = null;
 
   function collectNodes(item: unknown) {
     if (!item || typeof item !== 'object') return;
@@ -54,6 +63,12 @@ export function extractJsonLdData(html: string, locationOrCountry?: string): Jso
 
     const rawType = obj['@type'] || obj['type'];
     const types = Array.isArray(rawType) ? rawType : typeof rawType === 'string' ? [rawType] : [];
+    ownerName ||= personName(obj.founder || obj.founders || obj.owner);
+    // A person is not a business: the author of a blog post also has a name and profiles.
+    if (types.some((type: unknown) => String(type).toLowerCase() === 'person')) {
+      if (OWNER_TITLE.test(String(obj.jobTitle || ''))) ownerName ||= personName(obj);
+      return;
+    }
     const isBusinessOrOrg = types.some((t: string) => {
       const lower = String(t).toLowerCase();
       return (
@@ -86,7 +101,7 @@ export function extractJsonLdData(html: string, locationOrCountry?: string): Jso
     collectNodes(block);
   }
 
-  if (businessNodes.length === 0) return null;
+  if (businessNodes.length === 0) return ownerName ? { ownerName } : null;
 
   // Merge attributes across discovered business nodes
   let name: string | null = null;
@@ -233,5 +248,6 @@ export function extractJsonLdData(html: string, locationOrCountry?: string): Jso
     openingHours: openingHours.length > 0 ? Array.from(new Set(openingHours)) : null,
     sameAs: sameAs.length > 0 ? Array.from(new Set(sameAs)) : null,
     serviceOfferings: serviceOfferings.length > 0 ? Array.from(new Set(serviceOfferings)) : null,
+    ownerName,
   };
 }

@@ -1,5 +1,5 @@
 import { logger } from '../core/logger';
-import { extractEmailsFromHtml, extractPhoneCandidates } from '../../agents/enrichment/featureParser';
+import { extractEmailsFromHtml, extractPhones } from '../../agents/enrichment/featureParser';
 import type { RawLeadData } from '../../src/types';
 
 /**
@@ -100,7 +100,7 @@ export async function deepCrawlContactPages(lead: RawLeadData, opts?: {
       pagesWithText.push(url);
       const htmlBody = stripNonBodyTags(text);
       for (const email of extractEmailsFromHtml(htmlBody)) emails.add(email);
-      for (const phone of extractPhoneCandidates(htmlBody)) phones.add(phone);
+      for (const phone of extractPhones(htmlBody)) phones.add(phone);
     } catch (err: any) {
       logger.debug({ url, err: err.message }, '[DeepCrawl] page fetch failed');
     }

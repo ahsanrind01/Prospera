@@ -1,3 +1,4 @@
+import type { ChangeSignalType, MoneySignalType, PainSignalType } from '../lib/signals/signalList';
 export type LeadStatus =
   | 'found'
   | 'enriching'
@@ -170,13 +171,6 @@ export interface EmbeddedFormWidget {
   sourceUrl: string | null;       // page it was embedded on
 }
 
-export interface InquiryPathCheckMobile {
-  status: 'usable' | 'degraded' | 'uncertain' | 'blocked';
-  horizontalOverflow?: boolean;
-  submitReachable?: boolean;
-  evidence?: string[];
-}
-
 export interface InquiryPathAudit {
   overallStatus: 'working' | 'partial' | 'broken' | 'missing' | 'uncertain';
   checkedAt: string;
@@ -204,8 +198,6 @@ export interface InquiryPathAudit {
     /** Endpoints inspected and how each was judged. */
     endpointFindings: Array<{ action: string | null; actionKind: FormEndpoint['actionKind']; verdict: 'ok' | 'unverified' | 'broken'; note: string }>;
   };
-  /** Fix 5 — real mobile-viewport render findings for the primary inquiry path. */
-  mobileFormAudit?: InquiryPathCheckMobile;
 }
 
 export type OutreachChannel = 'whatsapp' | 'email';
@@ -276,6 +268,8 @@ export interface JsonLdBusinessData {
   serviceOfferings?: string[] | null;
   priceRange?: string | null;
   schemaType?: string | null;
+  /** Owner or founder named in the site's structured data. */
+  ownerName?: string | null;
 }
 
 export interface OutreachContactControl {
@@ -700,6 +694,17 @@ export interface CompetitiveContext {
   observedAt: string;
 }
 
+export type SiteToolKind = 'text_back' | 'call_tracking' | 'field_service' | 'lead_marketplace' | 'chat' | 'booking' | 'form' | 'payments';
+
+/** A known tool found in the code of a business's website. */
+export interface SiteTool {
+  name: string;
+  kind: SiteToolKind;
+}
+
+/** 'gone' means that the address leads nowhere (not found, or no such domain). Only that is proof of a dead site. */
+export type UnreadReason = 'gone' | 'server_error' | 'robots' | 'blocked' | 'certificate' | 'no_answer';
+
 export interface EnrichmentOutput {
   // Existing fields for 100% backward compatibility
   hasWebsite: boolean;
@@ -763,6 +768,8 @@ export interface EnrichmentOutput {
 
   // New Deep Sales-Oriented Website Audit Fields
   websiteExistenceStatus?: WebsiteExistenceStatus;
+  /** Why no page could be read. Empty when the site was read. */
+  unreadReason?: UnreadReason;
   /** Result of the first-party probe when a secondary crawler later confirmed pages. */
   directWebsiteExistenceStatus?: WebsiteExistenceStatus;
   websiteAudit?: WebsiteAuditScore;
@@ -793,6 +800,13 @@ export interface EnrichmentOutput {
   };
 
   // Commercial Intent & Budget Signals
+  /** Tools the site loads: booking, chat, call tracking, text-back and so on. */
+  siteTools?: SiteTool[];
+  adTags?: { googleAds: boolean; metaPixel: boolean; tiktokPixel: boolean };
+  /** Name of the owner, only when the site or its business data says who it is. */
+  ownerName?: string | null;
+  /** The site promises 24/7 or emergency service. */
+  promisesEmergencyService?: boolean;
   detectedAdSpend?: boolean;
   detectedEcommercePlatform?: string | null;
   hiringSignal?: boolean;
@@ -1626,38 +1640,7 @@ export type LeadGenMode = 'website' | 'ai_agent' | 'instagram' | 'facebook' | 'r
 
 export type ContactabilityRung = 'C0' | 'C1' | 'C2' | 'C3' | 'C4' | 'C5';
 
-export type ChangeSignalType =
-  | 'rating_declined'
-  | 'review_count_rose'
-  | 'new_review_complaint_theme'
-  | 'meta_ad_campaign_started'
-  | 'meta_ad_campaign_stopped'
-  | 'website_became_unreachable'
-  | 'booking_system_removed'
-  | 'website_redesigned'
-  | 'website_recently_disappeared' | 'website_recently_launched' | 'website_quality_declined'
-  | 'review_volume_increased' | 'new_negative_review' | 'review_complaint_theme_increased'
-  | 'booking_path_became_broken' | 'booking_path_recovered' | 'inquiry_form_became_broken' | 'inquiry_form_recovered' | 'inquiry_path_mobile_degraded'
-  | 'ads_appeared' | 'ad_activity_increased' | 'business_status_changed' | 'address_changed' | 'hours_changed'
-  | 'temporal_change_detected';
-
-export type MoneySignalType =
-  | 'meta_sustained_ads' | 'meta_active_ads' | 'google_ads_pixel' | 'meta_pixel'
-  | 'tiktok_pixel' | 'booking_saas' | 'ecommerce_platform' | 'aggregator_listing'
-  | 'multi_branch' | 'hiring_signal' | 'review_velocity_positive'
-  | 'boosted_social_posts' | 'follower_scale' | 'analytics_only' | 'high_review_volume';
-
-export type PainSignalType =
-  | 'unanswered_price_comments' | 'ads_to_weak_landing' | 'recent_negative_trend'
-  | 'unanswered_negative_reviews' | 'unanswered_phone' | 'customer_reported_unreachable'
-  | 'dm_to_order_language' | 'no_booking_capability'
-  | 'rating_below_threshold' | 'low_review_volume_vs_cohort' | 'stalled_review_velocity'
-  | 'wa_link_in_bio' | 'no_website_or_dead' | 'missing_response_badge'
-  | 'inquiry_path_missing' | 'booking_path_broken' | 'inquiry_form_broken' | 'inquiry_path_mobile_failure'
-  | 'no_online_booking_appointment_trade' | 'closed_evenings_evening_demand' | 'phone_only_no_digital_capture'
-  | 'directional_review_pain' | 'slow_response_badge' | 'measured_capture_failure' | 'unanswered_public_questions'
-  | 'form_action_broken' | 'form_delivery_unverified' | 'form_capture_at_risk' | 'embedded_widget_broken' | 'inquiry_form_mobile_broken'
-  | 'demo_viewed' | 'demo_engaged' | 'demo_booking_intent';
+export type { ChangeSignalType, MoneySignalType, PainSignalType };
 
 export type SignalStrength = 'strong' | 'medium' | 'weak';
 

@@ -284,7 +284,7 @@ async function runHighLeverageTestSuite() {
     `;
     const signals = await parseFeaturesAndSignals(iframeHtml, 'https://dallasdental.com', true, false, false);
     test('Booking iframe detects Calendly and sets booking capability to present', () => {
-      assert.equal(signals.bookingProvider, 'calendly');
+      assert.equal(signals.bookingProvider, 'Calendly');
       assert.equal(signals.hasBookingOrPayment, true);
       assert.equal(signals.bookingDetectionStatus, 'present');
     });
@@ -296,7 +296,7 @@ async function runHighLeverageTestSuite() {
     `;
     const signals = await parseFeaturesAndSignals(freshaHtml, 'https://austinsalon.com', true, false, false);
     test('Booking iframe detects Fresha embed', () => {
-      assert.equal(signals.bookingProvider, 'fresha');
+      assert.equal(signals.bookingProvider, 'Fresha');
       assert.equal(signals.hasBookingOrPayment, true);
     });
   })();

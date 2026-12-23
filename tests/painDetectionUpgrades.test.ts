@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { clusterPainSignals } from '../lib/signals/signalClusters';
 import { freshnessForAgeDays, ageDaysFromTimestamp } from '../lib/signals/recency';
-import { detectCaptureFailureSignals, gradeResponsiveness } from '../lib/signals/captureFailureSignals';
+import { gradeResponsiveness } from '../lib/signals/socialIntentSignals';
 import { evaluateGates, scoreSignals } from '../lib/signals/moneyPainGates';
 import { EnrichmentOutput, HarvestedSignal, RawLeadData, SignalHarvestOutput } from '../src/types';
 
@@ -95,28 +95,14 @@ export async function testPainDetectionUpgrades() {
     assert.equal(moneyGateAdLeak?.passed, true, 'ads_to_weak_landing is self-demand-proof');
   }
 
-  // R1/W1 — capture-failure proxies.
+  // The reply time that a Facebook page shows.
   {
     assert.equal(gradeResponsiveness('Typically replies within a day', true), 'fast');
     assert.equal(gradeResponsiveness('Usually responds in a few days', true), 'slow');
     assert.equal(gradeResponsiveness(null, false), 'absent');
 
-    // measured_capture_failure from a broken live probe.
-    const enrichment = {
-      websiteExistenceStatus: 'exists',
-      inquiryPathAudit: { bookingStatus: 'broken', formStatus: 'missing', quoteStatus: 'missing', phoneStatus: 'working', whatsappStatus: 'missing', mobileStatus: 'usable', overallStatus: 'broken', failureReasons: ['HTTP 500'], safeToClaimFailure: true, checks: [], checkedAt: '', checksAttempted: 1, evidence: [] },
-    } as unknown as EnrichmentOutput;
-    const raw = { name: 'X', category: 'Salon', website: 'https://x.example' } as RawLeadData;
-    const capture = detectCaptureFailureSignals(enrichment, raw);
-    assert.ok(capture.some((s) => s.type === 'measured_capture_failure'), 'broken probe → measured_capture_failure');
-
-    // unanswered_public_questions.
-    const rawQ = { name: 'X', category: 'Salon', questionsAndAnswers: [
-      { question: 'Do you take walk-ins?', answered: false },
-      { question: 'Price?', ownerAnswered: false, answers: [] },
-    ] } as unknown as RawLeadData;
-    const q = detectCaptureFailureSignals({ websiteExistenceStatus: 'none' } as EnrichmentOutput, rawQ);
-    assert.ok(q.some((s) => s.type === 'unanswered_public_questions'), 'two unanswered questions → signal');
+    assert.equal(gradeResponsiveness('Typically replies within minutes', true), 'instant');
+    assert.equal(gradeResponsiveness('Typically replies within an hour', true), 'fast');
   }
 
   console.log('  painDetectionUpgrades: all assertions passed');

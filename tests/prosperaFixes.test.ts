@@ -1,8 +1,4 @@
-import {
-  isIgnoredEmail,
-  isRealEmailTld,
-  isArtifactEmail,
-} from '../agents/enrichment/featureParser';
+import { isPlausibleBusinessEmail } from '../lib/leadEngine/emailSanity';
 import { detectWafChallenge } from '../agents/visualAudit/wafDetection';
 import {
   calculatePainEvidence,
@@ -26,13 +22,11 @@ function expect(label: string, actual: unknown, expected: unknown): void {
 }
 
 // FIX 1: email extractor
-expect('FIX1 artifact: frame-*@mhtml.blink', isIgnoredEmail('frame-096ac6195c08bdde61da371de8632864@mhtml.blink'), true);
-expect('FIX1 artifact: cid:', isIgnoredEmail('cid:image.png@example.com'), true);
-expect('FIX1 real: gmail', isIgnoredEmail('foo@gmail.com') === false, true);
-expect('FIX1 real: business domain co.uk', isIgnoredEmail('hello@acme.co.uk') === false, true);
-expect('FIX1 .blink TLD', isRealEmailTld('blink'), false);
-expect('FIX1 .com TLD', isRealEmailTld('com'), true);
-expect('FIX1 hex id pattern', isIgnoredEmail('abcdef0123456789abcdef0123456789@example.com'), true);
+expect('FIX1 artifact: frame-*@mhtml.blink', isPlausibleBusinessEmail('frame-096ac6195c08bdde61da371de8632864@mhtml.blink'), false);
+expect('FIX1 artifact: cid:', isPlausibleBusinessEmail('cid:image.png@example.com'), false);
+expect('FIX1 real: gmail', isPlausibleBusinessEmail('foo@gmail.com'), true);
+expect('FIX1 real: business domain co.uk', isPlausibleBusinessEmail('hello@acme.co.uk'), true);
+expect('FIX1 hex id pattern', isPlausibleBusinessEmail('abcdef0123456789abcdef0123456789@example.com'), false);
 
 // FIX 2: WAF detection
 expect('FIX2 cloudflare challenge', detectWafChallenge('Checking your browser before accessing acme.com. Ray ID: 8a1b2c3d4e5f6789').blocked, true);
