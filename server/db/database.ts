@@ -36,6 +36,7 @@ import {
   discoveryCells,
   reviewCache,
 } from './schema';
+import { leadFromRow, leadValues } from './leadRow';
 import {
   AgentTelemetryRecord,
   CostLedgerEntry,
@@ -610,6 +611,7 @@ class DatabaseService {
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS contact_routes JSONB;
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS next_review_at TEXT;
           ALTER TABLE leads ADD COLUMN IF NOT EXISTS current_trigger TEXT;
+          ALTER TABLE leads ADD COLUMN IF NOT EXISTS decision_summary JSONB;
           CREATE TABLE IF NOT EXISTS lead_change_events (
             id TEXT PRIMARY KEY,
             lead_id TEXT NOT NULL REFERENCES leads(id),
@@ -1580,51 +1582,14 @@ class DatabaseService {
 
     try {
       await this.db.insert(leads).values({
-        id: lead.id,
-        runId: lead.runId,
-        placeId,
-        status: lead.status,
-        disposition: lead.disposition || null,
-        contactabilityGrade: lead.contactabilityGrade || null,
-        identityConfidence: lead.identityConfidence ?? null,
-        commercialFit: lead.commercialFit ?? null,
-        painEvidence: lead.painEvidence ?? null,
-        contactability: lead.contactability || null,
-        nurtureReason: lead.nurtureReason || null,
-        recheckAfter: lead.recheckAfter || null,
-        contactRoutes: lead.contactRoutes || null,
-        nextReviewAt: lead.nextReviewAt || null,
-        currentTrigger: lead.currentTrigger || null,
-        decisionSummary: lead.decisionSummary || null,
-        raw: lead.raw,
+        ...leadValues(lead),
         isSynthetic: Boolean(lead.isSynthetic ?? lead.raw?.isSynthetic),
         possibleDuplicateUnresolved,
-        enrichment: lead.enrichment,
-        visualAudit: lead.visualAudit,
-        buyerIntelligence: lead.buyerIntelligence,
-        scoring: lead.scoring,
-        arbiter: lead.arbiter,
-        mode: (lead as any).mode || undefined,
-        moneyScore: (lead as any).moneyScore,
-        painScore: (lead as any).painScore,
-        signalHarvest: (lead as any).signalHarvest,
-        offerAssessment: (lead as any).offerAssessment,
         yieldScore: lead.yieldScore || lead.raw?.yieldAssessment?.yieldScore || null,
         yieldBand: lead.yieldBand || lead.raw?.yieldAssessment?.yieldBand || null,
-        finalScore: lead.finalScore,
-        tier,
         priority: lead.priority || lead.scoring?.priority || null,
-        draft: lead.draft,
-        salesOutcome: lead.salesOutcome || null,
-        approvedAt: lead.approvedAt || null,
-        sentAt: lead.sentAt || null,
         deliveryStatus: lead.deliveryStatus || 'not_sent',
-        deliveryAttemptKey: lead.deliveryAttemptKey || null,
-        rejectedAt: lead.rejectedAt || null,
-        errorMessage: lead.errorMessage || null,
-        createdAt: lead.createdAt,
-        updatedAt: lead.updatedAt,
-      });
+      } as typeof leads.$inferInsert);
       return { ...lead, placeId, tier, possibleDuplicateUnresolved, priority: lead.priority || lead.scoring?.priority };
     } catch (err: any) {
       logger.error({ err: err.message, leadId: lead.id }, 'Error creating lead in PostgreSQL');
@@ -2226,60 +2191,7 @@ class DatabaseService {
     try {
       const results = await this.db.select().from(leads).where(eq(leads.id, leadId)).limit(1);
       if (results.length === 0) return null;
-      const l = validatePersistedLead(results[0]);
-      return {
-        id: l.id,
-        runId: l.runId,
-        placeId: l.placeId || l.raw?.placeId || undefined,
-        status: l.status as LeadStatus,
-        disposition: (l as any).disposition || undefined,
-        contactabilityGrade: (l as any).contactabilityGrade || undefined,
-        identityConfidence: (l as any).identityConfidence ?? undefined,
-        commercialFit: (l as any).commercialFit ?? undefined,
-        painEvidence: (l as any).painEvidence ?? undefined,
-        contactability: (l as any).contactability || undefined,
-        nurtureReason: (l as any).nurtureReason ?? null,
-        recheckAfter: (l as any).recheckAfter ?? null,
-        contactRoutes: (l as any).contactRoutes || undefined,
-        nextReviewAt: (l as any).nextReviewAt || null,
-        currentTrigger: (l as any).currentTrigger || null,
-        decisionSummary: (l as any).decisionSummary || undefined,
-        raw: l.raw,
-        isSynthetic: l.isSynthetic,
-        categoryUnverified: Boolean(l.raw?.categoryUnverified),
-        verificationStatus: l.raw?.verificationStatus,
-        verificationReasons: l.raw?.verificationReasons,
-        entityType: l.raw?.entityType,
-        commercialEligibility: l.raw?.commercialEligibility,
-        eligibilityConfidence: l.raw?.eligibilityConfidence,
-        eligibilityReasons: l.raw?.eligibilityReasons,
-        eligibilityEvidence: l.raw?.eligibilityEvidence,
-        enrichment: l.enrichment || undefined,
-        visualAudit: l.visualAudit || l.raw?.visualAudit || undefined,
-        buyerIntelligence: l.buyerIntelligence || undefined,
-        scoring: l.scoring || undefined,
-        arbiter: l.arbiter || undefined,
-        mode: (l.mode as LeadGenMode) || undefined,
-        moneyScore: l.moneyScore ?? undefined,
-        painScore: l.painScore ?? undefined,
-        signalHarvest: l.signalHarvest || undefined,
-        offerAssessment: l.offerAssessment || undefined,
-        finalScore: l.finalScore !== null ? l.finalScore : undefined,
-        tier: (l.tier as any) || undefined,
-        priority: (l.priority as any) || l.scoring?.priority || undefined,
-        draft: l.draft || undefined,
-        manualOutreachAsset: l.manualOutreachAsset || undefined,
-        outreachBundle: l.outreachBundle || undefined,
-        salesOutcome: l.salesOutcome || undefined,
-        approvedAt: l.approvedAt,
-        sentAt: l.sentAt,
-        deliveryStatus: (l as any).deliveryStatus || 'not_sent',
-        deliveryAttemptKey: (l as any).deliveryAttemptKey || null,
-        rejectedAt: l.rejectedAt,
-        errorMessage: l.errorMessage,
-        createdAt: l.createdAt,
-        updatedAt: l.updatedAt,
-      };
+      return leadFromRow(validatePersistedLead(results[0]));
     } catch (err: any) {
       logger.error({ err: err.message, leadId }, 'Error getting lead from PostgreSQL');
       if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Lead lookup', err);
@@ -2305,53 +2217,7 @@ class DatabaseService {
     }
 
     try {
-      const updateData: Record<string, any> = {
-        updatedAt: new Date().toISOString(),
-      };
-      if (updates.placeId !== undefined) updateData.placeId = updates.placeId;
-      if (updates.raw !== undefined) {
-        updateData.raw = updates.raw;
-        if (!updates.placeId && updates.raw.placeId) {
-          updateData.placeId = updates.raw.placeId;
-        }
-      }
-      if (updates.isSynthetic !== undefined) updateData.isSynthetic = updates.isSynthetic;
-      if (updates.enrichment !== undefined) updateData.enrichment = updates.enrichment;
-      if (updates.visualAudit !== undefined) updateData.visualAudit = updates.visualAudit;
-      if (updates.buyerIntelligence !== undefined) updateData.buyerIntelligence = updates.buyerIntelligence;
-      if (updates.scoring !== undefined) updateData.scoring = updates.scoring;
-      if (updates.arbiter !== undefined) updateData.arbiter = updates.arbiter;
-      if ((updates as any).mode !== undefined) updateData.mode = (updates as any).mode;
-      if ((updates as any).moneyScore !== undefined) updateData.moneyScore = (updates as any).moneyScore;
-      if ((updates as any).painScore !== undefined) updateData.painScore = (updates as any).painScore;
-      if ((updates as any).signalHarvest !== undefined) updateData.signalHarvest = (updates as any).signalHarvest;
-      if ((updates as any).offerAssessment !== undefined) updateData.offerAssessment = (updates as any).offerAssessment;
-      if (updates.finalScore !== undefined) updateData.finalScore = updates.finalScore;
-      if (updates.tier !== undefined) updateData.tier = updates.tier;
-      if (updates.priority !== undefined) updateData.priority = updates.priority;
-      if (updates.draft !== undefined) updateData.draft = updates.draft;
-      if (updates.manualOutreachAsset !== undefined) updateData.manual_outreach_asset = updates.manualOutreachAsset;
-      if (updates.outreachBundle !== undefined) updateData.outreach_bundle = updates.outreachBundle;
-      if (updates.salesOutcome !== undefined) updateData.salesOutcome = updates.salesOutcome;
-      if (updates.approvedAt !== undefined) updateData.approvedAt = updates.approvedAt;
-      if (updates.sentAt !== undefined) updateData.sentAt = updates.sentAt;
-      if (updates.deliveryStatus !== undefined) updateData.deliveryStatus = updates.deliveryStatus;
-      if (updates.deliveryAttemptKey !== undefined) updateData.deliveryAttemptKey = updates.deliveryAttemptKey;
-      if (updates.rejectedAt !== undefined) updateData.rejectedAt = updates.rejectedAt;
-      if (updates.errorMessage !== undefined) updateData.errorMessage = updates.errorMessage;
-      if (updates.disposition !== undefined) updateData.disposition = updates.disposition;
-      if (updates.contactabilityGrade !== undefined) updateData.contactabilityGrade = updates.contactabilityGrade;
-      if (updates.identityConfidence !== undefined) updateData.identityConfidence = updates.identityConfidence;
-      if (updates.commercialFit !== undefined) updateData.commercialFit = updates.commercialFit;
-      if (updates.painEvidence !== undefined) updateData.painEvidence = updates.painEvidence;
-      if (updates.contactability !== undefined) updateData.contactability = updates.contactability;
-      if (updates.nurtureReason !== undefined) updateData.nurtureReason = updates.nurtureReason;
-      if (updates.recheckAfter !== undefined) updateData.recheckAfter = updates.recheckAfter;
-      if (updates.contactRoutes !== undefined) updateData.contactRoutes = updates.contactRoutes;
-      if (updates.nextReviewAt !== undefined) updateData.nextReviewAt = updates.nextReviewAt;
-      if (updates.currentTrigger !== undefined) updateData.currentTrigger = updates.currentTrigger;
-      if ((updates as any).decisionSummary !== undefined) updateData.decisionSummary = (updates as any).decisionSummary;
-
+      const updateData = { ...leadValues(updates), updatedAt: new Date().toISOString() };
       await this.db.update(leads).set(updateData).where(eq(leads.id, leadId));
       return await this.getLead(leadId);
     } catch (err: any) {
@@ -2403,7 +2269,7 @@ class DatabaseService {
       assertLeadTransition(fromStatus, next);
       const changedAt = new Date().toISOString();
       const result = await tx.update(leads)
-        .set({ status: next, updatedAt: changedAt, ...(extra || {}) as any })
+        .set({ ...leadValues(extra || {}), status: next, updatedAt: changedAt })
         .where(and(eq(leads.id, leadId), eq(leads.status, fromStatus)))
         .returning({ id: leads.id });
       if (!result.length) return false;
@@ -2873,53 +2739,7 @@ class DatabaseService {
         : this.db.select().from(leads).orderBy(desc(leads.createdAt));
 
       const results = await query;
-      return results.map((row) => { const l = validatePersistedLead(row); return ({
-        id: l.id,
-        runId: l.runId,
-        placeId: l.placeId || l.raw?.placeId || undefined,
-        status: l.status as LeadStatus,
-        disposition: (l as any).disposition || undefined,
-        contactabilityGrade: (l as any).contactabilityGrade || undefined,
-        identityConfidence: (l as any).identityConfidence ?? undefined,
-        commercialFit: (l as any).commercialFit ?? undefined,
-        painEvidence: (l as any).painEvidence ?? undefined,
-        contactability: (l as any).contactability || undefined,
-        nurtureReason: (l as any).nurtureReason ?? null,
-        recheckAfter: (l as any).recheckAfter ?? null,
-        contactRoutes: (l as any).contactRoutes || undefined,
-        nextReviewAt: (l as any).nextReviewAt || null,
-        currentTrigger: (l as any).currentTrigger || null,
-        decisionSummary: (l as any).decisionSummary || undefined,
-        raw: l.raw,
-        isSynthetic: l.isSynthetic,
-        categoryUnverified: Boolean(l.raw?.categoryUnverified),
-        verificationStatus: l.raw?.verificationStatus,
-        verificationReasons: l.raw?.verificationReasons,
-        entityType: l.raw?.entityType,
-        commercialEligibility: l.raw?.commercialEligibility,
-        eligibilityConfidence: l.raw?.eligibilityConfidence,
-        eligibilityReasons: l.raw?.eligibilityReasons,
-        eligibilityEvidence: l.raw?.eligibilityEvidence,
-        enrichment: l.enrichment || undefined,
-        buyerIntelligence: l.buyerIntelligence || undefined,
-        scoring: l.scoring || undefined,
-        arbiter: l.arbiter || undefined,
-        finalScore: l.finalScore !== null ? l.finalScore : undefined,
-        tier: (l.tier as any) || undefined,
-        priority: (l.priority as any) || l.scoring?.priority || undefined,
-        draft: l.draft || undefined,
-        manualOutreachAsset: l.manualOutreachAsset || undefined,
-        outreachBundle: l.outreachBundle || undefined,
-        salesOutcome: l.salesOutcome || undefined,
-        approvedAt: l.approvedAt,
-        sentAt: l.sentAt,
-        deliveryStatus: (l as any).deliveryStatus || 'not_sent',
-        deliveryAttemptKey: (l as any).deliveryAttemptKey || null,
-        rejectedAt: l.rejectedAt,
-        errorMessage: l.errorMessage,
-        createdAt: l.createdAt,
-        updatedAt: l.updatedAt,
-      }); });
+      return results.map((row) => leadFromRow(validatePersistedLead(row)));
     } catch (err: any) {
       logger.error({ err: err.message }, 'Error listing leads from PostgreSQL');
       throw new Error(`Lead listing failed: ${err.message}`);

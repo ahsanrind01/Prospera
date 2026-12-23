@@ -29,6 +29,7 @@ import { testSiteFacts } from './siteFacts.test';
 import { testWebsiteReading } from './websiteReading.test';
 import { testTrades } from './trades.test';
 import { testContactResearch } from './contactResearch.test';
+import { testDatabaseSchema } from './databaseSchema.test';
 import { db } from '../server/db/database';
 
 async function runAllTests() {
@@ -61,6 +62,7 @@ async function runAllTests() {
     { name: 'Proof Fact Validator & Trial Demo Agent Builder', fn: testProofAndDemo },
     { name: 'Reviews Engine & Reactivation Campaigns (Bilingual Opt-Out)', fn: testReviewsAndCampaigns },
     { name: 'Calibration Loop, Wilson CI & Operator Approval Gate', fn: testCalibration },
+    { name: 'Database tables match the code, and a lead survives a save', fn: testDatabaseSchema },
     { name: 'Locked System Specification Compliance', fn: testSpecCompliance },
     { name: 'Budget-Safe Apify Meta Ads Acquisition System', fn: testMetaAdsBudgetSystem },
     { name: 'Comprehensive System & Technical Spec Implementation (Phases 1-11)', fn: testComprehensiveSpecPhases },

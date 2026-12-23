@@ -356,20 +356,6 @@ export const reviewCache = pgTable('review_cache', {
   index('review_cache_expiry_idx').on(table.expiresAt),
 ]);
 
-export const leadSuppressions = pgTable('lead_suppressions', {
-  id: text('id').primaryKey(),
-  entityKey: text('entity_key').notNull(),
-  channel: text('channel').default('all'),
-  lastContactedAt: text('last_contacted_at'),
-  doNotContact: boolean('do_not_contact').notNull().default(false),
-  reason: text('reason'),
-  createdAt: text('created_at').notNull(),
-  updatedAt: text('updated_at').notNull(),
-}, (table) => [
-  index('lead_suppressions_entity_key_idx').on(table.entityKey),
-  index('lead_suppressions_do_not_contact_idx').on(table.doNotContact),
-]);
-
 export const inboundReplies = pgTable('inbound_replies', {
   id: text('id').primaryKey(),
   leadId: text('lead_id').references(() => leads.id),
@@ -393,20 +379,6 @@ export const inboundReplies = pgTable('inbound_replies', {
   index('inbound_replies_status_sla_idx').on(table.status, table.slaTargetAt),
   index('inbound_replies_lead_idx').on(table.leadId),
   index('inbound_replies_category_idx').on(table.category),
-]);
-
-export const routeOutcomeLogs = pgTable('route_outcome_logs', {
-  id: text('id').primaryKey(),
-  leadId: text('lead_id'),
-  businessName: text('business_name'),
-  channel: text('channel').notNull(),
-  destination: text('destination'),
-  outcome: text('outcome').notNull(),
-  notes: text('notes'),
-  loggedAt: text('logged_at').notNull(),
-}, (table) => [
-  index('route_outcome_logs_lead_idx').on(table.leadId, table.loggedAt),
-  index('route_outcome_logs_channel_idx').on(table.channel, table.outcome),
 ]);
 
 export const discoveryCells = pgTable('discovery_cells', {
