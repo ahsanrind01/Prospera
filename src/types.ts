@@ -201,8 +201,6 @@ export interface InquiryPathAudit {
 
 export type OutreachChannel = 'whatsapp' | 'email';
 
-export type OutreachConsentStatus = 'unknown' | 'opted_in' | 'opted_out';
-
 export type ContactVerificationStatus = 'missing' | 'present_unverified' | 'syntactically_valid' | 'invalid' | 'provider_verified' | 'operator_verified';
 
 export interface ContactVerification {
@@ -266,22 +264,10 @@ export interface JsonLdBusinessData {
   ownerName?: string | null;
 }
 
-export interface OutreachContactControl {
-  contactKey: string;
-  channel: OutreachChannel;
-  consentStatus: OutreachConsentStatus;
-  consentSource?: string | null;
-  consentCapturedAt?: string | null;
-  suppressed: boolean;
-  suppressionReason?: string | null;
-  updatedAt: string;
-}
-
 export type SearchProviderName = 'tavily' | 'duckduckgo' | 'serpapi' | 'firecrawl';
 
 export interface FieldProvenanceRef {
   value: string;
-  resultId?: string;
   sourceUrl?: string | null;
   sourceField: 'title' | 'snippet' | 'page_content' | 'json_ld' | 'link' | 'meta' | 'structured_data';
   observedAt: string;
@@ -391,83 +377,14 @@ export interface EnrichmentFeatureDetections {
 
 export type SocialPlatform = 'instagram' | 'facebook' | 'tiktok' | 'youtube' | 'x' | 'linkedin';
 
-export type SocialLookupState =
-  | 'not_attempted'
-  | 'candidate_found'
-  | 'scraped'
-  | 'private'
-  | 'not_found'
-  | 'deleted'
-  | 'blocked'
-  | 'rate_limited'
-  | 'failed'
-  | 'stale';
-
-export type SocialIdentityStatus = 'matched' | 'probable' | 'uncertain' | 'mismatched' | 'conflict' | 'operator_verified';
-
-export type SocialSourceTrust = 'official_website' | 'directory' | 'search' | 'social_profile' | 'imported' | 'operator_verified';
-
-export interface SocialContact {
-  kind: 'email' | 'phone' | 'whatsapp' | 'booking' | 'order' | 'menu' | 'contact_form' | 'website' | 'link_hub';
-  value: string;
-  normalizedValue?: string;
-  sourceUrl?: string;
-  confidence: number;
-}
-
+/** A social page that a search before December 2026 found. Newer leads only have `socialLinks`. */
 export interface SocialProfile {
   platform: SocialPlatform;
   handle?: string;
   profileUrl?: string;
   canonicalUrl?: string;
-  platformObjectId?: string;
-  entityType?: 'business_page' | 'company' | 'person' | 'creator' | 'group' | 'event' | 'channel' | 'unknown';
-  lookupState?: SocialLookupState;
-  followerCount?: number;
-  followingCount?: number;
-  postCount?: number;
-  likeCount?: number;
   bio?: string;
-  profileCategory?: string;
-  isVerified?: boolean;
-  lastPostDate?: string;
-  lastPostAgeDays?: number;
-  activityStatus?: 'active' | 'recently_active' | 'dormant' | 'unknown' | 'private';
-  linkedWebsiteOrContact?: string;
-  contacts?: SocialContact[];
-  locationCandidates?: Array<{ raw: string; confidence: number; sourceUrl?: string }>;
-  sourceTrust?: SocialSourceTrust;
-  provider?: string;
-  providerRunId?: string;
-  scrapeErrorCode?: string;
-  dataSource?: 'apify' | 'instaloader_local' | 'lobstr' | 'web_search_estimate';
-  identityStatus?: SocialIdentityStatus;
-  identityScoreSemantics?: 'uncalibrated_evidence_score' | 'calibrated_probability';
-  identityConfidence?: number;
-  identityEvidence?: string[];
-  sharedHandleAcrossLeads?: boolean;
-  sharedWithLeadIds?: string[];
-  businessStatusSignal?: 'possibly_closed_or_moved' | null;
-  scrapedAt?: string;
-}
-
-export type SocialContactLinkType =
-  | 'official_website'
-  | 'whatsapp'
-  | 'email'
-  | 'phone'
-  | 'booking_or_order'
-  | 'menu_or_catalog'
-  | 'map_or_location'
-  | 'link_hub'
-  | 'social_link'
-  | 'unknown';
-
-export interface ClassifiedContactLink {
-  url: string;
-  type: SocialContactLinkType;
-  source: 'bio_link' | 'bio_text' | 'link_hub_expansion';
-  label?: string;
+  identityStatus?: string;
 }
 
 export interface RawLeadData {
@@ -501,36 +418,25 @@ export interface RawLeadData {
   eligibilityEvidence?: string[];
   operatingStatus?: OperatingStatus;
   procurementModel?: ProcurementModel;
+  /** Only on leads that were found on social pages, before December 2026. */
   socialDiscovery?: {
-    platform?: 'instagram' | 'facebook';
     instagramHandle?: string | null;
-    profileUrl?: string | null;
-    sourceUrl?: string | null;
-    facebookPageUrl?: string | null;
-    facebookHandle?: string | null;
-    instagramFollowerEstimate?: 'low' | 'medium' | 'high';
-    hasLinktree?: boolean;
-    discoverySource: 'social_first' | 'web_search' | 'directory';
-    identityStatus?: 'matched' | 'probable' | 'uncertain' | 'mismatched' | 'not_verified';
-    identityConfidence?: number;
+    identityStatus?: string;
     identityEvidence?: string[];
-    activityStatus?: 'active' | 'stale' | 'unknown';
-    lastActivityDate?: string | null;
-    extractedBio?: string | null;
-    extractedContactLinks?: ClassifiedContactLink[];
+    extractedContactLinks?: Array<{ url: string; type: string; label?: string }>;
   };
   openingHours?: { day: string; hours: string }[];
   businessStatus?: 'OPERATIONAL' | 'CLOSED_TEMPORARILY' | 'CLOSED_PERMANENTLY';
   googleMapsUrl?: string;
-  thumbnailUrl?: string;
   /** Online booking that Google shows for the business. Its own site may not mention it. */
   bookingLink?: string | null;
   /** A page of links (Linktree and the like) that Google lists in place of a website. */
   linkPage?: string | null;
   /** Proof that the business pays Google to be seen. */
   googleAds?: { detail: string; sourceUrl: string | null; observedAt: string } | null;
-  discoverySource?: 'apify_google_maps' | 'social_first' | 'web_search' | 'google_maps' | 'directory' | string;
-  discoverySources?: Array<'apify_google_maps' | 'social_first' | 'web_search' | 'google_maps' | 'directory' | string>;
+  /** The service that found it, for example `serpapi` or `apify_google_maps`. */
+  discoverySource?: string;
+  discoverySources?: string[];
   discoveryQuery?: string;
   country?: string;
   socialLinks?: Array<{
@@ -579,7 +485,6 @@ export interface SiteTool {
 export type UnreadReason = 'gone' | 'server_error' | 'robots' | 'blocked' | 'certificate' | 'no_answer';
 
 export interface EnrichmentOutput {
-  // Existing fields for 100% backward compatibility
   hasWebsite: boolean;
   websiteQuality: WebsiteQuality;
   signals: string[];
@@ -603,14 +508,14 @@ export interface EnrichmentOutput {
     bookingLinks?: string[];
     whatsappLinks: string[];
     /**
-     * Extracted `<form action>` endpoints (Fix 1). Each describes how a form on
+     * Extracted `<form action>` endpoints. Each describes how a form on
      * the page actually delivers a submission so its endpoint can be probed and
      * risky-capture patterns (mailto-only, no action, cross-origin dead handler)
      * can be flagged.
      */
     formEndpoints?: FormEndpoint[];
     /**
-     * Embedded third-party form/booking widget URLs (Fix 4): Typeform, JotForm,
+     * Embedded third-party form/booking widget URLs: Typeform, JotForm,
      * Google Forms, Wufoo, HubSpot forms, Calendly, etc. Extracted from iframe
      * src / script src so a broken or removed embed becomes probeable.
      */
@@ -648,20 +553,6 @@ export interface EnrichmentOutput {
   detectedAdSpend?: boolean;
   detectedEcommercePlatform?: string | null;
   hiringSignal?: boolean;
-  socialAudit?: {
-    handle?: string | null;
-    source?: 'instaloader_local' | 'apify' | 'lobstr' | 'social_search' | 'website_link' | null;
-    followerCount?: number | null;
-    profileVerified?: boolean | null;
-    identityStatus: 'matched' | 'probable' | 'uncertain' | 'mismatched' | 'conflict' | 'operator_verified' | 'not_scraped';
-    identityConfidence: number;
-    bio?: string | null;
-    lastPostDate?: string | null;
-    lastPostAgeDays?: number | null;
-    externalUrl?: string | null;
-    commercialSignals: string[];
-    evidence: string[];
-  };
   /** The site holds text that tries to give orders to an AI. The site's own text never reaches one. */
   promptInjectionDetected?: boolean;
   contentLanguage?: 'english' | 'mixed' | 'non_english_or_unknown';
@@ -805,73 +696,12 @@ export interface WebsiteAuditScore {
   scoredAt: string;
 }
 
-export interface BuyerIntelligenceEvidence {
-  claim: string;
-  source: string;
-  evidence?: string;
-  claimType?: 'observed_fact' | 'inference' | 'hypothesis';
-  sourceUrl?: string | null;
-  observedAt?: string;
-  confidence: 'low' | 'medium' | 'high';
-}
-
-export interface BuyerIntelligenceOutput {
-  likelyDecisionMakerRole: string | null;
-  decisionMakerName?: string | null;
-  decisionMakerNameConfidence?: number;
-  decisionMakerConfidence: number; // 0-100
-  decisionMakerEvidence: string[];
-
-  likelyContactChannels: string[];
-  contactChannelConfidence: number; // 0-100
-
-  verificationQuestion?: string | null;
-
-  businessMaturity: 'new' | 'growing' | 'established' | 'unknown';
-
-  buyingTriggers: string[];
-  buyingTriggerStrength?: {
-    score: number;
-    max: number;
-    level: 'low' | 'moderate' | 'strong';
-    weightedTriggers: Array<{ trigger: string; weight: number }>;
-  };
-
-  commercialProblems: string[];
-
-  websiteOpportunity: string;
-
-  likelyServiceType: string;
-
-  estimatedProjectComplexity: 'simple' | 'standard' | 'advanced' | 'unknown';
-
-  estimatedCommercialPotential: 'low' | 'medium' | 'high' | 'very_high' | 'unknown';
-
-  urgency: 'low' | 'medium' | 'high' | 'unknown';
-
-  likelyObjections: string[];
-
-  objectionResponses: string[];
-
-  strongestSalesAngle: string;
-
-  recommendedNextAction: string;
-
-  reasoning: string;
-
-  evidence: BuyerIntelligenceEvidence[];
-  /** Evidence claim IDs supporting human-facing/high-impact fields. */
-  claimEvidenceIds?: Record<string, string[]>;
-  truthClaimIds?: string[];
-}
-
 export type ContactStrategyChannel = 'email' | 'whatsapp' | 'phone' | 'instagram' | 'facebook' | 'linkedin' | 'contact_form' | 'website' | 'avoid';
 export type ContactStrategyDecision = 'contact' | 'research_further' | 'wait' | 'avoid_outreach';
 export type ContactSenderMode = 'personal' | 'agency' | 'hybrid' | 'not_configured';
-export type ContactAssetType = 'message_sequence' | 'social_dm' | 'contact_form_message' | 'phone_script' | 'research_task' | 'none';
 
 export interface ManualOutreachAsset {
-  type: Exclude<ContactAssetType, 'none'>;
+  type: 'phone_script' | 'contact_form_message' | 'social_dm' | 'message_sequence' | 'research_task';
   channel: Exclude<ContactStrategyChannel, 'website' | 'avoid'>;
   title: string;
   message: string;
@@ -884,16 +714,6 @@ export interface ContactRouteSummary {
   destination?: string | null;
   confidence: number;
   label: string;
-}
-
-export interface ContactDraftAsset {
-  type: ContactAssetType;
-  channel: ContactStrategyChannel;
-  title: string;
-  message: string;
-  targetRole: string;
-  instructions: string[];
-  evidenceClaimIds?: string[];
 }
 
 export interface ContactStrategyOutput {
@@ -911,17 +731,8 @@ export interface ContactStrategyOutput {
   researchNeeded: string[];
   risks: string[];
   draftingChannel?: OutreachChannel | null;
-  draftingAssetType?: ContactAssetType;
-  channelPrior?: { preferred: ContactStrategyChannel[]; confidence: number; reason: string };
-  evidenceClaimIds?: string[];
-  usedModel?: boolean;
-
-  // Simplified Single-Focus Fields
   primaryRoute?: ContactRouteSummary;
   backupRoute?: ContactRouteSummary | null;
-  primaryRisk?: string;
-  verificationTask?: string | null;
-  draftAsset?: ContactDraftAsset | null;
   suppressionState?: {
     isSuppressed: boolean;
     reason?: string;
@@ -931,70 +742,21 @@ export interface ContactStrategyOutput {
   };
 }
 
-export interface VisualTextInImageFinding {
-  textSnippet: string;
-  category: 'pricing' | 'hours' | 'phone_or_contact' | 'promotions' | 'menu_or_catalog' | 'other';
-  locationInScreenshot: string;
-  relevanceToScoring: string;
-}
-
-export interface VisualTrustBadgeFinding {
-  badgeName: string;
-  category: 'certification' | 'award' | 'association' | 'press_mention' | 'guarantee' | 'other';
-  locationInScreenshot: string;
-  relevanceToScoring: string;
-}
-
-export interface VisualScreenshotMetadata {
-  id: string;
-  leadId: string;
-  viewport: 'desktop' | 'mobile';
-  pageUrl: string;
-  filePath: string;
-  capturedAt: string;
-  sha256Hash: string;
-  width: number;
-  height: number;
-  fileSizeBytes: number;
-  storageBackend: 'local_artifact_storage' | 'object_storage';
-  visualAuditVersion: string;
-}
-
+/** Only on leads that were checked before December 2026: pictures of the website, and what an AI said about them. */
 export interface VisualAuditOutput {
-  status: 'completed' | 'skipped' | 'failed';
-  analyzedAt: string;
-  websiteUrl: string;
-  screenshotPaths: {
+  analyzedAt?: string;
+  screenshotPaths?: {
     desktop?: string | null;
     mobile?: string | null;
-    additional?: Array<{ url: string; desktop?: string | null; mobile?: string | null }>;
+    additional?: Array<{ url?: string; title?: string; desktop?: string | null; mobile?: string | null }>;
   };
-  screenshotMetadata?: {
-    desktop?: VisualScreenshotMetadata | null;
-    mobile?: VisualScreenshotMetadata | null;
-    additional?: VisualScreenshotMetadata[];
-  };
-  visualQuality: 'modern_professional' | 'dated_functional' | 'broken_unprofessional' | 'unknown';
-  visualQualityReason: string;
-  maintenanceStatus: 'actively_maintained' | 'dated_neglected' | 'stub_or_abandoned' | 'unknown';
-  maintenanceReason: string;
-  layoutUsabilityIssues: Array<{
-    issue: string;
-    severity: 'critical' | 'moderate' | 'minor';
-    viewport: 'desktop' | 'mobile' | 'both';
-  }>;
-  mobileSpecificProblems: string[];
-  textBakedIntoImages: VisualTextInImageFinding[];
-  photographyType: 'real_custom_photos' | 'stock_photography' | 'mixed' | 'no_photos_or_illustrations' | 'unknown';
-  photographyReason: string;
-  brandingConsistency: 'high_consistent' | 'moderate' | 'inconsistent_unmodified_template' | 'unknown';
-  brandingReason: string;
-  visualTrustBadges: VisualTrustBadgeFinding[];
-  visualDeficiencies: string[];
-  evidenceSummary: string;
+  visualQuality?: string;
+  visualQualityReason?: string;
+  maintenanceStatus?: string;
+  photographyType?: string;
+  visualDeficiencies?: string[];
+  evidenceSummary?: string;
 }
-
-export type YieldBand = 'high' | 'medium' | 'near_miss' | 'unviable';
 
 export type SalesPriority = 'P1' | 'P2' | 'P3' | 'P4' | 'REJECT';
 export type EvidenceTier = 'verified' | 'supported' | 'thin' | 'unknown';
@@ -1030,7 +792,6 @@ export interface ScoringOutput {
   priority: SalesPriority;   // P1 | P2 | P3 | P4 | REJECT
   reasoning: string;
   truthClaimIds?: string[];
-  evidenceWarnings?: string[];
 }
 
 export interface OutreachTouch {
@@ -1051,7 +812,7 @@ export interface DraftingOutput {
   languageNotes: string;
   /** Claims available to the reviewer for the generated outreach sequence. */
   evidenceClaimIds?: string[];
-  // Backward compatibility aliases
+  /** The first email again, for the places that show only one. */
   subject?: string | null;
   message?: string;
   truthClaimIds?: string[];
@@ -1095,7 +856,6 @@ export interface LeadRecord {
   disposition?: LeadDisposition;
   contactabilityGrade?: ContactabilityGrade;
   contactRoutes?: ContactRoute[];
-  // Four-dimension conservative routing model
   identityConfidence?: number;
   commercialFit?: number;
   painEvidence?: number;
@@ -1119,7 +879,6 @@ export interface LeadRecord {
   enrichment?: EnrichmentOutput;
   visualAudit?: VisualAuditOutput;
   truthClaimIds?: string[];
-  buyerIntelligence?: BuyerIntelligenceOutput;
   contactStrategy?: ContactStrategyOutput;
   scoring?: ScoringOutput;
   finalScore?: number;
@@ -1244,7 +1003,6 @@ export interface RunRecord {
   status: 'idle' | 'running' | 'completed' | 'completed_degraded' | 'failed' | 'cancelled';
   totalLeadsFound: number;
   leadsProcessed: number;
-  disagreementsCount: number;
   rawCandidatesDiscovered?: number;
   /** Businesses that the search found again: kept from an earlier search, or a lead already. */
   duplicatesSkipped?: number;
@@ -1271,11 +1029,7 @@ export interface OrchestratorRunRequest {
   idempotencyKey?: string;
 }
 
-// ---------------------------------------------------------------------------
-// Lead-Gen Modes, Money/Intent Signal Harvesters, and the Offer Decider
-// (append-only; see MODES.md and spec Part A)
-// ---------------------------------------------------------------------------
-
+/** New leads are always `reviews`. The other four are on leads of older versions. */
 export type LeadGenMode = 'website' | 'ai_agent' | 'instagram' | 'facebook' | 'reviews';
 
 export type ContactabilityRung = 'C0' | 'C1' | 'C2' | 'C3' | 'C4' | 'C5';
@@ -1291,9 +1045,7 @@ export interface HarvestedSignal {
   weight: number;              // contribution to moneyScore/painScore
   detail: string;              // human-readable, shown to operator
   value?: unknown;             // structured payload (e.g. { activeAdCount: 4 })
-  source: 'local_html' | 'apify_ad_library' | 'meta_ad_library_api' | 'places_api'
-        | 'psi_api' | 'apify_maps' | 'apify_instagram' | 'apify_facebook'
-        | 'instaloader' | 'cohort' | 'operator' | 'temporal_change';
+  source: 'local_html' | 'places_api' | 'psi_api' | 'apify_maps' | 'operator' | 'temporal_change';
   sourceUrl?: string | null;
   observedAt: string;          // ISO
   corroborated: boolean;       // true when ≥2 independent sources agree
@@ -1305,7 +1057,7 @@ export interface HarvestedSignal {
   freshness?: number;          // 0.2 to 1.0
 }
 
-/** R4/W5 — a single underlying pain cause and its clustered contribution. */
+/** One cause behind several signs, so that the same problem is not counted twice. */
 export type PainCause =
   | 'no_digital_capture'
   | 'unresponsive'
@@ -1329,7 +1081,7 @@ export interface SignalHarvestOutput {
   /** Decaying score for events; never folded into painScore. */
   changeScore?: number;
   /**
-   * R4/W5 — per-cause pain breakdown. painScore is the sum of these
+   * What each cause adds. painScore is the sum of these
    * contributions (max within each cause cluster), not a raw weight sum.
    */
   painClusters?: PainClusterBreakdown[];
@@ -1338,40 +1090,11 @@ export interface SignalHarvestOutput {
   harvestedAt: string;
 }
 
-export interface GateResult {
-  gate: 'money' | 'pain' | 'deal_value' | 'operating_status' | 'saturation';
-  passed: boolean;
-  reason: string;
-  evidence: string[];
-}
-
-export type OfferTier = 'A' | 'B' | 'C';
-export type OfferVerdict = 'pursue' | 'review' | 'deprioritize';
-
-export interface ProofAssetSpec {
-  assetType: 'reputation_scorecard' | 'annotated_site_audit' | 'demo_agent_transcript'
-           | 'missed_enquiry_estimate' | 'ad_funnel_leak_diagram';
-  headlineFact: string;        // must be a verifiable fact drawn from signals
-  supportingFacts: string[];
-  requiredSignalTypes: Array<MoneySignalType | PainSignalType>;
-}
-
+/** Only on leads that were checked before December 2026. The report on what works still counts them. */
 export interface OfferAssessment {
-  mode: LeadGenMode;
-  verdict: OfferVerdict;
-  offerTier: OfferTier | null;
-  primaryOffer: string;
-  pitchAngle: string;          // LLM-authored, evidence-bound
-  proofAssetSpec: ProofAssetSpec | null;
-  estimatedDealValue: number;  // USD one-off equivalent
-  monthlyFeeTarget: number;    // USD/month
-  moneyScore: number;
-  painScore: number;
-  gateResults: GateResult[];
-  confidence: number;          // 0-100, deterministic
-  reasoning: string;
-  evidenceUsed: string[];
-  assessedAt: string;
+  offerTier?: 'A' | 'B' | 'C' | null;
+  /** USD */
+  estimatedDealValue?: number;
 }
 
 // ============================================================================

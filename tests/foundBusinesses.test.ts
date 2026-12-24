@@ -16,7 +16,7 @@ let count = 0;
 async function newRun(category: string, city: string, limit = 4): Promise<RunRecord> {
   const run: RunRecord = {
     id: `run_found_${++count}`, category, city, country: 'United States', mode: 'reviews', limit, status: 'completed',
-    totalLeadsFound: 0, leadsProcessed: 0, disagreementsCount: 0, startedAt: new Date().toISOString(),
+    totalLeadsFound: 0, leadsProcessed: 0, startedAt: new Date().toISOString(),
   };
   return db.createRun(run);
 }

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { dataFile } from '../core/dataFile';
 import { logger } from '../core/logger';
 
-export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'quickemailverification' | 'zerobounce' | 'lobstr' | 'places' | 'pagespeed';
+export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'quickemailverification' | 'zerobounce' | 'places' | 'pagespeed';
 
 type BudgetFile = Record<string, Partial<Record<MeteredProvider, number>>>;
 
@@ -22,7 +22,6 @@ function cap(provider: MeteredProvider): number {
     hunter: 50,
     quickemailverification: 3000, // 100 free checks every day
     zerobounce: 100,
-    lobstr: 100,
     // Free calls per month. Override any of these with <PROVIDER>_MONTHLY_CREDIT_CAP.
     places: 1000,
     pagespeed: 10000,
@@ -67,7 +66,6 @@ export function isProviderConfigured(provider: MeteredProvider): boolean {
     hunter: ['HUNTER_API_KEY'],
     quickemailverification: ['QUICKEMAILVERIFICATION_API_KEY'],
     zerobounce: ['ZEROBOUNCE_API_KEY'],
-    lobstr: ['LOBSTR_API_KEY'],
     places: ['GOOGLE_PLACES_API_KEY', 'GOOGLE_MAPS_API_KEY'],
   };
 
@@ -87,7 +85,6 @@ export function getProviderBudgetSnapshot(includeAll = false) {
     'hunter',
     'quickemailverification',
     'zerobounce',
-    'lobstr',
     'places',
   ];
 

@@ -98,7 +98,7 @@ export function buildLeadTruthClaims(leadId: string, raw: RawLeadData, enrichmen
   if (raw.website) add({ domain: 'identity', predicate: 'official_website', value: raw.website, sourceKind: primarySource, sourceUrl: directoryUrl, observation: 'Website URL was present in the source record.', confidence: { level: 'medium', score: 0.85 } });
   if (raw.category) add({ domain: 'business', predicate: 'business_category', value: raw.category, sourceKind: primarySource, sourceUrl: directoryUrl, observation: `Source categorized the business as "${raw.category}".`, confidence: { level: 'medium', score: 0.8 } });
   if (raw.commercialEligibility) add({ domain: 'eligibility', predicate: 'commercial_eligibility', value: raw.commercialEligibility, sourceKind: 'operator', sourceUrl: directoryUrl, observation: (raw.eligibilityEvidence || raw.eligibilityReasons || []).join('; ') || 'Eligibility classification recorded by the pipeline.', confidence: { level: (raw.eligibilityConfidence || 0) >= 80 ? 'high' : 'medium', score: raw.eligibilityConfidence ? raw.eligibilityConfidence / 100 : null }, contentTrust: 'trusted_metadata' });
-  if (raw.socialDiscovery) add({ domain: 'social', predicate: 'social_identity_status', value: raw.socialDiscovery.identityStatus || 'not_verified', sourceKind: 'social', sourceUrl: null, observation: (raw.socialDiscovery.identityEvidence || []).join('; ') || 'Social discovery identity status recorded by the pipeline.', confidence: { level: (raw.socialDiscovery.identityConfidence || 0) >= 80 ? 'high' : 'medium', score: raw.socialDiscovery.identityConfidence ? raw.socialDiscovery.identityConfidence / 100 : null }, contentTrust: 'untrusted_page_content' });
+  if (raw.socialDiscovery) add({ domain: 'social', predicate: 'social_identity_status', value: raw.socialDiscovery.identityStatus || 'not_verified', sourceKind: 'social', sourceUrl: null, observation: (raw.socialDiscovery.identityEvidence || []).join('; ') || 'Social discovery identity status recorded by the pipeline.', confidence: { level: 'medium', score: null }, contentTrust: 'untrusted_page_content' });
 
   if (!enrichment) return claims;
   const websiteUrl = raw.website || null;
@@ -174,13 +174,6 @@ export function assessClaimCorroboration(claim: LeadTruthClaim, allClaims: LeadT
     supportingClaims,
     confidence: Math.min(0.99, (claim.confidence.score ?? 0.5) + Math.max(0, sources.size - 1) * 0.15),
   };
-}
-
-export function hasStaleCriticalEvidence(raw: RawLeadData, now = new Date(), maxAgeDays = 90): boolean {
-  const observations = raw.sourceObservations || [];
-  if (!observations.length) return false;
-  const cutoff = now.getTime() - maxAgeDays * 86400000;
-  return observations.some((observation) => Date.parse(observation.observedAt) < cutoff);
 }
 
 /** The claims that a text rests on: at least two of their words appear in it. */

@@ -10,13 +10,6 @@ export class InvalidLeadTransitionError extends Error {
   }
 }
 
-const terminalStatuses = new Set<LeadStatus>([
-  'rejected',
-  'failed',
-  'won',
-  'lost',
-]);
-
 /** Where a lead can go after any step of the work on it. */
 const outcomes = ['awaiting_approval', 'qualified_no_contact', 'verification_required', 'nurture', 'rejected', 'failed'] as const satisfies readonly LeadStatus[];
 /** The steps in order. A lead whose work was cut off starts again at the first one: what it needs is cached. */
@@ -61,12 +54,4 @@ export function canTransitionLead(from: LeadStatus, to: LeadStatus): boolean {
 
 export function assertLeadTransition(from: LeadStatus, to: LeadStatus): void {
   if (!canTransitionLead(from, to)) throw new InvalidLeadTransitionError(from, to);
-}
-
-export function isTerminalLeadStatus(status: LeadStatus): boolean {
-  return terminalStatuses.has(status);
-}
-
-export function allowedLeadTransitions(from: LeadStatus): readonly LeadStatus[] {
-  return transitions[from] || [];
 }

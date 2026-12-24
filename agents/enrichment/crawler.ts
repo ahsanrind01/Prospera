@@ -191,13 +191,6 @@ export async function getSharedBrowser(): Promise<Browser> {
   }
 }
 
-export async function closeSharedBrowser(): Promise<void> {
-  const browserPromise = browserStartupPromise || headlessBrowserPromise;
-  browserStartupPromise = null;
-  headlessBrowserPromise = null;
-  if (browserPromise) await browserPromise.then((browser) => browser.close()).catch(() => {});
-}
-
 const SKIPPED_BROWSER_RESOURCES = new Set(['image', 'font', 'media', 'websocket', 'eventsource']);
 const MAX_RECORDED_REQUESTS = 400;
 const publicHostCache = new Map<string, { expiresAt: number; isPublic: Promise<boolean> }>();

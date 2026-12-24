@@ -9,15 +9,6 @@ import { ageDaysFromTimestamp, freshnessForAgeDays } from './recency';
  * that a rating rises or falls: a worst-first sample cannot show that.
  */
 
-/** Five-star reviews needed to reach target average. Returns null if already at/above target. */
-export function reviewsNeededForTarget(count: number, avg: number, target: number): number | null {
-  if (avg >= target) return null;
-  if (count <= 0) return null;
-  // Subtract a tiny epsilon so exact decimal cases such as 60 × (4.0 − 3.9)
-  // do not become 6.000000000000005 under IEEE-754 and round up incorrectly.
-  return Math.ceil((count * (target - avg)) / (5 - target) - 1e-9);
-}
-
 /** Many reviews mean many customers, and so many calls and messages. */
 const REVIEW_VOLUME = [{ from: 300, weight: 40 }, { from: 100, weight: 30 }, { from: 40, weight: 15 }];
 

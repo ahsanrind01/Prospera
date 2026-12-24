@@ -1,7 +1,5 @@
 import type { LeadGenMode, MoneySignalType, PainSignalType } from '../../src/types';
 
-export const PRIMARY_PRODUCT = 'Missed-inquiry recovery: missed-call text-back, web chat booking, and after-hours response';
-
 /** What a client pays per month, from PROSPERA_SYSTEM_SPEC.md. */
 export const MONTHLY_FEE_USD = { from: 500, to: 900 };
 

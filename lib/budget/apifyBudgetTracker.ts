@@ -343,11 +343,6 @@ const PRICE_USD = { place: 0.004, review: 0.0006 };
 
 export const estimateActorCost = (row: keyof typeof PRICE_USD, count: number) => Number((Math.max(1, count) * PRICE_USD[row]).toFixed(6));
 
-/** Legacy backwards-compatible estimateCost wrapper */
-export function estimateCost(maxResults: number): number {
-  return estimateActorCost('place', maxResults);
-}
-
 export function getMonthlyBudgetCap(): number {
   const explicit = Number(process.env.APIFY_MONTHLY_BUDGET_USD);
   return Number.isFinite(explicit) && explicit > 0 ? explicit : configuredAccountNames().reduce((sum, account) => sum + accountCap(account), 0);
@@ -389,7 +384,6 @@ export function getBudgetSnapshot() {
 
 export const apifyBudgetTracker = {
   getCurrentMonthSpend,
-  estimateCost,
   estimateActorCost,
   tryReserve,
   getReservedSpend,

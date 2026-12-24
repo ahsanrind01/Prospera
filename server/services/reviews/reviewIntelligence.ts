@@ -17,17 +17,6 @@ export function hasSufficientReviewEvidence(review?: Pick<ReviewIntelligence, 'a
   return Boolean(review && (review.coverageStatus === 'sufficient' || (review.minimumReviewsForConclusion !== undefined && review.analyzedReviewCount >= review.minimumReviewsForConclusion)));
 }
 
-/**
- * True when customers explicitly described a lost or failed inquiry. One quoted
- * complaint is a fact on its own, so it never needs a minimum sample; only a
- * claim about how often it happens does (see hasSufficientReviewEvidence).
- */
-export function hasActionableDirectionalReviewEvidence(review?: ReviewIntelligence): boolean {
-  if (!review || (review.entityMatchConfidence ?? 0) < 80) return false;
-  return review.themes.some((theme) => ['customer_reported_unreachable', 'booking_friction', 'outdated_website'].includes(theme.theme)
-    || (['customer_service', 'availability'].includes(theme.theme) && theme.count >= 2));
-}
-
 /** A hotel review under a clinic or an agency means the reviews were matched to the wrong place. */
 function reviewCategoryMismatch(lead: RawLeadData, text: string): boolean {
   const business = `${lead.category || ''} ${lead.name || ''}`;

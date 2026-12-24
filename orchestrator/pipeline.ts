@@ -29,7 +29,7 @@ export async function runOrchestration(request: OrchestratorRunRequest): Promise
   const run: RunRecord = {
     id: `run_${Date.now()}_${randomUUID().slice(0, 4)}`,
     category: request.category, city: request.city, country: request.country, mode: DEFAULT_MODE,
-    limit, minQualifyingScore: request.minQualifyingScore ?? null, status: 'running', totalLeadsFound: 0, leadsProcessed: 0, disagreementsCount: 0, startedAt: new Date().toISOString(),
+    limit, minQualifyingScore: request.minQualifyingScore ?? null, status: 'running', totalLeadsFound: 0, leadsProcessed: 0, startedAt: new Date().toISOString(),
   };
   await db.createRun(run);
 

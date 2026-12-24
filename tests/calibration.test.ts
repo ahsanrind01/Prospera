@@ -31,6 +31,9 @@ export async function testCalibration() {
         name: `Business ${i}`,
         category: 'Dentist',
         city: 'Islamabad',
+        address: 'Islamabad',
+        phone: '',
+        website: null,
       },
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -40,7 +43,7 @@ export async function testCalibration() {
       salesOutcome: {
         status: outcomeStatus,
         revenueAmount: outcomeStatus === 'won' ? 50000 : undefined,
-        recordedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       },
     });
   }

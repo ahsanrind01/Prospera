@@ -37,7 +37,6 @@ interface Listing {
   hours: Array<{ day: string; hours: string }>;
   status: RawLeadData['businessStatus'];
   mapsUrl: string;
-  photo: string;
   isAd: boolean;
 }
 
@@ -108,7 +107,6 @@ function toLead(listing: Listing, { term, place, category, observation }: FoundB
     procurementModel: CHAINS.test(name) ? 'franchise' : undefined,
     googleAds: listing.isAd ? { detail: `Google Maps showed it as an advertisement for "${term} in ${place.label}"`, sourceUrl: mapsUrl || null, observedAt: observation.observedAt } : null,
     googleMapsUrl: mapsUrl || undefined,
-    thumbnailUrl: listing.photo || undefined,
     // Google keeps the listing, with a name, a place and reviews. The research checks the rest.
     verificationStatus: 'directory_verified',
     discoverySource: 'google_maps',
@@ -130,7 +128,7 @@ export function fromApify(row: Row, foundBy: FoundBy): RawLeadData | null {
     category: text(row.categoryName), categories: row.categories, rating: row.totalScore, reviews: row.reviewsCount, lat: location.lat, lon: location.lng,
     hours: hours.filter((entry) => entry.day && entry.hours),
     status: row.permanentlyClosed === true ? 'CLOSED_PERMANENTLY' : row.temporarilyClosed === true ? 'CLOSED_TEMPORARILY' : row.permanentlyClosed === false ? 'OPERATIONAL' : undefined,
-    mapsUrl: text(row.url), photo: text(row.imageUrl), isAd: row.isAdvertisement === true,
+    mapsUrl: text(row.url), isAd: row.isAdvertisement === true,
   }, foundBy);
 }
 
@@ -146,6 +144,6 @@ export function fromSerpApi(row: Row, foundBy: FoundBy): RawLeadData | null {
     hours: hours.filter((entry) => entry.hours),
     // "Open · Closes 5 PM" says nothing about closed for good, so no status is claimed then.
     status: /permanently closed/i.test(state) ? 'CLOSED_PERMANENTLY' : /temporarily closed/i.test(state) ? 'CLOSED_TEMPORARILY' : undefined,
-    mapsUrl: '', photo: text(row.thumbnail), isAd: false,
+    mapsUrl: '', isAd: false,
   }, foundBy);
 }

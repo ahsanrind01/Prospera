@@ -61,17 +61,17 @@ const PROVIDER_LABELS: Record<string, { label: string; description: string }> = 
   tavily: { label: 'Tavily', description: 'Web search' },
   pagespeed: { label: 'Google PageSpeed', description: 'Tests how fast websites load' },
   firecrawl: { label: 'Firecrawl', description: 'Reads website pages' },
-  serpapi: { label: 'SerpAPI', description: 'Google search results' },
+  serpapi: { label: 'SerpAPI', description: 'Finds businesses on Google Maps' },
   hunter: { label: 'Hunter.io', description: 'Finds email addresses' },
   quickemailverification: { label: 'QuickEmailVerification', description: 'Checks if an email address works (100 free a day)' },
   zerobounce: { label: 'ZeroBounce', description: 'Checks if an email address works' },
-  lobstr: { label: 'Lobstr', description: 'Reads social pages' },
   places: { label: 'Google Places', description: 'Google Maps details' },
 };
 
 const BUCKET_DESCRIPTIONS: Record<string, string> = {
   maps_discovery: 'Finding businesses on Google Maps',
-  review_monitoring: 'Reading customer reviews',
+  lead_reviews: 'Reading customer reviews',
+  review_monitoring: 'Checking saved leads for new reviews',
 };
 
 export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOpen, onClose }) => {

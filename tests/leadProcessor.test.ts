@@ -56,7 +56,7 @@ export async function testLeadProcessor() {
   const runId = 'run_processor';
   await db.createRun({
     id: runId, category: 'tree service', city: 'Austin', country: 'US', mode: 'reviews', limit: 5, status: 'completed',
-    totalLeadsFound: 0, leadsProcessed: 0, disagreementsCount: 0, startedAt: new Date().toISOString(),
+    totalLeadsFound: 0, leadsProcessed: 0, startedAt: new Date().toISOString(),
   } satisfies RunRecord);
   const find = async (raw: RawLeadData): Promise<LeadRecord | undefined> => (await db.listLeads()).find((lead) => lead.raw.placeId === raw.placeId);
 

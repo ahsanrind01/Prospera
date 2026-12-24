@@ -38,14 +38,25 @@ import { testOutreachWriter } from './outreachWriter.test';
 import { testOutreachRules } from './outreachRules.test';
 import { testLeadChecks } from './leadChecks.test';
 import { testLeadProcessor } from './leadProcessor.test';
+import { testUntrustedPages } from './untrustedPages.test';
+import { testRecords } from './records.test';
 import { db } from '../server/db/database';
+
+// The .env file holds the real keys. A test must never use up free credits or send anything out.
+for (const name of Object.keys(process.env)) if (/_(?:KEY|TOKEN|SID)$/.test(name) && name !== 'CHANNEL_CRED_KEY') delete process.env[name];
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input: any, init?: any) => {
+  const { hostname } = new URL(typeof input === 'string' ? input : input.url || String(input));
+  if (hostname === 'localhost' || hostname === '127.0.0.1') return realFetch(input, init);
+  throw new Error(`Tests do not use the network (${hostname}).`);
+}) as typeof fetch;
 
 async function runAllTests() {
   console.log('================================================================');
   console.log(' PROSPERA ENGINE & OPERATOR SUITE VALIDATION');
   console.log('================================================================\n');
 
-  await db.init();
+  await (db as any).init();
 
   const startMs = Date.now();
   let passed = 0;
@@ -70,6 +81,8 @@ async function runAllTests() {
     { name: 'Rules For Contacting', fn: testOutreachRules },
     { name: 'Reviews, Changes And The Next Check', fn: testLeadChecks },
     { name: 'One Lead From Start To End', fn: testLeadProcessor },
+    { name: 'Pages That Block Us Or Give Orders To The AI', fn: testUntrustedPages },
+    { name: 'Statuses, Reports And Words On The Screens', fn: testRecords },
     { name: 'Older Faults Stay Fixed', fn: testProsperaFixes },
     { name: 'SecretBox AES-256-GCM', fn: testSecretBox },
     { name: 'Meta 24-Hour Service Window Policy', fn: testServiceWindow },

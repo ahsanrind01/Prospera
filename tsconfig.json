@@ -29,7 +29,7 @@
     "orchestrator/**/*",
     "agents/**/*",
     "lib/**/*",
-    "eval/**/*",
+    "tests/**/*",
     "server.ts",
     "vite.config.ts"
   ]

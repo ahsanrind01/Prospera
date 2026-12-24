@@ -12,7 +12,6 @@ import {
   leadTruthClaims,
   outreachAttempts,
   leadSignals,
-  offerAssessments,
   clients,
   clientChannels,
   clientServices,
@@ -48,7 +47,6 @@ import {
   TemporalTrigger,
   LeadGenMode,
   SignalHarvestOutput,
-  OfferAssessment,
   HarvestedSignal,
   RawLeadData,
   ClientRecord,
@@ -184,7 +182,6 @@ class DatabaseService {
     truthClaims: {} as Record<string, LeadTruthClaim>,
     temporalTriggers: [] as TemporalTrigger[],
     leadSignals: {} as Record<string, HarvestedSignal[]>,
-    offerAssessments: {} as Record<string, OfferAssessment>,
     inboundReplies: [] as InboundReply[],
     discoveryCells: {} as Record<string, DiscoveryCell>,
     discoveredBusinesses: {} as Record<string, FoundBusiness & { cellId: string }>,
@@ -1135,13 +1132,6 @@ class DatabaseService {
     }
   }
 
-  private async getDrizzle() {
-    if (!this.isInitialized) {
-      await this.init();
-    }
-    return this.db;
-  }
-
   // --- Runs ---
   async createRun(run: RunRecord): Promise<RunRecord> {
     await this.init();
@@ -1162,7 +1152,6 @@ class DatabaseService {
         status: run.status,
         totalLeadsFound: run.totalLeadsFound,
         leadsProcessed: run.leadsProcessed,
-        disagreementsCount: run.disagreementsCount,
         rawCandidatesDiscovered: run.rawCandidatesDiscovered || 0,
         duplicatesSkipped: run.duplicatesSkipped || 0,
         contactReadyCount: run.contactReadyCount || 0,
@@ -1402,7 +1391,6 @@ class DatabaseService {
       if (updates.status !== undefined) updateData.status = updates.status;
       if (updates.totalLeadsFound !== undefined) updateData.totalLeadsFound = updates.totalLeadsFound;
       if (updates.leadsProcessed !== undefined) updateData.leadsProcessed = updates.leadsProcessed;
-      if (updates.disagreementsCount !== undefined) updateData.disagreementsCount = updates.disagreementsCount;
       if (updates.rawCandidatesDiscovered !== undefined) updateData.rawCandidatesDiscovered = updates.rawCandidatesDiscovered;
       if (updates.duplicatesSkipped !== undefined) updateData.duplicatesSkipped = updates.duplicatesSkipped;
       if (updates.contactReadyCount !== undefined) updateData.contactReadyCount = updates.contactReadyCount;
@@ -1530,7 +1518,7 @@ class DatabaseService {
     }
   }
 
-  // --- Lead-Gen Modes: money/pain signals & the offer decider ---
+  // --- What was found about a lead ---
   async saveLeadSignals(leadId: string, runId: string, mode: LeadGenMode, harvest: SignalHarvestOutput): Promise<void> {
     await this.init();
     if (this.useMemoryFallback || !this.db || !this.pool) {
@@ -1571,91 +1559,6 @@ class DatabaseService {
     } catch (err: any) {
       logger.error({ err: err.message, leadId }, 'Error saving lead signals');
       throw new Error(`Lead signal persistence failed: ${err.message}`);
-    }
-  }
-
-  async getLeadSignals(leadId: string): Promise<HarvestedSignal[]> {
-    await this.init();
-    if (this.useMemoryFallback || !this.db || !this.pool) {
-      return (this.memoryFallback.leadSignals[leadId] || []).map((signal) => ({ ...signal }));
-    }
-    try {
-      const result = await this.pool.query(
-        `SELECT kind, signal_type AS "signalType", strength, weight, detail, value, source, source_url AS "sourceUrl", observed_at AS "observedAt", corroborated, truth_claim_ids AS "truthClaimIds"
-         FROM lead_signals WHERE lead_id = $1 ORDER BY weight DESC`,
-        [leadId]
-      );
-      return result.rows.map((row: any) => ({
-        kind: row.kind as HarvestedSignal['kind'],
-        type: row.signalType,
-        strength: row.strength,
-        weight: row.weight,
-        detail: row.detail,
-        value: row.value ?? undefined,
-        source: row.source as HarvestedSignal['source'],
-        sourceUrl: row.sourceUrl,
-        observedAt: row.observedAt,
-        corroborated: row.corroborated,
-        truthClaimIds: row.truthClaimIds ?? undefined,
-      }));
-    } catch (err: any) {
-      logger.error({ err: err.message, leadId }, 'Error getting lead signals');
-      return (this.memoryFallback.leadSignals[leadId] || []).map((signal) => ({ ...signal }));
-    }
-  }
-
-  async saveOfferAssessment(leadId: string, runId: string, assessment: OfferAssessment): Promise<void> {
-    await this.init();
-    if (this.useMemoryFallback || !this.db || !this.pool) {
-      this.memoryFallback.offerAssessments[leadId] = { ...assessment };
-      const lead = this.memoryFallback.leads[leadId];
-      if (lead) {
-        (lead as any).mode = assessment.mode;
-        (lead as any).moneyScore = assessment.moneyScore;
-        (lead as any).painScore = assessment.painScore;
-        (lead as any).offerAssessment = assessment;
-      }
-      return;
-    }
-    try {
-      await this.pool.query(
-        `INSERT INTO offer_assessments
-          (id, lead_id, run_id, mode, verdict, offer_tier, primary_offer, pitch_angle, proof_asset_spec, estimated_deal_value, monthly_fee_target, money_score, pain_score, confidence, gate_results, reasoning, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15::jsonb,$16,$17)
-         ON CONFLICT (id) DO UPDATE SET
-           run_id = EXCLUDED.run_id, mode = EXCLUDED.mode, verdict = EXCLUDED.verdict, offer_tier = EXCLUDED.offer_tier,
-           primary_offer = EXCLUDED.primary_offer, pitch_angle = EXCLUDED.pitch_angle, proof_asset_spec = EXCLUDED.proof_asset_spec,
-           estimated_deal_value = EXCLUDED.estimated_deal_value, monthly_fee_target = EXCLUDED.monthly_fee_target,
-           money_score = EXCLUDED.money_score, pain_score = EXCLUDED.pain_score, confidence = EXCLUDED.confidence,
-           gate_results = EXCLUDED.gate_results, reasoning = EXCLUDED.reasoning, created_at = EXCLUDED.created_at`,
-        [`offer_${leadId}`, leadId, runId, assessment.mode, assessment.verdict, assessment.offerTier, assessment.primaryOffer, assessment.pitchAngle, JSON.stringify(assessment.proofAssetSpec ?? null), assessment.estimatedDealValue, assessment.monthlyFeeTarget, assessment.moneyScore, assessment.painScore, assessment.confidence, JSON.stringify(assessment.gateResults ?? []), assessment.reasoning, assessment.assessedAt]
-      );
-      // Persist the full-fidelity assessment (incl. evidenceUsed/assessedAt not in
-      // the table) onto the lead row, and denormalize the scores for fast reads.
-      await this.pool.query(
-        `UPDATE leads SET offer_assessment = $2::jsonb, money_score = $3, pain_score = $4, mode = $5, updated_at = $6 WHERE id = $1`,
-        [leadId, JSON.stringify(assessment), assessment.moneyScore, assessment.painScore, assessment.mode, new Date().toISOString()]
-      );
-    } catch (err: any) {
-      logger.error({ err: err.message, leadId }, 'Error saving offer assessment');
-      throw new Error(`Offer assessment persistence failed: ${err.message}`);
-    }
-  }
-
-  async getOfferAssessment(leadId: string): Promise<OfferAssessment | null> {
-    await this.init();
-    if (this.useMemoryFallback || !this.db || !this.pool) {
-      return this.memoryFallback.offerAssessments[leadId] || null;
-    }
-    try {
-      // Read from leads.offer_assessment for full fidelity — the offer_assessments
-      // table intentionally omits evidenceUsed/assessedAt.
-      const result = await this.pool.query('SELECT offer_assessment AS "offerAssessment" FROM leads WHERE id = $1 LIMIT 1', [leadId]);
-      const value = result.rows[0]?.offerAssessment;
-      return (value as OfferAssessment) || null;
-    } catch (err: any) {
-      logger.error({ err: err.message, leadId }, 'Error getting offer assessment');
-      return this.memoryFallback.offerAssessments[leadId] || null;
     }
   }
 
@@ -2142,28 +2045,6 @@ class DatabaseService {
     return result.rowCount > 0;
   }
 
-  async claimOutreachAttempt(idempotencyKey: string, contactKey: string, leadId: string, channel: string): Promise<{ claimed: boolean; existing?: any }> {
-    await this.init();
-    const now = new Date().toISOString();
-    if (this.useMemoryFallback || !this.db || !this.pool) {
-      const existing = this.memoryFallback.outreachAttempts.find((attempt) => attempt.idempotencyKey === idempotencyKey);
-      if (existing) return { claimed: false, existing };
-      const attempt = { idempotencyKey, contactKey, leadId, channel, status: 'simulated', createdAt: now };
-      this.memoryFallback.outreachAttempts.push(attempt);
-      return { claimed: true, existing: attempt };
-    }
-    const result = await this.pool.query(
-      `INSERT INTO outreach_attempts (idempotency_key, contact_key, lead_id, channel, status, created_at)
-       VALUES ($1, $2, $3, $4, 'simulated', $5)
-       ON CONFLICT (idempotency_key) DO NOTHING
-       RETURNING idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt"`,
-      [idempotencyKey, contactKey, leadId, channel, now]
-    );
-    if (result.rowCount) return { claimed: true, existing: result.rows[0] };
-    const existing = await this.pool.query('SELECT idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt" FROM outreach_attempts WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey]);
-    return { claimed: false, existing: existing.rows[0] };
-  }
-
   /** Claims an outreach idempotency key and moves the lead to sent atomically. */
   async claimAndMarkOutreachSent(idempotencyKey: string, contactKey: string, leadId: string, channel: string, extra: Partial<LeadRecord>): Promise<{ claimed: boolean; transitioned: boolean; blocked?: 'suppressed' | 'cooldown'; existing?: any; updated?: LeadRecord | null }> {
     await this.init();
@@ -2543,44 +2424,6 @@ class DatabaseService {
   }
 
   // --- Trace Events ---
-  async addTraceEvent(event: TraceEvent): Promise<TraceEvent> {
-    await this.init();
-    if (this.useMemoryFallback || !this.db) {
-      this.memoryFallback.events.push(event);
-      if (this.memoryFallback.events.length > 3000) {
-        this.memoryFallback.events = this.memoryFallback.events.slice(-3000);
-      }
-      return event;
-    }
-
-    try {
-      await this.db.insert(traceEvents).values({
-        id: event.id,
-        runId: event.runId,
-        leadId: event.leadId || null,
-        leadName: event.leadName || null,
-        agent: event.agent,
-        status: event.status,
-        message: event.message,
-        data: event.data || null,
-        executionId: event.executionId || null,
-        latencyMs: event.latencyMs ?? null,
-        inputTokens: event.inputTokens ?? null,
-        outputTokens: event.outputTokens ?? null,
-        costUsd: event.costUsd ?? null,
-        provider: event.provider || null,
-        model: event.model || null,
-        timestamp: event.timestamp,
-      });
-      return event;
-    } catch (err: any) {
-      logger.error({ err: err.message, eventId: event.id }, 'Error adding trace event to PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Trace event persistence', err);
-      this.memoryFallback.events.push(event);
-      return event;
-    }
-  }
-
   async addTraceEventsBatch(eventList: TraceEvent[]): Promise<void> {
     if (!eventList || eventList.length === 0) return;
     await this.init();
@@ -6329,7 +6172,6 @@ class DatabaseService {
       truthClaims: {},
       temporalTriggers: [],
       leadSignals: {},
-      offerAssessments: {},
       clients: {},
       clientChannels: {},
       clientServices: {},

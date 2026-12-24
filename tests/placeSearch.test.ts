@@ -92,6 +92,8 @@ export async function testPlaceSearch() {
   assert.equal(leftOut({ temporarilyClosed: true }), null, 'a holiday is no reason to leave it out');
   assert.match(leftOut({ title: 'Austin Police Department', categoryName: 'Police station' })!, /public/);
   assert.match(leftOut({ title: 'Austin Water', categoryName: 'Water utility company' })!, /public/);
+  assert.match(leftOut({ title: 'Public Defender Office', categoryName: 'Law firm', website: 'https://kingcounty.gov/depts/public-defense.aspx' })!, /public body \(kingcounty\.gov\)/);
+  assert.equal(leftOut({ website: 'https://www.govplumbing.com' }), null);
   assert.match(leftOut({ title: 'Yellow Pages', categoryName: 'Advertising agency' })!, /directory/);
   assert.match(leftOut({ countryCode: 'CA', city: 'London', state: 'Ontario', address: '1 King St, London, ON N6A 1A1, Canada' }, readPlace('London', 'UK'))!, /not in the country/);
   for (const [address, city, state] of [['100 Main St, San Diego, CA 92101', 'San Diego', 'California'], ['5 King St, Wilmington, DE 19801', 'Wilmington', 'Delaware'], ['9 Ala Moana Blvd, Honolulu, HI 96813', 'Honolulu', 'Hawaii'], ['4 Broadway, Council Bluffs, IA 51501', 'Council Bluffs', 'Iowa']]) {

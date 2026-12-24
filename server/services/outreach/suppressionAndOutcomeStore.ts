@@ -5,7 +5,6 @@ import { normalizeE164Phone } from '../../../lib/leadEngine/phone';
 import type { LeadRecord } from '../../../src/types';
 
 export const DEFAULT_COOLDOWN_DAYS = 30;
-export const DEFAULT_STALENESS_DAYS = 90;
 
 export interface SuppressionCheckParams {
   leadId?: string | null;
@@ -37,24 +36,11 @@ export interface SuppressionRecord {
   updatedAt: string;
 }
 
-export interface RouteOutcomeRecord {
-  id: string;
-  leadId: string | null;
-  businessName: string | null;
-  channel: string;
-  destination: string | null;
-  outcome: 'replied' | 'no_response' | 'interested' | 'do_not_contact' | 'bounced' | 'sent';
-  notes: string | null;
-  loggedAt: string;
-}
-
 // In-Memory Fallback and Fast Lookup Cache
 const MEMORY_SUPPRESSIONS = new Map<string, SuppressionRecord>();
-const MEMORY_OUTCOME_LOGS: RouteOutcomeRecord[] = [];
 
 export function clearSuppressionStoreForTesting(): void {
   MEMORY_SUPPRESSIONS.clear();
-  MEMORY_OUTCOME_LOGS.length = 0;
 }
 
 function normalizeKey(val: string): string {
@@ -245,65 +231,4 @@ export async function recordOutreachAttempt(params: {
       logger.warn({ err: err.message, leadId: params.leadId }, '[SuppressionStore] Could not persist outreach cooldown record');
     }
   }
-
-  // Also append to outcome logs
-  await recordRouteOutcome({
-    leadId: params.leadId || null,
-    businessName: params.businessName || null,
-    channel,
-    destination: params.destination || null,
-    outcome: 'sent',
-    notes: 'Outreach attempt initiated',
-  });
-}
-
-/**
- * Records an outreach outcome (replied, no_response, interested, do_not_contact, bounced).
- */
-export async function recordRouteOutcome(params: {
-  leadId?: string | null;
-  businessName?: string | null;
-  channel: string;
-  destination?: string | null;
-  outcome: 'replied' | 'no_response' | 'interested' | 'do_not_contact' | 'bounced' | 'sent';
-  notes?: string | null;
-  phone?: string | null;
-  email?: string | null;
-  website?: string | null;
-}): Promise<void> {
-  const now = new Date().toISOString();
-  const record: RouteOutcomeRecord = {
-    id: randomUUID(),
-    leadId: params.leadId || null,
-    businessName: params.businessName || null,
-    channel: params.channel,
-    destination: params.destination || null,
-    outcome: params.outcome,
-    notes: params.notes || null,
-    loggedAt: now,
-  };
-
-  MEMORY_OUTCOME_LOGS.unshift(record);
-
-  if (params.outcome === 'do_not_contact') {
-    await markDoNotContact({
-      leadId: params.leadId,
-      phone: params.phone,
-      email: params.email,
-      website: params.website,
-      reason: params.notes || 'Contact indicated do-not-contact / opted out.',
-    });
-  }
-
-  logger.info(
-    { leadId: params.leadId, channel: params.channel, outcome: params.outcome },
-    '[SuppressionStore] Recorded route outcome'
-  );
-}
-
-/**
- * Retrieves recent outcome logs for manual review and pattern analysis.
- */
-export async function getOutcomeLogs(limit: number = 100): Promise<RouteOutcomeRecord[]> {
-  return MEMORY_OUTCOME_LOGS.slice(0, limit);
 }

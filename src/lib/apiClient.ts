@@ -220,10 +220,12 @@ export async function requestJson<T>(
       message = payload;
     }
 
-    if (response.status === 401) message = 'Authentication required. Please sign in or provide credentials.';
-    if (response.status === 403) message = 'Access denied. You do not have permission for this action.';
-    if (response.status === 404 && !payload) message = 'Resource not found or session expired.';
-    if (response.status === 409) message = (payload as any)?.error || 'Conflict: This lead has been modified by another operator. Please refresh.';
+    // The server says why it refuses, for example that a business is on the do-not-contact list.
+    if (!(payload as any)?.error) {
+      if (response.status === 401 || response.status === 403) message = 'The server does not allow this.';
+      if (response.status === 404 && !payload) message = 'This does not exist any more. Please refresh.';
+      if (response.status === 409) message = 'This lead has changed in the meantime. Please refresh.';
+    }
 
     throw new ApiError(message, { status: response.status, payload, code, requestId: serverRequestId });
   }

@@ -2,7 +2,6 @@ import { pgTable, text, integer, real, boolean, jsonb, index, uniqueIndex, vecto
 import {
   RawLeadData,
   EnrichmentOutput,
-  BuyerIntelligenceOutput,
   ScoringOutput,
   DraftingOutput,
   ManualOutreachAsset,
@@ -19,7 +18,6 @@ import {
   LeadTruthClaim,
   VisualAuditOutput,
   DiscoveryCell,
-  YieldBand,
   LeadGenMode,
   SignalHarvestOutput,
   OfferAssessment,
@@ -29,10 +27,6 @@ import {
   PainSignalType,
   ChangeSignalType,
   SignalStrength,
-  OfferVerdict,
-  OfferTier,
-  ProofAssetSpec,
-  GateResult,
   ClientStatus,
   AgentMode,
   ChannelPlatform,
@@ -67,7 +61,7 @@ export const runs = pgTable('runs', {
   status: text('status').notNull().default('running'),
   totalLeadsFound: integer('total_leads_found').notNull().default(0),
   leadsProcessed: integer('leads_processed').notNull().default(0),
-  disagreementsCount: integer('disagreements_count').notNull().default(0),
+  disagreementsCount: integer('disagreements_count').notNull().default(0), // older runs
   rawCandidatesDiscovered: integer('raw_candidates_discovered').notNull().default(0),
   duplicatesSkipped: integer('duplicates_skipped').notNull().default(0),
   uncertainDuplicates: integer('uncertain_duplicates').notNull().default(0),
@@ -108,18 +102,18 @@ export const leads = pgTable(
     isSynthetic: boolean('is_synthetic').notNull().default(false),
     possibleDuplicateUnresolved: boolean('possible_duplicate_unresolved').notNull().default(false),
     enrichment: jsonb('enrichment').$type<EnrichmentOutput>(),
-    visualAudit: jsonb('visual_audit').$type<VisualAuditOutput>(),
-    buyerIntelligence: jsonb('buyer_intelligence').$type<BuyerIntelligenceOutput>(),
+    /** The next columns with "older leads" are not written any more. Older leads have an answer there. */
+    visualAudit: jsonb('visual_audit').$type<VisualAuditOutput>(), // older leads
+    buyerIntelligence: jsonb('buyer_intelligence'), // older leads
     scoring: jsonb('scoring').$type<ScoringOutput>(),
-    /** Not written any more. Older leads have the answer of a second AI check here. */
-    arbiter: jsonb('arbiter'),
+    arbiter: jsonb('arbiter'), // older leads
     mode: text('mode').$type<LeadGenMode>(),
     moneyScore: integer('money_score'),
     painScore: integer('pain_score'),
     signalHarvest: jsonb('signal_harvest').$type<SignalHarvestOutput>(),
-    offerAssessment: jsonb('offer_assessment').$type<OfferAssessment>(),
-    yieldScore: integer('yield_score'),
-    yieldBand: text('yield_band').$type<YieldBand>(),
+    offerAssessment: jsonb('offer_assessment').$type<OfferAssessment>(), // older leads
+    yieldScore: integer('yield_score'), // older leads
+    yieldBand: text('yield_band'), // older leads
     finalScore: integer('final_score'),
     tier: text('tier').$type<ConversionTier>(),
     priority: text('priority').$type<SalesPriority>(),
@@ -198,22 +192,23 @@ export const leadSignals = pgTable('lead_signals', {
   index('lead_signals_mode_kind_idx').on(table.mode, table.kind),
 ]);
 
+/** Older versions stored one offer per lead here. Nothing is written any more. */
 export const offerAssessments = pgTable('offer_assessments', {
   id: text('id').primaryKey(),
   leadId: text('lead_id').notNull().references(() => leads.id),
   runId: text('run_id').notNull().references(() => runs.id),
   mode: text('mode').$type<LeadGenMode>().notNull(),
-  verdict: text('verdict').$type<OfferVerdict>().notNull(),
-  offerTier: text('offer_tier').$type<OfferTier>(),
+  verdict: text('verdict').notNull(),
+  offerTier: text('offer_tier'),
   primaryOffer: text('primary_offer').notNull(),
   pitchAngle: text('pitch_angle').notNull(),
-  proofAssetSpec: jsonb('proof_asset_spec').$type<ProofAssetSpec>(),
+  proofAssetSpec: jsonb('proof_asset_spec'),
   estimatedDealValue: integer('estimated_deal_value'),
   monthlyFeeTarget: integer('monthly_fee_target'),
   moneyScore: integer('money_score'),
   painScore: integer('pain_score'),
   confidence: integer('confidence'),
-  gateResults: jsonb('gate_results').$type<GateResult[]>(),
+  gateResults: jsonb('gate_results'),
   reasoning: text('reasoning'),
   createdAt: text('created_at').notNull(),
 }, (table) => [
