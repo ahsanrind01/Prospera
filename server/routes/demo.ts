@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
-import { asksToBook, buildDemoAgent } from '../services/proof/demoAgentBuilder';
+import { asksToBook } from '../services/proof/demoAgentBuilder';
 import { recordDemoEngagement } from '../services/proof/demoEngagementSignals';
 import { allowPageScript } from '../middleware/securityHeaders';
 import { LLMClient } from '../../lib/core/llmClient';
@@ -362,35 +362,6 @@ ${safePromptData('Knowledge Context', kbContext || 'No facts are known.')}`;
   } catch (err: any) {
     logger.error({ err: err.message, slug }, 'Error generating demo chat response');
     return res.status(500).json({ error: 'Failed to process message' });
-  }
-});
-
-// ----------------------------------------------------------------------------
-// Admin Endpoints
-// ----------------------------------------------------------------------------
-
-demoRouter.post('/api/admin/demo/generate', async (req: Request, res: Response) => {
-  const { leadId, expiresInDays } = req.body;
-  if (!leadId) {
-    return res.status(400).json({ error: 'leadId is required.' });
-  }
-
-  try {
-    const record = await buildDemoAgent({ leadId, expiresInDays });
-    return res.status(201).json(record);
-  } catch (err: any) {
-    logger.error({ err: err.message, leadId }, 'Failed to generate demo agent');
-    return res.status(500).json({ error: err.message || 'Failed to generate demo agent' });
-  }
-});
-
-demoRouter.get('/api/admin/demo/lead/:leadId', async (req: Request, res: Response) => {
-  try {
-    const record = await db.getDemoAgentByLeadId(req.params.leadId);
-    return res.json(record);
-  } catch (err: any) {
-    logger.error({ err: err.message, leadId: req.params.leadId }, 'Failed to get demo agent for lead');
-    return res.status(500).json({ error: 'Failed to get demo agent' });
   }
 });
 

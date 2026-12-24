@@ -89,8 +89,8 @@ export function getServiceStatus(): { services: ServiceGroup[]; warnings: string
   if (!process.env.OUTREACH_POSTAL_ADDRESS?.trim()) {
     warnings.push('Your postal address is missing. US law asks for one in every commercial email. Set OUTREACH_POSTAL_ADDRESS in .env.');
   }
-  if (publicBaseUrl()) {
-    warnings.push('This app has no login. Its address in PUBLIC_BASE_URL is public, so anybody who finds it can read and change your leads. Put a password in front of it at your host.');
+  if (publicBaseUrl() && !process.env.APP_PASSWORD?.trim()) {
+    warnings.push('The address in PUBLIC_BASE_URL is public and the app has no password, so anybody who finds it can read and change your leads. Set APP_PASSWORD in .env.');
   }
   const rpmCeiling = Number(process.env.GEMINI_RPM_LIMIT);
   const volumeRpm = limitsForModel(getModelChain('CHEAP')[0].model).rpm;

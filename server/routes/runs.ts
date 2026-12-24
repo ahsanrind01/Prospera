@@ -6,8 +6,7 @@ import { countryOf } from '../../lib/leadEngine/place';
 import { searchedPlaces } from '../../orchestrator/foundBusinesses';
 import { MOST_LEADS, runOrchestration } from '../../orchestrator/pipeline';
 import { orchestratorEvents, emitTrace } from '../../orchestrator/telemetryEvents';
-import { requireAdminAuth, runLimiter } from '../middleware/auth';
-import { bestLeadsFirst } from '../../lib/leadEngine/leadOrder';
+import { runLimiter } from '../middleware/auth';
 
 export const runsRouter = Router();
 
@@ -66,7 +65,7 @@ runsRouter.get('/orchestrator/stream', (req: Request, res: Response) => {
   });
 });
 
-runsRouter.post('/runs', runLimiter, requireAdminAuth, async (req: Request, res: Response) => {
+runsRouter.post('/runs', runLimiter, async (req: Request, res: Response) => {
   const requestId = (req as any).requestId || 'unknown';
   try {
     logger.info({ requestId, body: req.body }, '[API] Start search request received');
@@ -93,7 +92,7 @@ runsRouter.post('/runs', runLimiter, requireAdminAuth, async (req: Request, res:
 });
 
 /** Every trade and place that was searched: what is kept there, and when a new search makes sense. */
-runsRouter.get('/discovery/cells', requireAdminAuth, async (_req: Request, res: Response) => {
+runsRouter.get('/discovery/cells', async (_req: Request, res: Response) => {
   try {
     res.json(await searchedPlaces());
   } catch (err: any) {
@@ -123,7 +122,7 @@ runsRouter.get('/runs/:id', async (req: Request, res: Response) => {
   res.json(run);
 });
 
-runsRouter.post('/runs/:id/cancel', requireAdminAuth, async (req: Request, res: Response) => {
+runsRouter.post('/runs/:id/cancel', async (req: Request, res: Response) => {
   const run = await db.cancelRun(req.params.id);
   if (!run) return res.status(404).json({ error: 'Run not found' });
   if (run.status === 'cancelled') emitTrace({ runId: run.id, agent: 'human_gate', status: 'info', message: 'You asked to stop this search. It stops after the step that runs now.' });

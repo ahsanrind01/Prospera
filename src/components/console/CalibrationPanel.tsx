@@ -207,7 +207,7 @@ export const CalibrationPanel: React.FC = () => {
                       className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold shadow-sm transition flex items-center gap-1.5"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      {busy === 'apply' ? 'Saving…' : `Use ${picked.length} ${picked.length === 1 ? 'change' : 'changes'}`}
+                      {busy === 'apply' ? 'Saving…' : picked.length === 0 ? 'Use ticked changes' : `Use ${picked.length} ${picked.length === 1 ? 'change' : 'changes'}`}
                     </button>
                   </div>
                 </div>

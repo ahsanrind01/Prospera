@@ -3,7 +3,6 @@ import { DEFAULT_MODE } from '../../../lib/leadEngine/leadGenModes';
 import { wasContacted } from '../../../lib/leadEngine/leadStateMachine';
 import { scoreSignals } from '../../../lib/signals/signalClusters';
 import type { EngagementSignalType } from '../../../lib/signals/signalList';
-import { logger } from '../../../lib/core/logger';
 import { emitTrace } from '../../../orchestrator/telemetryEvents';
 import type { DemoAgentRecord, EnrichmentOutput, HarvestedSignal, LeadRecord, SignalHarvestOutput } from '../../../src/types';
 import { getActiveAdjustments } from '../calibration/weightOverrides';

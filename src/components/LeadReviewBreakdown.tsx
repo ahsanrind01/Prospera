@@ -57,7 +57,8 @@ export const LeadReviewBreakdown: React.FC<{ lead: LeadRecord; temporalTriggers?
           ['Rating', lead.raw.rating ?? '—'],
           ['Total reviews', lead.raw.userRatingsTotal ?? '—'],
           ['Reviews read', intel?.analyzedReviewCount ?? 0],
-          ['New since last check', state?.newReviews ?? 0],
+          // At the first check every review is new, which says nothing.
+          ...(state && state.newReviews < reviews.length ? [['New since last check', state.newReviews]] : []),
           ['Last read', state?.lastCheckedAt ? new Date(state.lastCheckedAt).toLocaleDateString() : 'When found'],
         ].map(([label, value]) => (
           <div key={label} className={tile}><span className={`block ${muted}`}>{label}</span><strong>{value}</strong></div>
@@ -96,7 +97,7 @@ export const LeadReviewBreakdown: React.FC<{ lead: LeadRecord; temporalTriggers?
             ))}
           </div>
           <p className={muted}>
-            Mobile: <strong className="capitalize">{audit.mobileStatus}</strong> · {audit.checksAttempted} check{audit.checksAttempted === 1 ? '' : 's'} made. No form or booking was submitted.
+            On a phone: <strong>{humanize(audit.mobileStatus).toLowerCase()}</strong>. We looked at the page and submitted nothing.
           </p>
           {audit.failureReasons.length > 0 && (
             <div className="text-[#8A4B3C] dark:text-[#ffaba5]">{audit.failureReasons.slice(0, 3).map((reason) => <p key={reason}>• {reason}</p>)}</div>

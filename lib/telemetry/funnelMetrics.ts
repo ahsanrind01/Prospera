@@ -76,7 +76,8 @@ export function calculateFunnelMetrics(
   const stages = { discovered, qualified, enriched, highPriority, approved, contacted, replied, meetings, proposals, won };
   const rate = (numerator: number, denominator: number): number | null => denominator > 0 ? Number(((numerator / denominator) * 100).toFixed(2)) : null;
   const conversions = {
-    discoveryToQualified: rate(qualified, discovered),
+    // Businesses that still wait for their check say nothing about quality.
+    checkedToQualified: rate(qualified, allLeads.length),
     qualifiedToApproved: rate(approved, qualified),
     approvedToContacted: rate(contacted, approved),
     contactedToReply: rate(replied, contacted),

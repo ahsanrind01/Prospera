@@ -576,7 +576,6 @@ const LeadDetailDialog: React.FC<
   const isSynthetic = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
   const listedWebsite = lead.raw?.website || '';
   const isThirdPartyOrderingPage = /orderexperience\.net|square(site|up)\.com|toasttab\.com|clover\.com|chownow\.com|doordash\.com|ubereats\.com|grubhub\.com|resy\.com|opentable\.com/i.test(listedWebsite);
-  const ownedWebsiteLabel = !listedWebsite ? 'Not listed' : isThirdPartyOrderingPage ? 'Not verified' : 'Listed';
   const sslLabel = lead.enrichment?.sslStatus === 'https' ? 'Yes' : lead.enrichment?.sslStatus === 'http_only' ? 'No' : 'Unknown';
   const mobileLabel = lead.enrichment?.mobileDetectionStatus === 'responsive' || lead.enrichment?.mobileOptimizedHint === true
     ? 'Yes'
@@ -933,7 +932,7 @@ const LeadDetailDialog: React.FC<
                             <div key={ci} className="flex items-center gap-2">
                               <div className="flex-1">
                                 <div className="flex items-center justify-between text-[12px]">
-                                  <span className="font-medium text-rose-800 dark:text-rose-200 capitalize">{cluster.label}</span>
+                                  <span className="font-medium text-rose-800 dark:text-rose-200">{cluster.label}</span>
                                   <span className="text-rose-600 dark:text-rose-300 font-mono">+{cluster.contribution}</span>
                                 </div>
                                 <div className="mt-0.5 h-1.5 rounded-full bg-rose-100 dark:bg-rose-900/40 overflow-hidden">
@@ -1092,6 +1091,7 @@ const LeadDetailDialog: React.FC<
                       </span>
                       {lead.raw?.phone ? <a href={`tel:${lead.raw.phone.replace(/[^+\d]/g, '')}`} className="font-medium text-[#405B73] dark:text-[#79c0ff] hover:underline">{lead.raw.phone}</a> : <span className="font-medium text-[#2C2924] dark:text-[#f0f6fc]">Not listed</span>}
                     </div>
+                    {lead.raw.contactVerification?.phoneValid === false && <p className="text-right text-[11px] text-[#A85F4F] dark:text-[#ff7b72]">This number cannot exist. Look for the right one on Google.</p>}
                     <div className="flex items-center justify-between">
                       <span className="text-[#736B60] dark:text-[#8b949e] flex items-center gap-1.5">
                         <Mail className="h-3.5 w-3.5" /> Email
@@ -1121,45 +1121,24 @@ const LeadDetailDialog: React.FC<
                   </div>
                 </div>
 
-                {/* B. Manual Review Checks */}
-                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
-                  <div className="flex items-center justify-between pb-2 border-b border-[#F0EBE0] dark:border-[#30363d]">
-                    <span className="font-semibold text-[12px] text-[#58524A] dark:text-[#c9d1d9]">Facts checked</span>
-                    {reviewPacketError && <span className="text-[11px] text-[#A85F4F] dark:text-[#ff7b72]">Not loaded</span>}
+                {!openQuestion && lead.verificationStatus === 'needs_review' && (lead.verificationReasons || []).length > 0 && (
+                  <div className="rounded-2xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-4 text-[12px]">
+                    <span className="font-medium text-[#8A6427] dark:text-[#f2cc60]">What still needs checking</span>
+                    <ul className="list-disc pl-4 mt-1 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.verificationReasons.map((reason, index) => <li key={`${reason}-${index}`}>{reason}</li>)}</ul>
                   </div>
-                  {reviewPacket?.reviewChecks ? (
-                    <div className="grid grid-cols-2 gap-2 text-[12px]">
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Phone checked</span><strong className="capitalize">{String(reviewPacket.reviewChecks.contact?.phoneVerification || 'Unknown').replace(/_/g, ' ')}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Phone number</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.phoneProviderValid === true ? 'valid' : reviewPacket.reviewChecks.contact.phoneProviderValid === false ? 'invalid' : 'unknown'}</strong><p className="text-[#736B60] mt-1 capitalize">{reviewPacket.reviewChecks.contact.phoneLineType || 'Type of line not known'}</p></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">WhatsApp</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.whatsappConfirmed ? 'confirmed' : String(reviewPacket.reviewChecks.contact.whatsappVerification || 'unknown').replace(/_/g, ' ')}</strong><p className="text-[#736B60] mt-1">A mobile number alone does not prove it</p></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Email</span><strong className="capitalize">{String(reviewPacket.reviewChecks.contact?.emailVerification || 'Unknown').replace(/_/g, ' ')}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Website</span><strong className="capitalize">{reviewPacket.reviewChecks.website?.secondaryCrawlConfirmed ? 'confirmed' : String(reviewPacket.reviewChecks.website?.existence || 'unknown').replace(/_/g, ' ')}</strong><p className="text-[#736B60] mt-1">{reviewPacket.reviewChecks.website?.listedUrl ? 'Address found' : 'No address found'}</p></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Online booking</span><strong className="capitalize">{String(reviewPacket.reviewChecks.website?.booking || 'unknown').replace(/_/g, ' ')}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Contact form</span><strong className="capitalize">{String(reviewPacket.reviewChecks.website?.form || 'unknown').replace(/_/g, ' ')}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Mobile / secure</span><strong className="capitalize">{String(reviewPacket.reviewChecks.website?.mobile || 'unknown').replace(/_/g, ' ')} · {String(reviewPacket.reviewChecks.website?.ssl || 'unknown').replace(/_/g, ' ')}</strong></div>
-                    </div>
-                  ) : reviewPacketError ? (
-                    <p className="text-[12px] text-[#736B60]">These checks could not be loaded. <button type="button" onClick={() => void loadReviewPacket()} className="font-medium text-[#4B6B53] underline cursor-pointer">Try again</button></p>
-                  ) : (
-                    <p className="text-[12px] text-[#736B60]">Loading…</p>
-                  )}
-                  {lead.verificationStatus === 'needs_review' && (lead.verificationReasons || []).length > 0 && (
-                    <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 text-[12px]">
-                      <span className="font-medium text-[#8A6427] dark:text-[#f2cc60]">What still needs checking</span>
-                      <ul className="list-disc pl-4 mt-1 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.verificationReasons.map((reason, index) => <li key={`${reason}-${index}`}>{reason}</li>)}</ul>
-                    </div>
-                  )}
-                </div>
+                )}
 
-                {/* B. Digital Audit & Conversion Gaps */}
+                {/* B. The website */}
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
                   <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-[#F0EBE0] dark:border-[#30363d]">
                     <span className="mr-auto font-semibold text-[12px] text-[#58524A] dark:text-[#c9d1d9]">
                       Website check
                     </span>
-                    <span className="text-[12px] font-medium capitalize px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d]">
-                      Own website: {ownedWebsiteLabel}
-                    </span>
+                    {isThirdPartyOrderingPage && (
+                      <span className="text-[12px] font-medium px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d]">
+                        Not their own site
+                      </span>
+                    )}
                     <span className="text-[12px] font-medium px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d]">
                       {websiteLabel(lead.enrichment?.websiteQuality)}
                     </span>
@@ -1174,12 +1153,8 @@ const LeadDetailDialog: React.FC<
                   {lead.enrichment?.websiteCrawl && (
                     <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 space-y-2 text-[12px]">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">Pages checked</span>
-                        <span className="capitalize text-[#5C7690] dark:text-[#79c0ff]">{lead.enrichment.websiteCrawl.status}</span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2 text-[#58524A] dark:text-[#c9d1d9]">
-                        <span>Checked with: {humanize(lead.enrichment.websiteCrawl.provider)}</span>
-                        <span>Pages read: {lead.enrichment.websiteCrawl.pagesInspected}</span>
+                        <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">Pages read: {lead.enrichment.websiteCrawl.pagesInspected}</span>
+                        {lead.enrichment.websiteCrawl.provider === 'firecrawl' && <span className="text-[#5C7690] dark:text-[#79c0ff]">with Firecrawl</span>}
                       </div>
                       {lead.enrichment.websiteCrawl.reason && <p className="text-[#736B60] dark:text-[#8b949e]">{lead.enrichment.websiteCrawl.reason}</p>}
                       {(lead.enrichment.websiteCrawl.pages || []).length > 0 && (
@@ -1760,6 +1735,7 @@ const LeadDetailDialog: React.FC<
                 )}
               </div>
 
+              {reviewPacketError && <p role="alert" className="text-[12.5px] text-[#A85F4F] dark:text-[#ff7b72]">The history could not be loaded: {reviewPacketError}</p>}
               {reviewPacket && (
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
                   <div className="flex items-center justify-between">

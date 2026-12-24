@@ -161,3 +161,5 @@ export function formatValue(value: unknown): string {
     .map(([key, entry]) => `${humanize(key.replace(/([A-Z])/g, ' $1').toLowerCase())}: ${formatValue(entry)}`)
     .join(' · ');
 }
+
+export const leadCount = (count: number) => `${count} ${count === 1 ? 'lead' : 'leads'}`;

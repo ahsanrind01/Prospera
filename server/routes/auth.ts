@@ -1,13 +1,16 @@
 import { Router, Request, Response } from 'express';
-import { z } from 'zod';
-import { safeTokenMatch, parseCookie, sessionCookie } from '../middleware/auth';
+import { appPassword, isLoggedIn, isPassword, loginLimiter, sessionCookie } from '../middleware/auth';
 
 export const authRouter = Router();
 
-authRouter.post('/session', async (_req: Request, res: Response) => {
-  return res.json({ authenticated: true });
+authRouter.get('/session', (req: Request, res: Response) => {
+  res.json({ loggedIn: isLoggedIn(req) });
 });
 
-authRouter.get('/session', (_req: Request, res: Response) => {
-  return res.json({ authenticated: true });
+authRouter.post('/session', loginLimiter, (req: Request, res: Response) => {
+  if (appPassword()) {
+    if (!isPassword(req.body?.password)) return res.status(401).json({ error: 'This is not the right password.', code: 'WRONG_PASSWORD' });
+    res.setHeader('set-cookie', sessionCookie(req.secure || req.header('x-forwarded-proto') === 'https'));
+  }
+  res.json({ loggedIn: true });
 });

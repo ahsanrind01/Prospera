@@ -6,7 +6,6 @@ import { summarizeAgentTelemetry } from '../../lib/telemetry/agentTelemetry';
 import { getUnifiedBudgetSnapshot } from '../../lib/budget/budgetManager';
 import { getApifyAccountTokens, getBudgetSnapshot as getApifyBudgetSnapshot } from '../../lib/budget/apifyBudgetTracker';
 import { getProviderBudgetSnapshot } from '../../lib/budget/providerBudgetTracker';
-import { requireAdminAuth } from '../middleware/auth';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
 import { DEFAULT_COOLDOWN_DAYS } from '../services/outreach/suppressionAndOutcomeStore';
 import { recheckState, startRecheck } from '../workers/recheckLeads';
@@ -55,7 +54,7 @@ systemRouter.get('/config-status', async (req: Request, res: Response) => {
   });
 });
 
-systemRouter.get('/outreach/control', requireAdminAuth, async (req: Request, res: Response) => {
+systemRouter.get('/outreach/control', async (req: Request, res: Response) => {
   const channel = req.query.channel === 'email' || req.query.channel === 'whatsapp' ? req.query.channel : null;
   const rawContact = typeof req.query.contact === 'string' ? req.query.contact : '';
   if (!channel || !rawContact) return res.status(400).json({ error: 'channel and contact are required' });
@@ -64,7 +63,7 @@ systemRouter.get('/outreach/control', requireAdminAuth, async (req: Request, res
   res.json({ control: await db.getOutreachControl(`${channel}:${contact}`) });
 });
 
-systemRouter.get('/agent-metrics', requireAdminAuth, async (req: Request, res: Response) => {
+systemRouter.get('/agent-metrics', async (req: Request, res: Response) => {
   const agent = typeof req.query.agent === 'string' ? req.query.agent : undefined;
   const records = await db.listAgentTelemetry(agent);
   res.json({
@@ -82,17 +81,17 @@ systemRouter.get('/provider-budgets', async (_req: Request, res: Response) => {
   res.json({ generatedAt: new Date().toISOString(), providers: getUnifiedBudgetSnapshot(), legacy: { apify: getApifyBudgetSnapshot(), providers: getProviderBudgetSnapshot() } });
 });
 
-systemRouter.post('/monitor/temporal', requireAdminAuth, async (req: Request, res: Response) => {
+systemRouter.post('/monitor/temporal', async (req: Request, res: Response) => {
   const limit = Math.min(Math.max(Number(req.body?.limit) || 10, 1), 25);
   if (!startRecheck(limit)) return res.status(409).json({ error: 'A check is already running.', code: 'TEMPORAL_MONITOR_BUSY' });
   res.status(202).json({ accepted: true, limit, message: `Checking up to ${limit} saved leads. You can keep working.` });
 });
 
-systemRouter.get('/monitor/temporal/status', requireAdminAuth, (_req: Request, res: Response) => {
+systemRouter.get('/monitor/temporal/status', (_req: Request, res: Response) => {
   res.json(recheckState());
 });
 
-systemRouter.post('/data/reset', requireAdminAuth, async (req: Request, res: Response) => {
+systemRouter.post('/data/reset', async (req: Request, res: Response) => {
   try {
     await db.clearAllData();
     logger.info('All runs, leads, and trace events cleared from database.');

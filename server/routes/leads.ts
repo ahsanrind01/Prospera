@@ -9,7 +9,6 @@ import { activeTruthClaims, assessClaimCorroboration } from '../../lib/leadEngin
 import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
 import { continueLead, withBusiness } from '../../orchestrator/leadProcessor';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
-import { requireAdminAuth } from '../middleware/auth';
 import { LeadRecord, EnrichmentOutput, LeadStatus, DraftingOutput } from '../../src/types';
 import { bestLeadsFirst } from '../../lib/leadEngine/leadOrder';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
@@ -28,7 +27,7 @@ function ensureReviewIntelligence(lead: LeadRecord): LeadRecord {
 }
 
 /** Leads explicitly sent by an operator to the prospect review queue. */
-leadsRouter.get('/leads/review-queue', requireAdminAuth, async (_req: Request, res: Response) => {
+leadsRouter.get('/leads/review-queue', async (_req: Request, res: Response) => {
   try {
     const queueable = new Set<LeadStatus>(['awaiting_approval']);
     const items = bestLeadsFirst((await db.listLeads())
@@ -45,7 +44,7 @@ leadsRouter.get('/leads/review-queue', requireAdminAuth, async (_req: Request, r
 const PUT_ASIDE: LeadStatus[] = ['verification_required', 'qualified_no_contact', 'nurture'];
 
 /** The user wants to go on with a lead that waits for an answer or was put aside. */
-leadsRouter.post('/leads/:id/queue-review', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.post('/leads/:id/queue-review', async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   if (lead.raw?.isSynthetic || lead.isSynthetic) return res.status(400).json({ error: 'Synthetic demo leads cannot enter the prospect review queue.' });
@@ -59,7 +58,7 @@ leadsRouter.post('/leads/:id/queue-review', requireAdminAuth, async (req: Reques
 });
 
 /** Reads the website, the reviews and the address of one lead again, now. */
-leadsRouter.post('/leads/:id/check-again', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.post('/leads/:id/check-again', async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   if (lead.raw?.isSynthetic || lead.isSynthetic) return res.status(400).json({ error: 'This is a sample lead, so there is nothing to check.' });
@@ -101,7 +100,7 @@ leadsRouter.get('/leads/:id/truth', async (req: Request, res: Response) => {
   res.json({ leadId: req.params.id, claims: filtered, total: filtered.length, activeOnly });
 });
 
-leadsRouter.get('/leads/:id/visual-screenshot/:viewport', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.get('/leads/:id/visual-screenshot/:viewport', async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   const visual = lead.raw.visualAudit || (lead as any).visualAudit;
@@ -124,7 +123,7 @@ leadsRouter.get('/leads/:id/visual-screenshot/:viewport', requireAdminAuth, asyn
   res.sendFile(resolved);
 });
 
-leadsRouter.get('/leads/:id/visual-screenshot/additional/:index', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.get('/leads/:id/visual-screenshot/additional/:index', async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   const visual = lead.raw.visualAudit || (lead as any).visualAudit;
@@ -141,7 +140,7 @@ leadsRouter.get('/leads/:id/visual-screenshot/additional/:index', requireAdminAu
   res.sendFile(resolved);
 });
 
-leadsRouter.get('/leads/:id/review-packet', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.get('/leads/:id/review-packet', async (req: Request, res: Response) => {
   const storedLead = await db.getLead(req.params.id);
   const lead = storedLead ? ensureReviewIntelligence(storedLead) : null;
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
@@ -206,52 +205,17 @@ leadsRouter.get('/leads/:id/review-packet', requireAdminAuth, async (req: Reques
     },
     outreachControls: { whatsapp: whatsappControl, email: emailControl },
     temporal: { triggers: temporalTriggers },
-    reviewChecks: {
-      contact: {
-        phoneObserved: Boolean(lead.raw.phone),
-        phoneNormalized: lead.raw.contactVerification?.phoneNormalized || phone,
-        phoneProviderValid: lead.raw.contactVerification?.phoneValid ?? null,
-        phoneLineType: lead.raw.contactVerification?.phoneLineType || 'unknown',
-        emailObserved: Boolean(lead.enrichment?.detectedEmail),
-        emailNormalized: email,
-        phoneVerification: lead.raw.contactVerification?.phone || 'missing',
-        emailVerification: lead.raw.contactVerification?.email || 'missing',
-        whatsappVerification: lead.raw.contactVerification?.whatsapp || 'missing',
-        whatsappConfirmed: lead.raw.contactVerification?.whatsapp === 'provider_verified' || lead.raw.contactVerification?.whatsapp === 'operator_verified',
-      },
-      website: {
-        listedUrl: lead.raw.website || null,
-        existence: lead.enrichment?.websiteExistenceStatus || (lead.enrichment?.hasWebsite ? 'exists' : 'none'),
-        secondaryCrawlConfirmed: Boolean((lead.enrichment?.websiteCrawl?.pagesInspected || 0) > 0 && lead.enrichment?.websiteCrawl?.provider === 'firecrawl'),
-        secondaryCrawl: lead.enrichment?.websiteCrawl ? {
-          provider: lead.enrichment.websiteCrawl.provider,
-          status: lead.enrichment.websiteCrawl.status,
-          pagesInspected: lead.enrichment.websiteCrawl.pagesInspected,
-          reason: lead.enrichment.websiteCrawl.reason || null,
-        } : null,
-        quality: lead.enrichment?.websiteQuality || 'unknown',
-        auditScore: lead.enrichment?.websiteAudit?.score ?? null,
-        auditCoverage: lead.enrichment?.websiteAudit?.coverage ?? null,
-        booking: lead.enrichment?.inquiryPathAudit?.bookingStatus || lead.enrichment?.bookingDetectionStatus || 'unknown',
-        form: lead.enrichment?.inquiryPathAudit?.formStatus || 'unknown',
-        quote: lead.enrichment?.inquiryPathAudit?.quoteStatus || 'unknown',
-        inquiryOverall: lead.enrichment?.inquiryPathAudit?.overallStatus || 'unknown',
-        inquiryEvidence: lead.enrichment?.inquiryPathAudit?.evidence || [],
-        mobile: lead.enrichment?.mobileDetectionStatus || 'unknown',
-        ssl: lead.enrichment?.sslStatus || 'unknown',
-      },
-    },
   });
 });
 
-leadsRouter.post('/leads/:id/review/start', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.post('/leads/:id/review/start', async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   const review = await db.startHumanReview(lead.id, lead.runId, String(req.header('x-reviewer-id') || 'operator'));
   res.json(review);
 });
 
-leadsRouter.post('/leads/:id/review/finish', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.post('/leads/:id/review/finish', async (req: Request, res: Response) => {
   const action = req.body?.action;
   if (!['approved', 'rejected', 'score_overridden', 'draft_edited', 'closed'].includes(action)) {
     return res.status(400).json({ error: 'Invalid review action', code: 'VALIDATION_ERROR' });
@@ -263,7 +227,7 @@ leadsRouter.post('/leads/:id/review/finish', requireAdminAuth, async (req: Reque
   res.json(review);
 });
 
-leadsRouter.post('/leads/:id/approve', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.post('/leads/:id/approve', async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
@@ -307,7 +271,7 @@ leadsRouter.post('/leads/:id/approve', requireAdminAuth, async (req: Request, re
   res.json(updated);
 });
 
-leadsRouter.post('/leads/:id/reject', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.post('/leads/:id/reject', async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
@@ -342,7 +306,7 @@ leadsRouter.post('/leads/:id/reject', requireAdminAuth, async (req: Request, res
   res.json(updated);
 });
 
-leadsRouter.post('/leads/:id/override-score', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.post('/leads/:id/override-score', async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   if (!['awaiting_approval', 'approved'].includes(lead.status)) {
@@ -369,7 +333,7 @@ const draftEditSchema = z.object({
   sequence: z.object({ touch1: touchSchema, touch2: touchSchema.optional(), touch3: touchSchema.optional(), touch4: touchSchema.optional() }),
 });
 
-leadsRouter.post('/leads/:id/edit-draft', requireAdminAuth, async (req: Request, res: Response) => {
+leadsRouter.post('/leads/:id/edit-draft', async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   if (!lead.draft) return res.status(409).json({ error: 'There is no draft to change yet.', code: 'NO_DRAFT' });

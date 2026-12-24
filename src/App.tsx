@@ -11,7 +11,7 @@ const BudgetDashboardModal = lazy(() => import('./components/BudgetDashboardModa
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })));
 const OperatorWorkspace = lazy(() => import('./components/console/OperatorWorkspace').then((module) => ({ default: module.OperatorWorkspace })));
 import { LeadRecord, RunRecord, TraceEvent, SalesOutcomeStatus } from './types';
-import { ShieldAlert, Search, Activity, X, Square, Headset, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { ShieldAlert, Activity, X, Square, Headset, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { z } from 'zod';
 import {
   apiClient,
@@ -23,7 +23,6 @@ import {
   configStatusSchema,
   humanReviewRecordSchema,
   traceEventsSchema,
-  authSessionSchema,
 } from './lib/apiClient';
 import { useDocumentVisibility } from './lib/useDocumentVisibility';
 import { useEscapeKey } from './lib/useEscapeKey';
@@ -145,20 +144,7 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [configStatus, setConfigStatus] = useState<any>(null);
   const [uiError, setUiError] = useState<string | null>(null);
-  const [authRequired, setAuthRequired] = useState(false);
-  const [appToken, setAppToken] = useState('');
-  const [adminToken, setAdminToken] = useState('');
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
 
-  const authenticate = async (event: React.FormEvent) => {
-    event.preventDefault(); setAuthBusy(true); setAuthError(null);
-    try {
-      await apiClient.post('/api/auth/session', { appToken, adminToken: adminToken || undefined }, undefined, authSessionSchema);
-      setAppToken(''); setAdminToken(''); setAuthRequired(false); await fetchAllData();
-    } catch (error) { setAuthError(error instanceof Error ? error.message : 'Authentication failed.'); }
-    finally { setAuthBusy(false); }
-  };
   const finishReview = async (
     leadId: string,
     reviewId: string | undefined,

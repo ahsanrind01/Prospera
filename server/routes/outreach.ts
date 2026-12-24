@@ -6,7 +6,7 @@ import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
 import { permissionNeeded } from '../../lib/leadEngine/permission';
 import { normalizeE164Phone } from '../../lib/leadEngine/phone';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
-import { requireAdminAuth, outreachLimiter } from '../middleware/auth';
+import { outreachLimiter } from '../middleware/auth';
 import { OutreachChannel, LeadRecord } from '../../src/types';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
 import { listDueManualFollowUps } from '../services/outreach/followUpScheduler';
@@ -15,7 +15,7 @@ import { checkSuppression, markDoNotContact } from '../services/outreach/suppres
 
 export const outreachRouter = Router();
 
-outreachRouter.get('/outreach/follow-ups', requireAdminAuth, async (_req: Request, res: Response) => {
+outreachRouter.get('/outreach/follow-ups', async (_req: Request, res: Response) => {
   try {
     res.json({ generatedAt: new Date().toISOString(), automatedSending: false, queue: await listDueManualFollowUps() });
   } catch (err: any) {
@@ -41,7 +41,7 @@ function contactOf(lead: LeadRecord, channel: string): string | null {
   return lead.raw.socialLinks?.find((link) => link.platform === channel)?.url || lead.raw.socialProfile?.profileUrl || lead.raw.socialProfile?.handle || null;
 }
 
-outreachRouter.post('/outreach/consent', requireAdminAuth, outreachLimiter, async (req: Request, res: Response) => {
+outreachRouter.post('/outreach/consent', outreachLimiter, async (req: Request, res: Response) => {
   const channel = req.body?.channel as OutreachChannel;
   const source = typeof req.body?.source === 'string' ? req.body.source.trim().slice(0, 200) : '';
   const contact = normalizeOutreachContact(req.body?.contact, channel);
@@ -64,7 +64,7 @@ outreachRouter.post('/outreach/opt-out', outreachLimiter, async (req: Request, r
   res.json({ ok: true, suppressed: true, control });
 });
 
-outreachRouter.post('/leads/:id/manual-outreach', requireAdminAuth, outreachLimiter, async (req: Request, res: Response) => {
+outreachRouter.post('/leads/:id/manual-outreach', outreachLimiter, async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   const allowedChannels = ['email', 'phone', 'whatsapp', 'instagram', 'facebook', 'linkedin', 'contact_form'];
@@ -89,7 +89,7 @@ outreachRouter.post('/leads/:id/manual-outreach', requireAdminAuth, outreachLimi
   res.json({ ok: true, manual: true, attempt: result.existing, lead: await db.getLead(lead.id) });
 });
 
-outreachRouter.post('/leads/:id/send', requireAdminAuth, outreachLimiter, async (req: Request, res: Response) => {
+outreachRouter.post('/leads/:id/send', outreachLimiter, async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
@@ -165,7 +165,7 @@ outreachRouter.post('/leads/:id/send', requireAdminAuth, outreachLimiter, async 
   res.json(updated);
 });
 
-outreachRouter.post('/leads/:id/outcome', requireAdminAuth, async (req: Request, res: Response) => {
+outreachRouter.post('/leads/:id/outcome', async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
 

@@ -145,7 +145,7 @@ export function decideLead(input: {
     [!question, 30, 'who the business is'],
     [enrichment.websiteExistenceStatus === 'exists', 25, 'the website'],
     [enrichment.hasWebsite === false, 20, 'that there is no website'],
-    [reviewsRead > 0, reviewsRead >= 5 ? 20 : 10, `${reviewsRead} reviews`],
+    [reviewsRead > 0, reviewsRead >= 5 ? 20 : 10, reviewsRead === 1 ? 'one review' : `${reviewsRead} reviews`],
     [Boolean(problem && (problem.corroborated || problem.type === 'customer_reported_unreachable')), 15, 'the problem, in a customer\'s words or from two sources'],
     [emailChecked, 10, 'the email address'],
   ];

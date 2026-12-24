@@ -11,7 +11,6 @@ import { buildEvidenceCoverageMetrics, buildHumanGateMetrics, buildLeadCoverageM
 import { getSecurityPosture } from '../../lib/telemetry/securityPosture';
 import { getProviderCircuitSnapshot } from '../../lib/budget/providerCircuitBreaker';
 import { DEFAULT_MIN_SCORE } from '../../lib/leadEngine/leadDecision';
-import { requireAdminAuth } from '../middleware/auth';
 
 export const metricsRouter = Router();
 
@@ -22,7 +21,7 @@ export const metricsRouter = Router();
  * separate from the broad sales report so the console does not mistake
  * lifetime funnel totals for today's operational counters.
  */
-metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, res: Response): Promise<void> => {
+metricsRouter.get('/operator-overview', async (_req: Request, res: Response): Promise<void> => {
   try {
     const now = Date.now();
     const dayStart = new Date();
@@ -71,16 +70,16 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
 });
 
 /** Who opened the page or the demo from the email. */
-metricsRouter.get('/pages', requireAdminAuth, async (_req: Request, res: Response) => {
+metricsRouter.get('/pages', async (_req: Request, res: Response) => {
   res.json({ pages: await listLeadPages() });
 });
 
-metricsRouter.post('/pages/:leadId/take-down', requireAdminAuth, async (req: Request, res: Response) => {
+metricsRouter.post('/pages/:leadId/take-down', async (req: Request, res: Response) => {
   const count = await takeDownPages(req.params.leadId);
   res.status(count ? 200 : 404).json(count ? { takenDown: count } : { error: 'This lead has no page that is open.' });
 });
 
-metricsRouter.get('/providers/health', requireAdminAuth, async (_req: Request, res: Response) => {
+metricsRouter.get('/providers/health', async (_req: Request, res: Response) => {
   try {
     const telemetry = await db.listAgentTelemetry();
     res.json({ generatedAt: new Date().toISOString(), reliability: buildProviderReliabilityMetrics(telemetry), circuits: getProviderCircuitSnapshot(), ...getServiceStatus() });
@@ -89,7 +88,7 @@ metricsRouter.get('/providers/health', requireAdminAuth, async (_req: Request, r
   }
 });
 
-metricsRouter.get('/security/posture', requireAdminAuth, (_req: Request, res: Response) => {
+metricsRouter.get('/security/posture', (_req: Request, res: Response) => {
   res.json(getSecurityPosture());
 });
 
@@ -300,7 +299,7 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
   }
 });
 
-metricsRouter.get('/evaluation/rejection-feedback', requireAdminAuth, async (_req: Request, res: Response) => {
+metricsRouter.get('/evaluation/rejection-feedback', async (_req: Request, res: Response) => {
   const reviews = await db.listHumanReviews();
   res.json({ generatedAt: new Date().toISOString(), feedback: summarizeRejectionFeedback(reviews) });
 });
@@ -312,7 +311,7 @@ const ALL_CANONICAL_SIGNALS = Object.entries(SIGNALS).map(([type, info]) => ({ t
  * Per-Signal Emission Dashboard (§10.2, §20)
  * Aggregates the last 30 days of signal emissions with explicit zero-count visibility.
  */
-metricsRouter.get('/signal-emissions', requireAdminAuth, async (req: Request, res: Response): Promise<void> => {
+metricsRouter.get('/signal-emissions', async (req: Request, res: Response): Promise<void> => {
   try {
     const days = Math.min(90, Math.max(1, Number(req.query.days || 30)));
     const cutoffMs = Date.now() - days * 86400000;

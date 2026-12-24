@@ -31,7 +31,10 @@ export async function testServiceStatus() {
     Object.assign(process.env, { SERPAPI_KEY: 'test-key', OUTREACH_SENDER_MODE: 'personal', OUTREACH_PERSONAL_NAME: 'Test Sender', OUTREACH_POSTAL_ADDRESS: '1 Test Street, Austin, TX 78701' });
     assert.equal(warnings(), '');
     process.env.PUBLIC_BASE_URL = 'https://leads.example.com';
-    assert.match(warnings(), /This app has no login/);
+    assert.match(warnings(), /the app has no password/);
+    process.env.APP_PASSWORD = 'a long sentence';
+    assert.doesNotMatch(warnings(), /the app has no password/);
+    delete process.env.APP_PASSWORD;
     delete process.env.PUBLIC_BASE_URL;
     // Values from the old .env.example that still do harm in an existing .env.
     Object.assign(process.env, { PIPELINE_LEAD_CONCURRENCY: '1', APIFY_MAPS_DISCOVERY_MONTHLY_BUDGET_USD: '20' });

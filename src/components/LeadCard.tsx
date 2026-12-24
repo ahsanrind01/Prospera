@@ -63,7 +63,6 @@ const SIGNAL_CHIPS: Array<{ types: string[]; label: string; title: string; tone:
   { types: ['customer_reported_unreachable'], label: 'Customers say nobody answers', title: 'Seen in public reviews', tone: PROBLEM },
   { types: ['emergency_promise_closed_hours'], label: 'Promises 24/7, but closes', title: 'The website promises help at any hour, but the Google hours say closed', tone: PROBLEM },
   { types: ['booking_path_broken', 'inquiry_form_broken'], label: 'Contact link does not work', title: 'We opened the link twice and the page does not exist', tone: PROBLEM },
-  { types: ['meta_active_ads', 'meta_sustained_ads'], label: 'Runs Facebook ads', title: 'Active ads found on Facebook or Instagram', tone: INFO },
   { types: ['local_services_ads'], label: 'Pays Google per lead', title: 'Listed in Google\'s Local Services Ads. Google charges for each lead there, also for some calls that nobody answers.', tone: INFO },
   { types: ['google_ads_active'], label: 'Runs Google ads', title: 'Google showed an ad of this business', tone: INFO },
   { types: ['google_ads_pixel'], label: 'Tracks Google ads', title: 'Google Ads tag found on the website', tone: INFO },
@@ -72,6 +71,8 @@ const SIGNAL_CHIPS: Array<{ types: string[]; label: string; title: string; tone:
   { types: ['booking_saas'], label: 'Uses a booking tool', title: 'An online booking service was found', tone: INFO },
   { types: ['aggregator_listing'], label: 'Listed on a marketplace', title: 'Found on a directory or marketplace', tone: INFO },
 ];
+
+const hasOpenedPage = (lead: LeadRecord) => Boolean(lead.signalHarvest?.signals?.some((signal) => signal.kind === 'engagement'));
 
 const needsManualCheck = (lead: LeadRecord) =>
   Boolean(lead.enrichment?.promptInjectionDetected);
@@ -173,6 +174,7 @@ export const LeadCard: React.FC<LeadCardProps> = ({
           {isLeadSuppressed(lead) && <Chip tone={PROBLEM} title="On the do-not-contact list">Do not contact</Chip>}
           {showStatus && <Chip tone={INFO}>{lead.status === 'verification_required' && needsManualCheck(lead) ? 'Needs your check' : statusLabel(lead.status)}</Chip>}
           {isDuplicate && <Chip tone={NOTICE} title="Another lead has the same Google listing, phone number or website">Possible duplicate</Chip>}
+          {hasOpenedPage(lead) && <Chip tone={GOOD} title="Somebody opened the page or the demo that you sent. Write or call now.">Opened your page</Chip>}
           {lead.currentTrigger && <Chip tone="bg-[#EFE9F0] text-[#7A6683]" title={lead.currentTrigger}><Sparkles className="h-3 w-3" /> Something new</Chip>}
           {!step && leadScore(lead) === null && <Chip tone={NOTICE}>No score</Chip>}
           {lead.enrichment?.websiteQuality && <Chip>{websiteLabel(lead.enrichment.websiteQuality)}</Chip>}

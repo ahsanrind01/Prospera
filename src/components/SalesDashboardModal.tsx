@@ -22,7 +22,7 @@ import { findTrade } from '../../lib/leadEngine/trades';
 import { resultsBy, type Results } from '../../lib/telemetry/results';
 import { ResultsTable } from './ResultsTable';
 import { LeadRecord, SearchedPlace } from '../types';
-import { contactGrade, dispositionLabel, humanize, priorityLabel, statusLabel } from '../lib/labels';
+import { contactGrade, dispositionLabel, humanize, leadCount, priorityLabel, statusLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 import {
   apiClient,
@@ -102,8 +102,6 @@ interface AgentMetric { agent: string; executions: number; successRate: number |
 
 const formatMinutes = (milliseconds?: number | null) =>
   milliseconds == null ? '—' : milliseconds < 60000 ? 'Under 1 min' : `${Math.round(milliseconds / 60000)} min`;
-
-const leadCount = (count: number) => `${count} ${count === 1 ? 'lead' : 'leads'}`;
 
 /** One cell of the table. A spreadsheet runs text that starts with these signs as a formula, and names come from the web. */
 const csvCell = (value: unknown) => {
@@ -442,22 +440,23 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                         From found to won
                       </span>
                       <span className="text-[12px] text-[#5B7F63] dark:text-[#7ee787] font-medium">
-                        {leadCount(metrics.totalLeads)} in total
+                        Found businesses that are not checked yet wait for the next search
                       </span>
                     </div>
 
                     {/* Stage Steps Grid */}
-                    <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-9 gap-2 text-center text-[12px]">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-[12px]">
                       {[
                         ['1. Found', metrics.funnel.stages.discovered, 'text-[#2C2924] dark:text-[#f0f6fc]'],
-                        ['2. Worth contacting', metrics.qualifiedLeads, 'text-[#4B6B53] dark:text-[#7ee787]'],
-                        ['3. Approved', metrics.funnel.stages.approved, 'text-[#5C7690] dark:text-[#79c0ff]'],
-                        ['4. Contacted', metrics.contacted, 'text-[#5C7690] dark:text-[#79c0ff]'],
-                        ['5. Replied', metrics.replies, 'text-[#3B7A8C] dark:text-[#79c0ff]'],
-                        ['6. Interested', metrics.interested, 'text-[#A8763F] dark:text-[#f0883e]'],
-                        ['7. Meetings', metrics.meetings, 'text-[#A8763F] dark:text-[#f0883e]'],
-                        ['8. Proposals', metrics.proposals, 'text-[#7A6683] dark:text-[#d2a8ff]'],
-                        ['9. Won', metrics.won, 'text-[#4B6B53] dark:text-[#7ee787]'],
+                        ['2. Checked', metrics.totalLeads, 'text-[#2C2924] dark:text-[#f0f6fc]'],
+                        ['3. Worth contacting', metrics.qualifiedLeads, 'text-[#4B6B53] dark:text-[#7ee787]'],
+                        ['4. Approved', metrics.funnel.stages.approved, 'text-[#5C7690] dark:text-[#79c0ff]'],
+                        ['5. Contacted', metrics.contacted, 'text-[#5C7690] dark:text-[#79c0ff]'],
+                        ['6. Replied', metrics.replies, 'text-[#3B7A8C] dark:text-[#79c0ff]'],
+                        ['7. Interested', metrics.interested, 'text-[#A8763F] dark:text-[#f0883e]'],
+                        ['8. Meetings', metrics.meetings, 'text-[#A8763F] dark:text-[#f0883e]'],
+                        ['9. Proposals', metrics.proposals, 'text-[#7A6683] dark:text-[#d2a8ff]'],
+                        ['10. Won', metrics.won, 'text-[#4B6B53] dark:text-[#7ee787]'],
                       ].map(([label, value, color]) => (
                         <div key={String(label)} className="bg-[#FAF8F4] dark:bg-[#21262d] p-3 rounded-xl border border-[#F0EBE0] dark:border-[#30363d] space-y-0.5">
                           <span className="text-[#736B60] dark:text-[#8b949e] block text-[12px]">{label}</span>
@@ -473,7 +472,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                       </span>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#58524A] dark:text-[#c9d1d9]">
                         {[
-                          ['Found → Worth contacting', metrics.funnel.conversions.discoveryToQualified],
+                          ['Checked → Worth contacting', metrics.funnel.conversions.checkedToQualified],
                           ['Worth contacting → Approved', metrics.funnel.conversions.qualifiedToApproved],
                           ['Approved → Contacted', metrics.funnel.conversions.approvedToContacted],
                           ['Contacted → Replied', metrics.funnel.conversions.contactedToReply],
@@ -506,7 +505,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                         ) : (
                           Object.entries(metrics.revenue.revenuePer1000DiscoveredByCurrency).map(([currency, value]) => (
                             <p key={currency} className="text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc]">
-                              Earned ({currency}): {metrics.revenue.realizedByCurrency[currency].toLocaleString()} · per 1,000 leads found:{' '}
+                              Earned ({currency}): {metrics.revenue.realizedByCurrency[currency].toLocaleString()} · per 1,000 businesses found:{' '}
                               <strong className="text-[#5B7F63] dark:text-[#7ee787]">{value == null ? '—' : value.toLocaleString()}</strong>
                             </p>
                           ))

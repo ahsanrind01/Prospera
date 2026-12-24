@@ -3,6 +3,9 @@ import { z } from 'zod';
 /** Reading a website, the reviews and an address takes longer than a normal request. */
 export const LEAD_WORK_TIMEOUT_MS = 180_000;
 
+/** Sent to the window when the server wants the password again. */
+export const LOGIN_NEEDED = 'prospera:login-needed';
+
 export class ApiError extends Error {
   status: number;
   payload: unknown;
@@ -230,6 +233,7 @@ export async function requestJson<T>(
       if (response.status === 409) message = 'This lead has changed in the meantime. Please refresh.';
     }
 
+    if (code === 'LOGIN_REQUIRED') window.dispatchEvent(new Event(LOGIN_NEEDED));
     throw new ApiError(message, { status: response.status, payload, code, requestId: serverRequestId });
   }
 
@@ -277,7 +281,7 @@ export const runListEnvelopeSchema = z.object({
 
 export const runListSchema = z.array(runSchema).or(runListEnvelopeSchema).or(z.object({ runs: z.array(runSchema) }).passthrough());
 export const traceEventsSchema = z.array(z.object({ id: z.string() }).passthrough());
-export const authSessionSchema = z.object({ authenticated: z.boolean() }).passthrough();
+export const authSessionSchema = z.object({ loggedIn: z.boolean() });
 
 export const leadSchema = z.object({
   id: z.string(),

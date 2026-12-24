@@ -80,7 +80,9 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
   const coverageConfidence = languageCoverage === 'english' ? 0.9 : languageCoverage === 'mixed' ? 0.55 : 0.2;
   const ownerResponseCoverage = negativeReviewCount > 0 ? negativeReviewsWithResponse / negativeReviewCount : null;
   const ownerResponseEvidence = negativeReviewCount > 0
-    ? [`${negativeReviewCount} sampled negative review${negativeReviewCount === 1 ? '' : 's'} inspected`, `${negativeReviewsWithResponse} of those negative reviews had an observed owner response`, `${unansweredNegativeReviewCount} negative review${unansweredNegativeReviewCount === 1 ? '' : 's'} had no observed owner response`]
+    ? [negativeReviewCount === 1
+      ? `We read 1 bad review, and the owner ${negativeReviewsWithResponse ? 'answered it' : 'did not answer it'}.`
+      : `We read ${negativeReviewCount} bad reviews, and the owner answered ${negativeReviewsWithResponse === 0 ? 'none' : negativeReviewsWithResponse === negativeReviewCount ? 'all' : negativeReviewsWithResponse} of them.`]
     : [];
   const entityMatchConfidence = analyzedReviewCount > 0 ? Math.max(0, Math.round((1 - categoryMismatchCount / analyzedReviewCount) * 100)) : 0;
   const reviewCount = lead.userRatingsTotal || reviews.length;

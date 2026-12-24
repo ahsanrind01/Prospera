@@ -21,7 +21,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { AgentRole, LeadRecord, RunRecord, TraceEvent } from '../types';
-import { contactGrade, dispositionLabel, humanize, priorityLabel, statusLabel, stepLabel, websiteLabel } from '../lib/labels';
+import { contactGrade, dispositionLabel, humanize, leadCount, priorityLabel, statusLabel, stepLabel, websiteLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface PipelineDataFlowModalProps {
@@ -369,7 +369,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
               <div className="flex items-center gap-2.5 text-indigo-950 dark:text-indigo-200">
                 <Filter className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                 <span>
-                  Showing the search <strong>{currentRunRecord.category}</strong> in <strong>{currentRunRecord.city}</strong>{currentRunRecord.country ? `, ${currentRunRecord.country}` : ''} · <strong>{availableLeads.length} leads in this run</strong> · <strong>{filteredEvents.length} trace events</strong>
+                  Showing the search <strong>{currentRunRecord.category}</strong> in <strong>{currentRunRecord.city}</strong> · <strong>{leadCount(availableLeads.length)}</strong> · <strong>{filteredEvents.length} steps</strong>
                 </span>
               </div>
 
