@@ -75,11 +75,12 @@ export const dispositionLabel = (value?: string | null) =>
   value ? DISPOSITION_LABELS[value.toLowerCase()] || humanize(value) : 'Not decided';
 
 const WEBSITE_LABELS: Record<string, string> = {
-  none: 'No website',
+  none: 'No working website',
   poor: 'Weak website',
   decent: 'Decent website',
   good: 'Good website',
   excellent: 'Excellent website',
+  unknown: 'Website not read',
 };
 export const websiteLabel = (quality?: string | null) =>
   quality ? WEBSITE_LABELS[quality] || `Website: ${humanize(quality)}` : 'Website not checked';

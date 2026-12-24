@@ -131,7 +131,10 @@ async function findLeads(run: RunRecord, request: OrchestratorRunRequest, ensure
   const context = { runId, minScore: request.minQualifyingScore, ensureActive };
 
   // Leads that a restart of the app cut off come first.
-  await inParallel(cutOff, async (lead) => count(await withBusiness(lead.raw, () => processLead(lead.raw, context, lead))));
+  await inParallel(cutOff, async (lead) => {
+    const raw = structuredClone(lead.raw);
+    count(await withBusiness(raw, () => processLead(raw, context, lead)));
+  });
   let workedOn = earlier.length;
   const cell = openCell(run, ensureActive);
   const soFar = () => ({

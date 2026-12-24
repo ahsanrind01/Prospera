@@ -108,7 +108,7 @@ export const CalibrationPanel: React.FC = () => {
         <button
           onClick={() => void checkAgain()}
           disabled={busy !== null}
-          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-sm transition"
+          className="shrink-0 whitespace-nowrap px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-sm transition"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${busy === 'check' ? 'animate-spin' : ''}`} />
           {busy === 'check' ? 'Checking…' : 'Check again'}

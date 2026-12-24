@@ -1,5 +1,5 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { eq, desc, and, sql, inArray } from 'drizzle-orm';
+import { eq, desc, and, gt, sql, inArray, getTableColumns } from 'drizzle-orm';
 import pg from 'pg';
 import dotenv from 'dotenv';
 import { randomUUID } from 'node:crypto';
@@ -648,6 +648,7 @@ class DatabaseService {
           CREATE INDEX IF NOT EXISTS lead_identities_norm_name_city_idx ON lead_identities (normalized_name, city);
           CREATE INDEX IF NOT EXISTS lead_identities_duplicate_idx ON lead_identities (possible_duplicate_unresolved, duplicate_resolution);
           CREATE INDEX IF NOT EXISTS trace_events_run_time_idx ON trace_events (run_id, timestamp DESC);
+          CREATE INDEX IF NOT EXISTS trace_events_time_idx ON trace_events (timestamp DESC);
           CREATE INDEX IF NOT EXISTS runs_status_started_idx ON runs (status, started_at DESC);
           CREATE INDEX IF NOT EXISTS agent_telemetry_run_time_idx ON agent_telemetry (run_id, completed_at DESC);
           CREATE INDEX IF NOT EXISTS cost_ledger_provider_idx ON cost_ledger (provider, created_at DESC);
@@ -1184,18 +1185,12 @@ class DatabaseService {
     await this.pool.query('DELETE FROM runs WHERE id = $1', [runId]);
   }
 
+  /** A double click must not start the same search twice. When that search has ended, the user can start it again: it goes on with the businesses that wait. */
   async claimRunRequest(key: string, runId: string): Promise<{ claimed: boolean; runId: string }> {
     await this.init();
     if (this.useMemoryFallback || !this.db || !this.pool) {
       const existing = this.memoryFallback.runRequests[key];
-      if (existing) {
-        const existingRun = this.memoryFallback.runs[existing];
-        if (existingRun && (existingRun.status === 'failed' || existingRun.status === 'cancelled')) {
-          this.memoryFallback.runRequests[key] = runId;
-          return { claimed: true, runId };
-        }
-        return { claimed: false, runId: existing };
-      }
+      if (existing && this.memoryFallback.runs[existing]?.status === 'running') return { claimed: false, runId: existing };
       this.memoryFallback.runRequests[key] = runId;
       return { claimed: true, runId };
     }
@@ -1213,10 +1208,8 @@ class DatabaseService {
         return { claimed: true, runId };
       }
 
-      // Serialize retries for the same key. A terminal provider failure or
-      // operator cancellation may be retried; active and successful runs are
-      // still idempotent and are returned to the caller unchanged.
-      const existing = await client.query(
+      // One request after the other, so that only one of them starts a new search.
+      const { rows: [existing] } = await client.query(
         `SELECT rr.run_id, r.status
          FROM run_requests rr
          JOIN runs r ON r.id = rr.run_id
@@ -1224,19 +1217,10 @@ class DatabaseService {
          FOR UPDATE`,
         [key]
       );
-      const existingRunId = existing.rows[0]?.run_id || runId;
-      const existingStatus = existing.rows[0]?.status;
-      if (existingStatus === 'failed' || existingStatus === 'cancelled') {
-        await client.query(
-          'UPDATE run_requests SET run_id = $2, created_at = $3 WHERE idempotency_key = $1',
-          [key, runId, now]
-        );
-        await client.query('COMMIT');
-        return { claimed: true, runId };
-      }
-
+      const claimed = existing?.status !== 'running';
+      if (claimed) await client.query('UPDATE run_requests SET run_id = $2, created_at = $3 WHERE idempotency_key = $1', [key, runId, now]);
       await client.query('COMMIT');
-      return { claimed: false, runId: existingRunId };
+      return { claimed, runId: claimed ? runId : existing.run_id };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw err;
@@ -2078,25 +2062,54 @@ class DatabaseService {
     return { ...result, updated: result.transitioned ? await this.getLead(leadId) : undefined };
   }
 
+  /** The leads as they were read last, each with the version of its row, and a fingerprint of all versions. */
+  private knownLeads = { fingerprint: '', rows: new Map<string, { version: string; lead: LeadRecord }>() };
+  private leadReading: Promise<unknown> = Promise.resolve();
+
+  /** All leads, newest first. Callers share these objects, so they only read them. */
   async listLeads(runId?: string): Promise<LeadRecord[]> {
     await this.init();
+    let all: LeadRecord[];
     if (this.useMemoryFallback || !this.db) {
-      const all = Object.values(this.memoryFallback.leads);
-      const filtered = runId ? all.filter((l) => l.runId === runId) : all;
-      return filtered.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      all = Object.values(this.memoryFallback.leads);
+    } else {
+      // One after the other: the second reader finds what the first one has read.
+      const reading = this.leadReading.catch(() => undefined).then(() => this.readChangedLeads());
+      this.leadReading = reading;
+      try {
+        all = await reading;
+      } catch (err: any) {
+        logger.error({ err: err.message }, 'Error listing leads from PostgreSQL');
+        throw new Error(`Lead listing failed: ${reasonOf(err)}`);
+      }
     }
+    return all.filter((lead) => !runId || lead.runId === runId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
 
-    try {
-      const query = runId
-        ? this.db.select().from(leads).where(eq(leads.runId, runId)).orderBy(desc(leads.createdAt))
-        : this.db.select().from(leads).orderBy(desc(leads.createdAt));
-
-      const results = await query;
-      return results.map((row) => leadFromRow(validatePersistedLead(row)));
-    } catch (err: any) {
-      logger.error({ err: err.message }, 'Error listing leads from PostgreSQL');
-      throw new Error(`Lead listing failed: ${reasonOf(err)}`);
+  /**
+   * The screens ask for all leads every few seconds, and one lead is about
+   * 20 kB. Postgres gives every stored version of a row its own number (xmin),
+   * so a small question shows which rows are new, and only those are read.
+   */
+  private async readChangedLeads(): Promise<LeadRecord[]> {
+    const [{ fingerprint }] = (await this.pool!.query(`SELECT md5(COALESCE(string_agg(id || ' ' || xmin::text, ',' ORDER BY id), '')) AS fingerprint FROM leads`)).rows;
+    const { rows: known } = this.knownLeads;
+    if (fingerprint !== this.knownLeads.fingerprint) {
+      const versions: Array<{ id: string; version: string }> = (await this.pool!.query('SELECT id, xmin::text AS version FROM leads')).rows;
+      const rows: typeof known = new Map();
+      const changed: string[] = [];
+      for (const { id, version } of versions) {
+        const row = known.get(id);
+        if (row?.version === version) rows.set(id, row);
+        else changed.push(id);
+      }
+      for (let i = 0; i < changed.length; i += 200) {
+        const read = await this.db!.select({ ...getTableColumns(leads), version: sql<string>`xmin::text` }).from(leads).where(inArray(leads.id, changed.slice(i, i + 200)));
+        for (const { version, ...row } of read) rows.set(row.id, { version, lead: leadFromRow(validatePersistedLead(row as any)) });
+      }
+      this.knownLeads = { fingerprint, rows };
     }
+    return [...this.knownLeads.rows.values()].map(({ lead }) => lead);
   }
 
   async createTemporalTrigger(trigger: TemporalTrigger): Promise<TemporalTrigger> {
@@ -2420,30 +2433,17 @@ class DatabaseService {
     }
   }
 
-  async listEvents(runId?: string, limit = 200): Promise<TraceEvent[]> {
+  /** The last events, oldest first. With `after` only those that are newer. */
+  async listEvents(runId?: string, limit = 200, after?: string): Promise<TraceEvent[]> {
     await this.init();
     if (this.useMemoryFallback || !this.db) {
-      if (runId) {
-        return this.memoryFallback.events.filter((e) => e.runId === runId).slice(-limit);
-      }
-      return this.memoryFallback.events.slice(-limit);
+      return this.memoryFallback.events.filter((e) => (!runId || e.runId === runId) && (!after || e.timestamp > after)).slice(-limit);
     }
 
     try {
-      const query = runId
-        ? this.db
-            .select()
-            .from(traceEvents)
-            .where(eq(traceEvents.runId, runId))
-            .orderBy(desc(traceEvents.timestamp))
-            .limit(limit)
-        : this.db
-            .select()
-            .from(traceEvents)
-            .orderBy(desc(traceEvents.timestamp))
-            .limit(limit);
-
-      const results = await query;
+      const results = await this.db.select().from(traceEvents)
+        .where(and(runId ? eq(traceEvents.runId, runId) : undefined, after ? gt(traceEvents.timestamp, after) : undefined))
+        .orderBy(desc(traceEvents.timestamp)).limit(limit);
       return results
         .map((e) => ({
           id: e.id,
@@ -5124,9 +5124,7 @@ class DatabaseService {
         .where(eq(demoAgents.id, id));
       return updated;
     } catch (err: any) {
-      logger.error({ err: err.message, id }, 'Error updating demo agent in PostgreSQL');
-      this.memoryFallback.demoAgents[id] = updated;
-      return updated;
+      return this.throwPersistenceFailure('Saving the demo', err);
     }
   }
 
@@ -5271,6 +5269,18 @@ class DatabaseService {
     }
   }
 
+  /** Every page without its content. */
+  async listProofAssets(): Promise<Array<Omit<ProofAssetRecord, 'html' | 'facts'>>> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) return Object.values(this.memoryFallback.proofAssets);
+    try {
+      const { html: _html, facts: _facts, ...columns } = getTableColumns(proofAssets);
+      return await this.db.select(columns).from(proofAssets).orderBy(proofAssets.createdAt);
+    } catch (err: any) {
+      return this.throwPersistenceFailure('Listing the pages', err);
+    }
+  }
+
   async getProofAssetsByLeadId(leadId: string): Promise<ProofAssetRecord[]> {
     await this.init();
     if (!leadId) return [];
@@ -5326,9 +5336,7 @@ class DatabaseService {
         .where(eq(proofAssets.id, id));
       return updated;
     } catch (err: any) {
-      logger.error({ err: err.message, id }, 'Error updating proof asset in PostgreSQL');
-      this.memoryFallback.proofAssets[id] = updated;
-      return updated;
+      return this.throwPersistenceFailure('Saving the page', err);
     }
   }
 

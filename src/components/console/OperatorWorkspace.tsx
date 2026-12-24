@@ -18,7 +18,7 @@ import { ApprovalQueue } from './ApprovalQueue';
 import { ConversationInbox } from './ConversationInbox';
 import { ClientConsole } from './ClientConsole';
 import { WhatWorks } from './WhatWorks';
-import { ProofReviewPanel } from './ProofReviewPanel';
+import { LeadPages } from './LeadPages';
 import { CalibrationPanel } from './CalibrationPanel';
 import { RecordAnswer } from './RecordAnswer';
 import { ReplySlaQueue } from './ReplySlaQueue';
@@ -51,7 +51,7 @@ const TABS: { view: OperatorView; label: string; Icon: React.ElementType; starts
   { view: 'approvals', label: 'AI replies to approve', Icon: ShieldCheck },
   { view: 'performance', label: 'What works', Icon: Layers },
   { view: 'calibration', label: 'Improve scoring', Icon: Sliders },
-  { view: 'proofs', label: 'Reports and demos', Icon: Sparkles },
+  { view: 'proofs', label: 'Pages and demos', Icon: Sparkles },
 ];
 
 export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (leadId: string) => void }> = ({ leads, onOpenLead }) => {
@@ -180,7 +180,7 @@ export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (le
           </div>
         )}
         {currentView === 'performance' && <WhatWorks leads={leads} />}
-        {currentView === 'proofs' && <ProofReviewPanel />}
+        {currentView === 'proofs' && <LeadPages onOpenLead={onOpenLead} />}
         {currentView === 'calibration' && <CalibrationPanel />}
       </div>
     </div>

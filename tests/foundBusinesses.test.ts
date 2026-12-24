@@ -209,8 +209,11 @@ async function wholeRun() {
   const row = town('f', 'Denton');
   try {
     await withProviders(APIFY, () => withMapsRows(provider(() => Array.from({ length: 20 }, (_, n) => row(n, { website: null, reviewsCount: 120, totalScore: 4.3 }))), async ({ inputs }) => {
-      const search = () => runOrchestration({ category: 'plumber', city: 'Denton, TX', country: 'United States', limit: 3 });
-      const run = await finished((await search()).id);
+      // The browser sends the same key each time that the user starts the same search.
+      const search = () => runOrchestration({ category: 'plumber', city: 'Denton, TX', country: 'United States', limit: 3, idempotencyKey: 'run:plumber:Denton, TX:United States:3:' });
+      const { id } = await search();
+      assert.equal((await search()).id, id, 'a double click starts one search');
+      const run = await finished(id);
       assert.equal(run.status, 'completed', run.error || '');
       assert.ok(run.contactReadyCount! + run.manualReadyCount! >= 3, `enough good leads: ${JSON.stringify(run)}`);
       assert.deepEqual([run.rawCandidatesDiscovered, run.totalLeadsFound], [20, 6], 'twenty found, and only the first round worked on');
@@ -218,6 +221,7 @@ async function wholeRun() {
       assert.equal((await db.listLeads(run.id)).length, 6);
 
       const second = await finished((await search()).id);
+      assert.notEqual(second.id, id, 'the same search again goes on with the businesses that wait');
       assert.deepEqual([terms(inputs).length, second.rawCandidatesDiscovered, second.totalLeadsFound], [1, 0, 6], 'the second run costs no search');
       const all = (await db.listLeads()).filter((lead) => lead.raw.city === 'Denton');
       assert.equal(new Set(all.map((lead) => lead.raw.placeId)).size, 12);

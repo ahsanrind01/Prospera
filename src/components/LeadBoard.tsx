@@ -628,11 +628,12 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
 
           <select aria-label="Filter by website quality" value={qualityFilter} onChange={(e) => setQualityFilter(e.target.value)} className={SELECT_CLASS}>
             <option value="all">Any website</option>
-            <option value="none">No website</option>
+            <option value="none">No working website</option>
             <option value="poor">Weak website</option>
             <option value="decent">Decent website</option>
             <option value="good">Good website</option>
             <option value="excellent">Excellent website</option>
+            <option value="unknown">Website not read</option>
           </select>
 
           <select aria-label="Filter by interest level" value={dispositionFilter} onChange={(e) => setDispositionFilter(e.target.value)} className={SELECT_CLASS} title="How promising the lead is overall">

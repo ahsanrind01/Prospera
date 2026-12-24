@@ -131,7 +131,8 @@ export interface HumanReviewRecord {
   afterState?: Record<string, unknown> | null;
 }
 
-export type WebsiteQuality = 'none' | 'poor' | 'decent' | 'good' | 'excellent';
+/** 'none' means that no website works, 'unknown' that there is one and it could not be read. */
+export type WebsiteQuality = 'none' | 'poor' | 'decent' | 'good' | 'excellent' | 'unknown';
 
 export type InquiryPathStatus = 'working' | 'broken' | 'missing' | 'uncertain' | 'not_applicable';
 
@@ -535,7 +536,6 @@ export interface EnrichmentOutput {
   possibleWebsite?: string | null;
   websiteAudit?: WebsiteAuditScore;
   websiteQualityEvidence?: string[];
-  websiteQualityStatus?: 'measured' | 'provisional';
   reviewIntelligence?: ReviewIntelligence;
   detectedFeatures?: EnrichmentFeatureDetections;
   evidence?: EnrichmentEvidence[];

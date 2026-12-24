@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
 import { asksToBook, buildDemoAgent } from '../services/proof/demoAgentBuilder';
 import { recordDemoEngagement } from '../services/proof/demoEngagementSignals';
+import { allowPageScript } from '../middleware/securityHeaders';
 import { LLMClient } from '../../lib/core/llmClient';
 import { retrieveRelevantKnowledge } from '../services/knowledge/retriever';
 import { safePromptData } from '../../agents/enrichment/lib/untrustedContent';
@@ -43,6 +44,9 @@ demoRouter.get('/demo/:slug', async (req: Request, res: Response) => {
       return res.status(404).send('Not found.');
     }
 
+    // The user looks at a demo with ?preview. Only what the business does counts as interest.
+    const preview = 'preview' in req.query;
+    const nonce = allowPageScript(res);
     const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -190,15 +194,17 @@ demoRouter.get('/demo/:slug', async (req: Request, res: Response) => {
     </form>
   </div>
 
-  <script>
+  <script nonce="${nonce}">
     const form = document.getElementById('chat-form');
     const input = document.getElementById('user-input');
     const messages = document.getElementById('messages');
     const sendBtn = document.getElementById('send-btn');
     const slug = ${JSON.stringify(slug)};
+    const preview = ${preview};
+    const history = [];
 
     // Tools that check links in emails open the page too, but only for a moment.
-    setTimeout(() => fetch('/api/demo/' + slug + '/seen', { method: 'POST' }).catch(() => {}), 3000);
+    if (!preview) setTimeout(() => fetch('/api/demo/' + slug + '/seen', { method: 'POST' }).catch(() => {}), 3000);
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -219,13 +225,14 @@ demoRouter.get('/demo/:slug', async (req: Request, res: Response) => {
         const res = await fetch('/api/demo/' + slug + '/message', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text })
+          body: JSON.stringify({ message: text, history: history.slice(-6), preview })
         });
         const data = await res.json();
         const botDiv = document.createElement('div');
         botDiv.className = 'message bot';
-        botDiv.textContent = data.reply || 'Thank you for your message. How else may I assist you?';
+        botDiv.textContent = data.reply || data.error || 'Sorry, could not connect right now. Please try again.';
         messages.appendChild(botDiv);
+        history.push({ from: 'visitor', text }, { from: 'assistant', text: botDiv.textContent });
       } catch (err) {
         const errDiv = document.createElement('div');
         errDiv.className = 'message bot';
@@ -254,6 +261,14 @@ demoRouter.post('/api/demo/:slug/seen', async (req: Request, res: Response) => {
   res.status(204).end();
 });
 
+/** What was said before, so that an answer like "tomorrow at ten" makes sense. The page sends it along. */
+function earlierLines(history: unknown): string {
+  return (Array.isArray(history) ? history : []).slice(-6)
+    .filter((line) => typeof line?.text === 'string')
+    .map((line) => `${line.from === 'visitor' ? 'Customer' : 'Assistant'}: ${line.text.slice(0, 300)}`)
+    .join('\n');
+}
+
 demoRouter.post('/api/demo/:slug/message', async (req: Request, res: Response) => {
   const { slug } = req.params;
   const ip = req.ip || 'unknown';
@@ -265,10 +280,10 @@ demoRouter.post('/api/demo/:slug/message', async (req: Request, res: Response) =
     return res.status(429).json({ error: 'Too many requests. Please slow down.' });
   }
 
-  const { message } = req.body;
-  if (!message || typeof message !== 'string') {
+  if (!req.body?.message || typeof req.body.message !== 'string') {
     return res.status(400).json({ error: 'Message text is required.' });
   }
+  const message = req.body.message.slice(0, 1000);
 
   try {
     const nowIso = new Date().toISOString();
@@ -298,11 +313,10 @@ demoRouter.post('/api/demo/:slug/message', async (req: Request, res: Response) =
     const isBookingIntent = asksToBook(message);
 
     // Record engagement
-    await recordDemoEngagement({
-      slug,
-      kind: isBookingIntent ? 'booking_intent' : 'message',
-      visitorSessionId,
-    });
+    if (req.body.preview !== true) {
+      await recordDemoEngagement({ slug, kind: isBookingIntent ? 'booking_intent' : 'message', visitorSessionId })
+        .catch((err: any) => logger.warn({ err: err?.message, slug }, 'Could not count a message to the demo'));
+    }
     sessionMessageCounts.set(sessionKey, (sessionMessageCounts.get(sessionKey) || 0) + 1);
     demoMessageCounts.set(agent.id, (demoMessageCounts.get(agent.id) || 0) + 1);
 
@@ -329,11 +343,16 @@ Operating rules:
 Knowledge Context:
 ${safePromptData('Knowledge Context', kbContext || 'No facts are known.')}`;
 
+    const earlier = earlierLines(req.body.history);
     const reply = await LLMClient.generateRawText(
       'demo_agent',
-      safePromptData('Customer Message', message),
+      `${earlier && `${safePromptData('Conversation so far', earlier)}\n`}${safePromptData('Customer Message', message)}`,
       { systemInstruction: systemPrompt, temperature: 0.3, tier: 'CHAT', maxWaitMs: 3000 }
-    );
+    ).catch((err: any) => {
+      // The owner tries the demo once. It takes the request also when the free AI requests are used up.
+      logger.warn({ err: err?.message, slug }, 'The demo answers without AI');
+      return `Thank you, I will pass this on to the team at ${demoClient.businessName}. What is your name, and which phone number can they call you back on?`;
+    });
     demoBudgetUsed += 1;
 
     return res.json({

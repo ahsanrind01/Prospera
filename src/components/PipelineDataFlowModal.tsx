@@ -21,7 +21,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { AgentRole, LeadRecord, RunRecord, TraceEvent } from '../types';
-import { contactGrade, dispositionLabel, humanize, priorityLabel, statusLabel, stepLabel } from '../lib/labels';
+import { contactGrade, dispositionLabel, humanize, priorityLabel, statusLabel, stepLabel, websiteLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface PipelineDataFlowModalProps {
@@ -554,7 +554,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
                         <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg">
                           <span className="text-slate-400 block font-semibold">Website</span>
-                          <span className="font-bold capitalize text-slate-800 dark:text-white">{activeLead.enrichment?.websiteQuality || 'Unknown'}</span>
+                          <span className="font-bold text-slate-800 dark:text-white">{websiteLabel(activeLead.enrichment?.websiteQuality)}</span>
                         </div>
                         <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg">
                           <span className="text-slate-400 block font-semibold">Secure and mobile</span>

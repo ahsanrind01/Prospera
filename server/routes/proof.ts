@@ -2,7 +2,8 @@ import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
 import { renderProofAsset } from '../services/proof/proofAssetRenderer';
 import { logger } from '../../lib/core/logger';
-import { wasContacted } from '../../lib/leadEngine/leadStateMachine';
+import { allowPageScript } from '../middleware/securityHeaders';
+import { recordPageView } from '../services/proof/demoEngagementSignals';
 
 export const proofRouter = Router();
 
@@ -42,22 +43,22 @@ proofRouter.get('/proof/:slug', async (req: Request, res: Response) => {
       return res.status(404).send('Not found.');
     }
 
-    // The business gets the link with the first message. A visit before that is the user who checks the page.
-    const lead = await db.getLead(asset.leadId);
-    if (lead && wasContacted(lead)) {
-      await db.updateProofAsset(asset.id, {
-        viewCount: (asset.viewCount || 0) + 1,
-        firstViewedAt: asset.firstViewedAt || nowIso,
-        lastViewedAt: nowIso,
-      });
-    }
-
+    // Tools that check the links in an email open the page too, but only for a moment. The user looks at it with ?preview.
+    const nonce = allowPageScript(res);
+    const count = 'preview' in req.query ? '' : `<script nonce="${nonce}">setTimeout(() => fetch('/api/proof/${encodeURIComponent(asset.slug)}/seen', { method: 'POST' }).catch(() => {}), 3000);</script>\n`;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    return res.send(asset.html);
+    return res.send(asset.html.replace('</body>', () => `${count}</body>`));
   } catch (err: any) {
     logger.error({ err: err.message, slug }, 'Error serving proof asset');
     return res.status(500).send('<h1>Server Error</h1><p>Failed to load proof report.</p>');
   }
+});
+
+proofRouter.post('/api/proof/:slug/seen', async (req: Request, res: Response) => {
+  if (!checkRateLimit(req.ip || 'unknown', 60, 60000)) return res.status(429).end();
+  await recordPageView(req.params.slug)
+    .catch((err: any) => logger.warn({ err: err?.message, slug: req.params.slug }, 'Could not count a visit to the page'));
+  return res.status(204).end();
 });
 
 // ----------------------------------------------------------------------------

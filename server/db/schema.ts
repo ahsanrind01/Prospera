@@ -263,6 +263,7 @@ export const traceEvents = pgTable('trace_events', {
   timestamp: text('timestamp').notNull(),
 }, (table) => [
   index('trace_events_run_time_idx').on(table.runId, table.timestamp),
+  index('trace_events_time_idx').on(table.timestamp),
 ]);
 
 export const costLedger = pgTable(

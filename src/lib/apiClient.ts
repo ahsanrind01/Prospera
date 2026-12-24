@@ -292,16 +292,8 @@ export const leadSchema = z.object({
   tier: z.string().nullable().optional(),
 }).passthrough();
 
-export const leadListEnvelopeSchema = z.object({
-  items: z.array(leadSchema),
-  total: z.number().optional(),
-  page: z.number().optional(),
-  pageSize: z.number().optional(),
-  hasMore: z.boolean().optional(),
-}).passthrough();
-
-export const leadListSchema = z.array(leadSchema).or(leadListEnvelopeSchema);
-export const runDetailsSchema = z.object({ run: runSchema, leads: z.array(leadSchema), events: z.array(z.object({ id: z.string() }).passthrough()) }).passthrough();
+/** The leads that changed since the last question, the number of all leads, and what to ask for next time. */
+export const leadNewsSchema = z.object({ items: z.array(leadSchema), total: z.number(), next: z.string() });
 
 export const truthClaimSchema = z.object({
   id: z.string(),

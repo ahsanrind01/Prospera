@@ -41,8 +41,8 @@ export const SIGNALS = {
   directional_review_pain: { kind: 'pain', label: 'Some complaints in reviews', cause: 'reputation_decline' },
   rating_below_threshold: { kind: 'pain', label: 'Low star rating', cause: 'reputation_decline' },
 
-  // Interest: the business used the demo that was built for it.
-  demo_viewed: { kind: 'engagement', label: 'Opened your demo' },
+  // Interest: the business opened its page or used the demo that was built for it.
+  demo_viewed: { kind: 'engagement', label: 'Opened your page' },
   demo_engaged: { kind: 'engagement', label: 'Used your demo' },
   demo_booking_intent: { kind: 'engagement', label: 'Tried to book in your demo' },
 

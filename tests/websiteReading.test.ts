@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
 import { fetchPublicPage, guardBrowserRequest } from '../agents/enrichment/crawler';
 import { inspectWebsiteUncached } from '../agents/enrichment/inspector';
+import { buildWebsiteAuditScore, deriveWebsiteQuality } from '../agents/enrichment/qualityAudit';
 import { canonicalizeWebsiteUrl, isOwnedBusinessWebsite, pageOwner, websiteHost } from '../agents/enrichment/lib/websiteUrl';
 
 // Reserved documentation addresses: public by rule, and no DNS lookup is needed.
@@ -109,12 +110,14 @@ export async function testWebsiteReading() {
   assert.equal(websiteHost('https://www.smithtree.com/x'), 'smithtree.com');
 
   // Real problems are still reported, each by its own name.
+  const quality = (site: Awaited<ReturnType<typeof inspectWebsiteUncached>>) => deriveWebsiteQuality(site, buildWebsiteAuditScore(site)).quality;
   await withFetch({ [SITE]: { status: 404, body: 'gone' } }, async () => {
-    assert.equal((await inspectWebsiteUncached(SITE, noBrowser)).websiteExistenceStatus, 'inaccessible');
+    const result = await inspectWebsiteUncached(SITE, noBrowser);
+    assert.deepEqual([result.websiteExistenceStatus, quality(result)], ['inaccessible', 'none'], 'a dead site is no "decent website"');
   });
   await withFetch({ [SITE]: { status: 403, body: 'blocked' } }, async () => {
     const result = await inspectWebsiteUncached(SITE, noBrowser);
-    assert.equal(result.websiteExistenceStatus, 'js_rendered_uncertain');
+    assert.deepEqual([result.websiteExistenceStatus, quality(result)], ['js_rendered_uncertain', 'unknown'], 'nobody knows how good a site is that could not be read');
     assert.equal(result.sslStatus, 'https');
   });
   await withFetch({ [SITE]: new TypeError('fetch failed') }, async () => {

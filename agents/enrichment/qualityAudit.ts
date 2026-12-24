@@ -65,8 +65,8 @@ export function buildWebsiteAuditScore(scraped: ScrapedSignals, scoredAt = new D
 
 /** One word for the website, and the facts behind it. */
 export function deriveWebsiteQuality(scraped: ScrapedSignals, audit: WebsiteAuditScore): { quality: WebsiteQuality; evidence: string[] } {
-  if (!scraped.hasWebsite || ['none', 'suspicious_domain'].includes(scraped.websiteExistenceStatus)) return { quality: 'none', evidence: ['There is no usable website.'] };
-  if (['inaccessible', 'js_rendered_uncertain'].includes(scraped.websiteExistenceStatus)) return { quality: 'decent', evidence: ['We could not read the whole site, so this is only a first look.'] };
+  if (!scraped.hasWebsite || scraped.unreadReason === 'gone' || ['none', 'suspicious_domain'].includes(scraped.websiteExistenceStatus)) return { quality: 'none', evidence: ['There is no website that works.'] };
+  if (['inaccessible', 'js_rendered_uncertain'].includes(scraped.websiteExistenceStatus)) return { quality: 'unknown', evidence: ['We could not read the site.'] };
   const secure = scraped.sslStatus === 'https';
   const broken = !secure || (scraped.statusCode ?? 200) >= 500 || scraped.websiteExistenceStatus === 'legacy_hosting';
   if (!broken && scraped.mobileOptimizedHint && audit.score >= 80) return { quality: 'excellent', evidence: ['The site is secure, fits phone screens and passed most checks.'] };

@@ -30,6 +30,8 @@ runsRouter.get('/orchestrator/stream', (req: Request, res: Response) => {
   res.write(`data: ${JSON.stringify({ type: 'connected', message: 'SSE Stream Active' })}\n\n`);
 
   const sentIds = new Set<string>();
+  // The app loads the older steps by itself, a moment before or after it connects.
+  let readTo = new Date(Date.now() - 30_000).toISOString();
   const sendEvent = (event: any) => {
     if (event?.id && sentIds.has(event.id)) return;
     if (event?.id) {
@@ -38,13 +40,15 @@ runsRouter.get('/orchestrator/stream', (req: Request, res: Response) => {
     }
     res.write(`data: ${JSON.stringify(event)}\n\n`);
   };
-  void db.listEvents(undefined, 200).then((events) => {
-    for (const event of events) if (event.id) sentIds.add(event.id);
-  }).catch(() => undefined);
-
   const persistedPollMs = Math.max(5000, Number(process.env.ORCHESTRATOR_EVENT_FALLBACK_POLL_MS || 10000));
+  // Another copy of the app may write to the same database. The last seconds are
+  // read twice, because a step is stored a moment after it happened.
   const persistedPoll = setInterval(() => {
-    void db.listEvents(undefined, 100).then((events) => events.forEach(sendEvent)).catch(() => undefined);
+    const askedAt = Date.now();
+    void db.listEvents(undefined, 100, readTo).then((events) => {
+      events.forEach(sendEvent);
+      readTo = new Date(askedAt - 10_000).toISOString();
+    }).catch(() => undefined);
   }, persistedPollMs);
 
   const listener = (event: any) => sendEvent(event);
@@ -116,13 +120,7 @@ runsRouter.get('/runs', async (req: Request, res: Response) => {
 runsRouter.get('/runs/:id', async (req: Request, res: Response) => {
   const run = await db.getRun(req.params.id);
   if (!run) return res.status(404).json({ error: 'Run not found' });
-  const leads = bestLeadsFirst(await db.listLeads(run.id));
-  // Live clients poll this endpoint while a run is active. Keep that payload
-  // bounded; the full history remains available through /trace-events when
-  // the Logs view is opened.
-  const eventsLimit = Math.min(1000, Math.max(50, Number(req.query.eventsLimit) || 500));
-  const events = await db.listEvents(run.id, eventsLimit);
-  res.json({ run, leads, events });
+  res.json(run);
 });
 
 runsRouter.post('/runs/:id/cancel', requireAdminAuth, async (req: Request, res: Response) => {

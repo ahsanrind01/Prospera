@@ -6,7 +6,7 @@ import { startBookingSweeper, stopBookingSweeper } from '../services/booking/swe
 import { startInboundQueueWorker, stopInboundQueueWorker } from '../services/conversation/inboundQueueProcessor';
 import { expireDemoAgents } from '../services/proof/demoAgentBuilder';
 import { expireProofAssets } from '../services/proof/proofAssetRenderer';
-import { queueUnansweredDemoFollowUps } from '../services/proof/demoEngagementSignals';
+import { remindAboutVisitors } from '../services/proof/demoEngagementSignals';
 import { recomputeCalibration } from '../services/calibration/recomputeCalibration';
 import { startRecheck } from './recheckLeads';
 
@@ -31,7 +31,7 @@ export function startBackgroundJobs(): void {
   timers.push(reviewDispatcherTimer);
 
   const proofAndDemoExpiryTimer = setInterval(() => {
-    void Promise.all([expireDemoAgents(), expireProofAssets(), queueUnansweredDemoFollowUps()]).catch((err: any) => {
+    void Promise.all([expireDemoAgents(), expireProofAssets(), remindAboutVisitors()]).catch((err: any) => {
       logger.error({ err: err.message }, '[ProofEngine] Expiry sweep failed');
     });
   }, 15 * 60 * 1000);

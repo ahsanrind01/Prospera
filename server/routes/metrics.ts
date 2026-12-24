@@ -6,6 +6,7 @@ import { logger } from '../../lib/core/logger';
 import { calculateFunnelMetrics, calculateRevenueMetrics, isGoodLead } from '../../lib/telemetry/funnelMetrics';
 import { summarizeRejectionFeedback } from '../../lib/telemetry/rejectionFeedback';
 import { resultsBy } from '../../lib/telemetry/results';
+import { listLeadPages, takeDownPages } from '../services/proof/leadPages';
 import { buildEvidenceCoverageMetrics, buildHumanGateMetrics, buildLeadCoverageMetrics, buildProviderReliabilityMetrics } from '../../lib/telemetry/observabilityMetrics';
 import { getSecurityPosture } from '../../lib/telemetry/securityPosture';
 import { getProviderCircuitSnapshot } from '../../lib/budget/providerCircuitBreaker';
@@ -26,11 +27,10 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
     const now = Date.now();
     const dayStart = new Date();
     dayStart.setHours(0, 0, 0, 0);
-    const artifactCutoff = now - 48 * 60 * 60 * 1000;
-    const [pendingReplies, attempts, demoAgents, allLeads] = await Promise.all([
+    const [pendingReplies, attempts, pages, allLeads] = await Promise.all([
       db.listInboundReplies({ status: 'pending', requiresHumanReview: true }),
       db.listOutreachAttempts(),
-      db.listDemoAgents('published'),
+      listLeadPages(),
       db.listLeads(),
     ]);
 
@@ -39,17 +39,10 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
       return Number.isFinite(createdAt) && createdAt >= dayStart.getTime() && attempt.status !== 'failed';
     }).length;
     const emails = attempts.filter((attempt) => attempt.channel === 'email' && Date.parse(String(attempt.createdAt || '')) >= now - 30 * 24 * 60 * 60 * 1000);
-    const artifactViews48h = demoAgents
-      .filter((agent) => {
-        const lastViewedAt = Date.parse(agent.lastViewedAt || '');
-        return Number.isFinite(lastViewedAt) && lastViewedAt >= artifactCutoff;
-      })
-      .reduce((total, agent) => total + Math.max(0, agent.viewCount || 0), 0);
-
     res.json({
       generatedAt: new Date().toISOString(),
       repliesWaiting: pendingReplies.length,
-      artifactViews48h,
+      artifactViews48h: pages.filter((page) => Date.parse(page.lastSeenAt || '') >= now - 48 * 60 * 60 * 1000).length,
       sendsToday,
       // The user records an email that came back. Spam complaints reach nobody here, and zero would look like good news.
       bounceRate: emails.length ? emails.filter((attempt) => attempt.status === 'failed').length / emails.length : null,
@@ -67,7 +60,7 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
       },
       dataNotes: {
         sendsToday: 'Messages since midnight that did not fail.',
-        artifactViews48h: 'Views of the demos that somebody opened in the last 48 hours.',
+        artifactViews48h: 'Businesses that opened their page or demo in the last 48 hours.',
         deliverability: 'Emails of the last 30 days that you recorded as "came back". Spam complaints cannot be measured, because the app does not send the emails itself.',
       },
     });
@@ -75,6 +68,16 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
     logger.error({ err: error?.message }, 'Failed to generate operator overview');
     res.status(500).json({ error: error?.message || 'Operator overview unavailable' });
   }
+});
+
+/** Who opened the page or the demo from the email. */
+metricsRouter.get('/pages', requireAdminAuth, async (_req: Request, res: Response) => {
+  res.json({ pages: await listLeadPages() });
+});
+
+metricsRouter.post('/pages/:leadId/take-down', requireAdminAuth, async (req: Request, res: Response) => {
+  const count = await takeDownPages(req.params.leadId);
+  res.status(count ? 200 : 404).json(count ? { takenDown: count } : { error: 'This lead has no page that is open.' });
 });
 
 metricsRouter.get('/providers/health', requireAdminAuth, async (_req: Request, res: Response) => {

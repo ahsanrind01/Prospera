@@ -51,15 +51,17 @@ export const runLimiter = rateLimit({
 
 export const outreachLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
-  max: 30,
+  // A day has 15 first emails and up to 45 follow-ups, and they are often recorded in one go.
+  max: 300,
   message: { error: 'Outreach action limit reached. Try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
+/** Far above what the app itself needs, so that it never stops the user's own clicks. */
 export const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 120,
+  max: 600,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many API requests. Please try again shortly.' },

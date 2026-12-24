@@ -17,27 +17,26 @@ import {
   apiClient,
   LEAD_WORK_TIMEOUT_MS,
   leadSchema,
-  leadListSchema,
+  leadNewsSchema,
   runSchema,
   runListSchema,
   configStatusSchema,
   humanReviewRecordSchema,
   traceEventsSchema,
   authSessionSchema,
-  runDetailsSchema,
 } from './lib/apiClient';
 import { useDocumentVisibility } from './lib/useDocumentVisibility';
 import { useEscapeKey } from './lib/useEscapeKey';
 import { approvalBlocker, statusLabel } from './lib/labels';
 import { emailRoute } from '../lib/leadEngine/contactRoutes';
 
+/** The oldest log lines leave the screen first. */
+const MOST_EVENTS = 2000;
+
 export default function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [leads, setLeads] = useState<LeadRecord[]>([]);
   const [events, setEvents] = useState<TraceEvent[]>([]);
-  const [boardLeads, setBoardLeads] = useState<LeadRecord[]>([]);
-  const [boardEvents, setBoardEvents] = useState<TraceEvent[]>([]);
-  const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [workspaceRunId, setWorkspaceRunId] = useState<string>(
     () => new URLSearchParams(window.location.search).get('runId') || 'all'
   );
@@ -46,7 +45,8 @@ export default function App() {
   const hasPickedInitialRun = useRef(false);
   const [initialLoad, setInitialLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const activeRunId = activeRun?.id ?? null;
+  const [isStarting, setIsStarting] = useState(false);
   const [sseConnected, setSseConnected] = useState(false);
   const [liveUpdatesLost, setLiveUpdatesLost] = useState(false);
   const isDocumentVisible = useDocumentVisibility();
@@ -181,81 +181,71 @@ export default function App() {
   // ----------------------------------------------------
   // Initial Data Fetching
   // ----------------------------------------------------
-  const fetchAllLeads = useCallback(async (): Promise<LeadRecord[]> => {
-    const pageSize = 100;
-    const all: LeadRecord[] = [];
-    for (let page = 1; page <= 100; page++) {
-      try {
-        const payload = await apiClient.get<any>(
-          `/api/leads?page=${page}&pageSize=${pageSize}`,
-          undefined,
-          leadListSchema
-        );
-        const items = Array.isArray(payload) ? payload : Array.isArray(payload?.items) ? payload.items : [];
-        all.push(...(items as unknown as LeadRecord[]));
-        if (Array.isArray(payload) || !payload?.hasMore || items.length === 0) break;
-      } catch (err: any) {
-        throw err;
-      }
+  // What the list of leads already holds, so that the server only has to send what is new.
+  const leadsRead = useRef({ since: '', ids: new Set<string>() });
+
+  /** Brings the leads up to date. Only the first answer holds all of them. */
+  const refreshLeads = useCallback(async (): Promise<void> => {
+    const { since, ids } = leadsRead.current;
+    const { items, total, next } = await apiClient.get(`/api/leads?since=${encodeURIComponent(since)}`, { timeoutMs: 60_000 }, leadNewsSchema);
+    const news = items as unknown as LeadRecord[];
+    news.forEach((lead) => ids.add(lead.id));
+    if (since && ids.size !== total) {
+      // Leads were deleted, or one was missed: read all of them again.
+      leadsRead.current = { since: '', ids: new Set() };
+      return refreshLeads();
     }
-    return all;
+    leadsRead.current = { since: next, ids };
+    setLeads((known) => {
+      if (!since) return news;
+      const shown = new Map<string, LeadRecord>(known.map((lead) => [lead.id, lead]));
+      const changed = new Map<string, LeadRecord>(news.filter((lead) => shown.get(lead.id)?.updatedAt !== lead.updatedAt).map((lead) => [lead.id, lead]));
+      if (!changed.size) return known;
+      return [...[...changed.values()].filter((lead) => !shown.has(lead.id)), ...known.map((lead) => changed.get(lead.id) || lead)];
+    });
   }, []);
 
+  const refreshRun = useCallback(async (runId: string): Promise<void> => {
+    const run = await apiClient.get(`/api/runs/${encodeURIComponent(runId)}`, undefined, runSchema) as unknown as RunRecord;
+    setRuns((known) => (known.some(({ id }) => id === run.id) ? known.map((item) => (item.id === run.id ? run : item)) : [run, ...known]));
+    setActiveRun((active) => (run.id === active?.id || (run.status === 'running' && active?.status !== 'running') ? run : active));
+  }, []);
+
+  const addEvents = useCallback((news: TraceEvent[]) => setEvents((known) => {
+    const byId = new Map([...known, ...news].map((event) => [event.id, event]));
+    return [...byId.values()].sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0)).slice(-MOST_EVENTS);
+  }), []);
+
+  /** The last steps of one search, or of all of them. */
+  const loadEvents = useCallback(async (runId?: string): Promise<void> => {
+    const which = runId ? `runId=${encodeURIComponent(runId)}&limit=500` : 'limit=100';
+    addEvents(await apiClient.get(`/api/trace-events?${which}`, undefined, traceEventsSchema) as unknown as TraceEvent[]);
+  }, [addEvents]);
+
   const fetchAllData = useCallback(async () => {
-    try {
-      const [runsData, leadsRes, eventsRes, configData] = await Promise.all([
-        apiClient.get<any>('/api/runs', undefined, runListSchema).catch(() => null),
-        fetchAllLeads().catch(() => null),
-        apiClient.get('/api/trace-events?limit=100', undefined, traceEventsSchema).catch(() => []),
-        apiClient.get<any>('/api/config-status', undefined, configStatusSchema).catch(() => null),
-      ]);
+    const [runsData, leadsLoaded] = await Promise.all([
+      apiClient.get<any>('/api/runs', undefined, runListSchema).catch(() => null),
+      // What is on screen stays when this fails; an empty board would read as "you have no leads".
+      refreshLeads().then(() => true, () => false),
+      loadEvents().catch(() => undefined),
+      apiClient.get<any>('/api/config-status', undefined, configStatusSchema).then(setConfigStatus, () => undefined),
+    ]);
 
-      if (runsData) {
-        const runsList = Array.isArray(runsData) ? runsData : runsData.items || runsData.runs || [];
-        setRuns(runsList);
-        const running = runsList.find((r: RunRecord) => r.status === 'running');
-        if (running) {
-          setActiveRun(running);
-          setActiveRunId(running.id);
-          setIsLoading(true);
-        } else {
-          setIsLoading(false);
-        }
-        if (!hasPickedInitialRun.current) {
-          hasPickedInitialRun.current = true;
-          const preferred = running?.id || runsList[0]?.id || 'all';
-          setWorkspaceRunId((current) =>
-            current !== 'all' && runsList.some((r: RunRecord) => r.id === current) ? current : preferred
-          );
-        }
+    if (runsData) {
+      const runsList: RunRecord[] = Array.isArray(runsData) ? runsData : runsData.items || runsData.runs || [];
+      const running = runsList.find((run) => run.status === 'running');
+      setRuns(runsList);
+      setActiveRun((active) => running || runsList.find((run) => run.id === active?.id) || active);
+      if (!hasPickedInitialRun.current) {
+        hasPickedInitialRun.current = true;
+        const preferred = running?.id || runsList[0]?.id || 'all';
+        setWorkspaceRunId((current) => (current !== 'all' && runsList.some((run) => run.id === current) ? current : preferred));
       }
-
-      // Keep what is already on screen when a refresh fails; an empty board
-      // would read as "you have no leads".
-      if (leadsRes) {
-        setLeads(leadsRes);
-        setBoardLeads(leadsRes);
-      }
-      if (leadsRes && runsData) {
-        setInitialLoad('ready');
-      } else {
-        setInitialLoad((current) => (current === 'ready' ? 'ready' : 'failed'));
-        setUiError('Could not load your leads from the server. Check that it is running, then try again.');
-      }
-
-      const nextEvents = Array.isArray(eventsRes) ? eventsRes : [];
-      setEvents(nextEvents);
-      setBoardEvents(nextEvents);
-
-      if (configData) {
-        setConfigStatus(configData);
-      }
-    } catch (err) {
-      console.error('[App] Error fetching initial data:', err);
-      setInitialLoad((current) => (current === 'ready' ? 'ready' : 'failed'));
-      setUiError('Could not load the latest data. Please try again.');
     }
-  }, [fetchAllLeads]);
+    if (runsData && leadsLoaded) return setInitialLoad('ready');
+    setInitialLoad((current) => (current === 'ready' ? 'ready' : 'failed'));
+    setUiError('Could not load your leads from the server. Check that it is running, then try again.');
+  }, [refreshLeads, loadEvents]);
 
   useEffect(() => {
     fetchAllData();
@@ -275,210 +265,86 @@ export default function App() {
     return () => { cancelled = true; };
   }, [isDataFlowModalOpen]);
 
-  // The board/activity workspace uses the scoped run endpoint when a run is
-  // selected. Analytics and the detail modal continue using the full store.
+  // The steps of an older search are loaded when that search is chosen.
   useEffect(() => {
-    if (workspaceRunId === 'all') {
-      setBoardLeads(leads);
-      setBoardEvents(events);
-      return;
-    }
-    let cancelled = false;
-    apiClient
-      .get<any>(
-        `/api/runs/${encodeURIComponent(workspaceRunId)}`,
-        undefined,
-        runDetailsSchema
-      )
-      .then((data) => {
-        if (cancelled) return;
-        setBoardLeads(Array.isArray(data.leads) ? data.leads : []);
-        setBoardEvents(Array.isArray(data.events) ? data.events : []);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setBoardLeads(leads.filter((lead) => lead.runId === workspaceRunId));
-          setBoardEvents(events.filter((event) => event.runId === workspaceRunId));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaceRunId, leads]);
+    if (workspaceRunId !== 'all') void loadEvents(workspaceRunId).catch(() => undefined);
+  }, [workspaceRunId, loadEvents]);
 
-  // ----------------------------------------------------
-  // SSE Streaming for Real-Time Trace Events (Lightweight Micro-Batched)
-  // ----------------------------------------------------
+  // The server sends every step while it happens.
   useEffect(() => {
-    let eventSource: EventSource | null = null;
-    let reconnectTimeout: any = null;
-    let eventBatchBuffer: TraceEvent[] = [];
-    let flushTimer: any = null;
-    let leadRefreshTimer: any = null;
+    let source: EventSource | undefined;
+    let waiting: TraceEvent[] = [];
+    let wasLost = false;
+    let showTimer: number | undefined;
+    let refreshTimer: number | undefined;
+    let connectTimer: number | undefined;
 
-    const flushEventBatch = () => {
-      if (eventBatchBuffer.length === 0) return;
-      const batch = eventBatchBuffer;
-      eventBatchBuffer = [];
-
-      setEvents((prev) => {
-        const existingIds = new Set(batch.map((e) => e.id));
-        const filtered = prev.filter((e) => !existingIds.has(e.id));
-        return [...filtered, ...batch].slice(-1000);
-      });
-
-      // The activity drawer renders the selected-run projection rather than
-      // the historical global event store. Keep that projection in sync with
-      // SSE as events arrive; previously it only changed when the run selector
-      // changed, so live activity was invisible until a later refresh.
-      setBoardEvents((prev) => {
-        const relevant = workspaceRunId === 'all'
-          ? batch
-          : batch.filter((event) => event.runId === workspaceRunId);
-        if (relevant.length === 0) return prev;
-        const byId = new Map(prev.map((event) => [event.id, event]));
-        for (const event of relevant) byId.set(event.id, event);
-        return Array.from(byId.values()).slice(-1000);
-      });
+    const onStep = (event: TraceEvent) => {
+      waiting.push(event);
+      showTimer ??= window.setTimeout(() => {
+        showTimer = undefined;
+        addEvents(waiting);
+        waiting = [];
+      }, 200);
+      // A finished step may have changed a lead.
+      if (event.status !== 'completed' && event.status !== 'failed' && event.agent !== 'human_gate') return;
+      refreshTimer ??= window.setTimeout(() => {
+        refreshTimer = undefined;
+        for (const work of [refreshLeads(), refreshRun(event.runId)]) work.catch((error) => console.warn('Could not load the news:', error));
+      }, 2000);
     };
 
-    const scheduleDebouncedRefresh = (targetRunId?: string) => {
-      if (leadRefreshTimer) return; // Already scheduled
-      leadRefreshTimer = setTimeout(() => {
-        leadRefreshTimer = null;
-        fetchAllLeads()
-          .then((updatedLeads) => {
-            setLeads(updatedLeads);
-            if (workspaceRunId === 'all') setBoardLeads(updatedLeads);
-          })
-          .catch((err) => console.warn('Could not refresh leads:', err));
-
-        apiClient.get<any>('/api/runs', undefined, runListSchema)
-          .then((updatedRuns) => {
-            const runsList = Array.isArray(updatedRuns) ? updatedRuns : updatedRuns.runs || [];
-            setRuns(runsList);
-            if (targetRunId) {
-              const current = runsList.find((r: RunRecord) => r.id === targetRunId);
-              if (current) {
-                setActiveRun(current);
-                if (current.status !== 'running') {
-                  setIsLoading(false);
-                }
-              }
-            }
-          })
-          .catch((err) => console.warn('Could not refresh runs:', err));
-      }, 1200);
-    };
-
-    const connectSSE = () => {
-      eventSource = new EventSource('/api/orchestrator/stream');
-
-      eventSource.onopen = () => {
+    const connect = () => {
+      source = new EventSource('/api/orchestrator/stream');
+      source.onopen = () => {
         setSseConnected(true);
         setLiveUpdatesLost(false);
+        if (wasLost) void fetchAllData();
+        wasLost = false;
       };
-
-      eventSource.onmessage = (e) => {
+      source.onmessage = ({ data }) => {
         try {
-          const parsed = JSON.parse(e.data);
-          if (parsed.type === 'connected') return;
-
-          const traceEvt = parsed as TraceEvent;
-          eventBatchBuffer.push(traceEvt);
-
-          // Flush events in 200ms lightweight batches
-          if (!flushTimer) {
-            flushTimer = setTimeout(() => {
-              flushTimer = null;
-              flushEventBatch();
-            }, 200);
-          }
-
-          // Debounced lead/run refresh on milestone changes
-          if (
-            traceEvt.status === 'completed' ||
-            traceEvt.status === 'failed' ||
-            traceEvt.agent === 'human_gate'
-          ) {
-            scheduleDebouncedRefresh(traceEvt.runId);
-          }
-        } catch (err) {
-          console.error('[SSE] Parse error:', err);
+          const message = JSON.parse(data);
+          if (message.type !== 'connected') onStep(message as TraceEvent);
+        } catch (error) {
+          console.error('[SSE] Parse error:', error);
         }
       };
-
-      eventSource.onerror = () => {
+      source.onerror = () => {
+        wasLost = true;
         setSseConnected(false);
         setLiveUpdatesLost(true);
-        eventSource?.close();
-        reconnectTimeout = setTimeout(connectSSE, 3000);
+        source?.close();
+        connectTimer = window.setTimeout(connect, 3000);
       };
     };
-
-    connectSSE();
+    connect();
 
     return () => {
-      if (flushTimer) clearTimeout(flushTimer);
-      if (leadRefreshTimer) clearTimeout(leadRefreshTimer);
-      if (reconnectTimeout) clearTimeout(reconnectTimeout);
-      eventSource?.close();
+      for (const timer of [showTimer, refreshTimer, connectTimer]) window.clearTimeout(timer);
+      source?.close();
     };
-  }, [fetchAllLeads, workspaceRunId]);
+  }, [addEvents, refreshLeads, refreshRun, fetchAllData]);
 
-  // SSE is the low-latency path, but persisted polling is the recovery path
-  // for browser reconnects and events emitted during an SSE race. Scope this
-  // to the active run and fetch only its compact run payload, rather than
-  // polling every lead and every historical event in the workspace.
+  // A slow check of the search that runs, for when the live connection is blocked or a step got lost.
+  const searchingRunId = activeRun?.status === 'running' ? activeRun.id : null;
   useEffect(() => {
-    if (!activeRunId || !isLoading) return;
-    let cancelled = false;
-
-    const refreshActiveRun = async () => {
-      try {
-        const details = await apiClient.get<any>(
-          `/api/runs/${encodeURIComponent(activeRunId)}?eventsLimit=500`,
-          undefined,
-          runDetailsSchema
-        );
-        if (cancelled) return;
-        const nextLeads = Array.isArray(details.leads) ? details.leads : [];
-        const nextEvents = Array.isArray(details.events) ? details.events : [];
-        setBoardLeads(nextLeads);
-        setBoardEvents(nextEvents);
-        if (nextLeads.length > 0) {
-          setLeads((previous) => {
-            const byId = new Map(previous.map((lead) => [lead.id, lead]));
-            for (const lead of nextLeads) byId.set(lead.id, lead);
-            return Array.from(byId.values());
-          });
-        }
-        if (details.run) {
-          setActiveRun(details.run);
-          if (details.run.status !== 'running') setIsLoading(false);
-        }
-      } catch {
-        // SSE remains the primary live path; a transient polling failure is
-        // intentionally silent and will be retried on the next tick.
-      }
+    if (!searchingRunId || !isDocumentVisible) return;
+    const check = () => {
+      const work = [refreshRun(searchingRunId), refreshLeads(), ...(sseConnected ? [] : [loadEvents(searchingRunId)])];
+      work.forEach((item) => item.catch(() => undefined));
     };
-
-    if (isDocumentVisible) void refreshActiveRun();
-    const timer = window.setInterval(() => {
-      if (isDocumentVisible) void refreshActiveRun();
-    }, 2500);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [activeRunId, isLoading, isDocumentVisible]);
+    check();
+    const timer = window.setInterval(check, sseConnected ? 15_000 : 5_000);
+    return () => window.clearInterval(timer);
+  }, [searchingRunId, isDocumentVisible, sseConnected, refreshRun, refreshLeads, loadEvents]);
 
   // ----------------------------------------------------
   // Actions
   // ----------------------------------------------------
   const handleStartRun = async (category: string, city: string, country: string, limit: number, minQualifyingScore?: number) => {
     setUiError(null);
-    setIsLoading(true);
+    setIsStarting(true);
     setIsActivityDrawerOpen(true);
     let timeout: number | undefined;
     try {
@@ -492,34 +358,13 @@ export default function App() {
           minQualifyingScore,
         }, { signal: controller.signal, timeoutMs: 15000, headers: { 'Idempotency-Key': `run:${category}:${city}:${country}:${limit}:${minQualifyingScore ?? ''}` } }, runSchema as unknown as z.ZodType<RunRecord>);
       setActiveRun(newRun);
-      setActiveRunId(newRun.id);
       setWorkspaceRunId(newRun.id);
-      setRuns((prev) => [newRun, ...prev]);
-
-      // Hydrate the accepted run immediately instead of waiting for the next
-      // SSE poll/milestone. This makes the activity drawer useful from the
-      // first provider action and also captures the initial trace events if
-      // the SSE connection was still reconnecting when the run started.
-      void apiClient.get<any>(
-        `/api/runs/${encodeURIComponent(newRun.id)}`,
-        undefined,
-        runDetailsSchema
-      ).then((details) => {
-        setEvents((previous) => {
-          const incoming = Array.isArray(details.events) ? details.events : [];
-          const byId = new Map(previous.map((event) => [event.id, event]));
-          for (const event of incoming) byId.set(event.id, event);
-          return Array.from(byId.values()).slice(-1000);
-        });
-        setBoardEvents(Array.isArray(details.events) ? details.events : []);
-      }).catch((error) => {
-        console.warn('[App] Could not hydrate accepted run activity:', error?.message || error);
-      });
+      setRuns((prev) => [newRun, ...prev.filter((run) => run.id !== newRun.id)]);
     } catch (err: any) {
       console.error('[App] Start run failed:', err);
       setUiError(err?.name === 'AbortError' ? 'The server did not respond within 15 seconds. Check the server terminal and try again.' : err?.message || 'Could not start the search.');
-      setIsLoading(false);
     } finally {
+      setIsStarting(false);
       if (timeout !== undefined) window.clearTimeout(timeout);
     }
   };
@@ -569,9 +414,6 @@ export default function App() {
       setLeads((previous) => previous.some((lead) => lead.id === leadId)
         ? previous.map((lead) => lead.id === leadId ? fullLead : lead)
         : [...previous, fullLead]);
-      setBoardLeads((previous) => previous.some((lead) => lead.id === leadId)
-        ? previous.map((lead) => lead.id === leadId ? fullLead : lead)
-        : [...previous, fullLead]);
     }).catch((error) => {
       console.warn('[App] Could not hydrate selected lead:', error?.message || error);
     });
@@ -609,9 +451,7 @@ export default function App() {
   };
 
   const putLead = (updated: LeadRecord) => {
-    const replace = (list: LeadRecord[]) => list.map((lead) => (lead.id === updated.id ? updated : lead));
-    setLeads(replace);
-    setBoardLeads(replace);
+    setLeads((known) => known.map((lead) => (lead.id === updated.id ? updated : lead)));
   };
 
   /** The user answered the open question, or wants this lead anyway. Says what came out of it. */
@@ -915,7 +755,7 @@ export default function App() {
     }
   };
 
-  const selectedLead = leads.find((l) => l.id === selectedLeadId) || boardLeads.find((l) => l.id === selectedLeadId) || null;
+  const selectedLead = leads.find((l) => l.id === selectedLeadId) || null;
 
   const isDemoMode = Boolean(
     activeRun?.isDemoMode ||
@@ -923,7 +763,7 @@ export default function App() {
     leads.some((l) => l.raw?.isSynthetic || l.isSynthetic)
   );
 
-  const isRunActive = activeRun?.status === 'running' || isLoading;
+  const isRunActive = isStarting || Boolean(searchingRunId);
   useEscapeKey(isActivityDrawerOpen, () => setIsActivityDrawerOpen(false));
 
   const showBoardStage = (stage: string) => {
@@ -1031,7 +871,7 @@ export default function App() {
                 key={searchFormKey}
                 onStartRun={handleStartRun}
                 onCancelRun={handleCancelRun}
-                isLoading={isLoading}
+                isLoading={isRunActive}
                 progressMessage={activeRunProgress}
                 compact={true}
               />
@@ -1059,7 +899,7 @@ export default function App() {
           ) : (
             /* 2. The board with all leads */
             <LeadBoard
-              leads={boardLeads}
+              leads={leads}
               runs={runs}
               onSelectLead={handleSelectLead}
               isInitialLoading={initialLoad === 'loading'}
@@ -1151,7 +991,7 @@ export default function App() {
               {/* Drawer Scrollable Content */}
               <div className="flex-1 min-h-0 p-6 bg-[#FAF8F4] dark:bg-[#0d1117]">
                 <LiveTraceFeed
-                  events={boardEvents}
+                  events={events}
                   activeRunId={activityRunId}
                   onSelectLead={handleSelectLead}
                   isRunning={isRunActive}

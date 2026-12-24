@@ -4,7 +4,7 @@ import { wasContacted } from '../../../lib/leadEngine/leadStateMachine';
 import { findTrade } from '../../../lib/leadEngine/trades';
 import { resultsBy } from '../../../lib/telemetry/results';
 import type { LeadRecord } from '../../types';
-import { ResultsTable } from '../ResultsTable';
+import { ENOUGH, ResultsTable } from '../ResultsTable';
 
 const CARD = 'rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3';
 
@@ -33,7 +33,9 @@ export const WhatWorks: React.FC<{ leads: LeadRecord[] }> = ({ leads }) => {
         </div>
       ) : (
         <>
-          <p className="text-[13px] text-slate-600 dark:text-slate-300">Rows in grey have fewer than 30 contacted businesses. That is too few to judge, so keep one reason and one trade until there are more.</p>
+          {[...reasons, ...trades].some((row) => row.contacted < ENOUGH) && (
+            <p className="text-[13px] text-slate-600 dark:text-slate-300">Rows in grey have fewer than {ENOUGH} contacted businesses. That is too few to judge, so keep one reason and one trade until there are more.</p>
+          )}
           <div className={CARD}>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">By reason to write</h3>
             <ResultsTable label="Reason" rows={reasons} />

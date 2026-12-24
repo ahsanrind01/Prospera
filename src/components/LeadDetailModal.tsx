@@ -42,6 +42,7 @@ import {
   humanize,
   priorityLabel,
   statusLabel,
+  websiteLabel,
 } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 import {
@@ -1159,8 +1160,8 @@ const LeadDetailDialog: React.FC<
                     <span className="text-[12px] font-medium capitalize px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d]">
                       Own website: {ownedWebsiteLabel}
                     </span>
-                    <span className="text-[12px] font-medium capitalize px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d]">
-                      Quality: {lead.enrichment?.websiteQuality || 'Unknown'}{lead.enrichment?.websiteQualityStatus === 'provisional' ? ' (first look)' : ''}
+                    <span className="text-[12px] font-medium px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d]">
+                      {websiteLabel(lead.enrichment?.websiteQuality)}
                     </span>
                   </div>
 

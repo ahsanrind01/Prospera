@@ -55,7 +55,7 @@ export const OperatorOverview: React.FC<{ onReplyCountChange: (count: number) =>
     <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
       {([
         [Inbox, 'Replies waiting', data?.repliesWaiting, 'need an answer'],
-        [Eye, 'Demo views', data?.artifactViews, 'last 48 hours'],
+        [Eye, 'Opened your page', data?.artifactViews, 'businesses, last 48 hours'],
         [Send, 'Messages today', data?.sends, 'sent or marked as sent'],
         [AlertCircle, 'Emails that came back', data?.bounceRate, data?.bounceRate == null ? 'no emails in the last 30 days' : 'last 30 days, stop above 3%'],
         [AlertCircle, 'Marked as spam', data?.complaintRate, 'not measured yet'],

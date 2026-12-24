@@ -2,7 +2,7 @@ import React from 'react';
 import { rateRange, type Results } from '../../lib/telemetry/results';
 
 /** Below this many contacted businesses a percentage is mostly luck. */
-const ENOUGH = 30;
+export const ENOUGH = 30;
 const percent = (rate: number) => `${(rate * 100).toFixed(rate > 0 && rate < 0.1 ? 1 : 0)}%`;
 
 /** The same columns and the same counting for every question about what works. */

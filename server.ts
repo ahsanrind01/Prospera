@@ -19,6 +19,7 @@ import { webhooksRouter } from './server/routes/webhooks';
 import { clientsRouter } from './server/routes/clients';
 import { conversationsRouter } from './server/routes/conversations';
 import { demoRouter } from './server/routes/demo';
+import { securityHeaders } from './server/middleware/securityHeaders';
 import { proofRouter } from './server/routes/proof';
 import { reviewsRouter } from './server/routes/reviews';
 import { campaignsRouter } from './server/routes/campaigns';
@@ -41,18 +42,7 @@ async function startServer() {
   app.disable('x-powered-by');
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-  // Security Headers Middleware
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    if (process.env.NODE_ENV === 'production') {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");
-    }
-    next();
-  });
+  app.use(securityHeaders);
 
   // Meta & Webhooks raw body parser
   app.use('/webhooks/meta', express.raw({ type: 'application/json', limit: '512kb' }), webhooksRouter);

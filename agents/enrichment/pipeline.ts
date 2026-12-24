@@ -199,7 +199,6 @@ export async function runEnrichmentAgent(lead: RawLeadData, onProgress: Note = (
     unreadReason: site.unreadReason,
     websiteQuality: quality.quality,
     websiteQualityEvidence: quality.evidence,
-    websiteQualityStatus: read ? 'measured' : 'provisional',
     websiteAudit,
     websiteCrawl: crawlRecord(lead.website, reading, observedAt),
     pageSpeed,

@@ -68,31 +68,17 @@ leadsRouter.post('/leads/:id/check-again', requireAdminAuth, async (req: Request
   res.json({ lead: await db.getLead(lead.id), changes, newReviews, errors });
 });
 
+/**
+ * The leads that changed since `since`, newest first, or all of them. The app
+ * asks every few seconds while a search runs, so the answer has to stay small.
+ */
 leadsRouter.get('/leads', async (req: Request, res: Response) => {
   try {
-    const runId = req.query.runId as string | undefined;
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || req.query.limit) || 50));
-    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
-    const priority = typeof req.query.priority === 'string' ? req.query.priority : undefined;
-    const category = typeof req.query.category === 'string' ? req.query.category.toLowerCase() : undefined;
-    const minScore = req.query.minScore !== undefined ? Number(req.query.minScore) : undefined;
-    const sort = req.query.sort === 'createdAt' ? 'createdAt' : 'salesValue';
-    const direction = req.query.direction === 'asc' ? 1 : -1;
-    let leads = (await db.listLeads(runId)).filter((lead) =>
-      (!status || lead.status === status) &&
-      (!priority || lead.priority === priority || lead.scoring?.priority === priority) &&
-      (!category || (lead.raw.category || '').toLowerCase().includes(category)) &&
-      (minScore === undefined || (lead.finalScore ?? 0) >= minScore)
-    );
-    leads = sort === 'createdAt'
-      ? [...leads].sort((a, b) => direction * (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()))
-      : bestLeadsFirst(leads as LeadRecord[]).map((lead, index, all) => direction === -1 ? lead : all[all.length - index - 1]);
-    const total = leads.length;
-    const paginated = req.query.page !== undefined || req.query.pageSize !== undefined || req.query.limit !== undefined;
-    const items = leads.slice((page - 1) * pageSize, page * pageSize).map(ensureReviewIntelligence);
-    res.setHeader('x-total-count', String(total));
-    res.json(paginated ? { items, page, pageSize, total, hasMore: page * pageSize < total } : items);
+    const since = typeof req.query.since === 'string' ? req.query.since : '';
+    // A write takes a moment, so the next question goes back a minute.
+    const next = new Date(Date.now() - 60_000).toISOString();
+    const all = await db.listLeads();
+    res.json({ items: all.filter((lead) => (lead.updatedAt || '') >= since).map(ensureReviewIntelligence), total: all.length, next });
   } catch (err: any) {
     logger.error({ err: err?.message || String(err) }, 'Failed to list leads');
     res.status(503).json({ error: 'Leads are temporarily unavailable', code: 'PERSISTENCE_READ_FAILED' });
