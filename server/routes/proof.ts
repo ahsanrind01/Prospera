@@ -41,12 +41,14 @@ proofRouter.get('/proof/:slug', async (req: Request, res: Response) => {
       return res.status(404).send('Not found.');
     }
 
-    // Update view counters
-    await db.updateProofAsset(asset.id, {
-      viewCount: (asset.viewCount || 0) + 1,
-      firstViewedAt: asset.firstViewedAt || nowIso,
-      lastViewedAt: nowIso,
-    });
+    // The business gets the link with the first message. A visit before that is the user who checks the page.
+    if ((await db.listOutreachAttemptsForLead(asset.leadId)).length) {
+      await db.updateProofAsset(asset.id, {
+        viewCount: (asset.viewCount || 0) + 1,
+        firstViewedAt: asset.firstViewedAt || nowIso,
+        lastViewedAt: nowIso,
+      });
+    }
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     return res.send(asset.html);

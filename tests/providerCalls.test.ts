@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { pickHunterEmail, researchContacts } from '../agents/contactStrategy/lib/contactResearch';
 import { mapQuickEmailStatus, mapZeroBounceStatus } from '../agents/contactStrategy/lib/emailCheck';
-import { captureBrowserlessScreenshot } from '../lib/budget/browserlessClient';
 import { googleMapsContactInput } from '../lib/budget/apifyClient';
 import { resetProviderCircuits } from '../lib/budget/providerCircuitBreaker';
 
@@ -25,7 +24,7 @@ export async function testProviderCalls() {
   const lead = (name: string, extra: object = {}): any => ({ placeId: name, name, city: 'Austin', website: `https://${name}-${tag}.com`, prequalificationScore: 80, ...extra });
 
   try {
-    for (const key of Object.keys(process.env)) if (/^(BROWSERLESS|HUNTER|QUICKEMAIL|ZEROBOUNCE|TAVILY|FIRECRAWL|SERPAPI|APIFY_(ENABLE|DISABLE))/.test(key)) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (/^(HUNTER|QUICKEMAIL|ZEROBOUNCE|TAVILY|FIRECRAWL|SERPAPI|APIFY_(ENABLE|DISABLE))/.test(key)) delete process.env[key];
     resetProviderCircuits();
 
     // Email check results. info@ is a normal, usable address for a local business.
@@ -65,23 +64,6 @@ export async function testProviderCalls() {
     assert.equal(unchecked.records.find((record) => record.provider === 'zerobounce')?.status, 'failed');
     assert.equal(unchecked.emailStatus, 'unknown');
     resetProviderCircuits();
-
-    // Browserless: current address, only fields its API accepts.
-    process.env.BROWSERLESS_API_KEY = 'b'; process.env.BROWSERLESS_NAME2_API_TOKEN = 'c';
-    respondWith(() => new Response(Buffer.from('png'), { status: 200 }));
-    await captureBrowserlessScreenshot('https://example.com', { isMobile: true, viewport: { width: 390, height: 844 }, userAgent: 'Phone' });
-    assert.equal(calls[0].url.hostname, 'production-sfo.browserless.io');
-    const allowed = new Set(['url', 'viewport', 'options', 'gotoOptions', 'waitForTimeout', 'setExtraHTTPHeaders', 'bestAttempt']);
-    assert.deepEqual(Object.keys(calls[0].body).filter((key) => !allowed.has(key)), []);
-    assert.equal(calls[0].body.viewport.isMobile, true);
-    // A bad request is our mistake; other accounts would refuse it too.
-    respondWith(() => new Response('bad', { status: 400 }));
-    await assert.rejects(captureBrowserlessScreenshot('https://example.com'));
-    assert.equal(calls.length, 1);
-    // A used-up account hands over to the next.
-    respondWith(() => new Response('limit', { status: calls.length === 1 ? 401 : 200 }));
-    await captureBrowserlessScreenshot('https://example.com');
-    assert.equal(calls.length, 2);
 
     // Apify: the only contact switch the Google Maps actor has.
     assert.deepEqual(googleMapsContactInput(), {});

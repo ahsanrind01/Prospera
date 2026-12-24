@@ -48,6 +48,8 @@ export async function recordDemoEngagement(event: DemoEngagementEvent): Promise<
     logger.warn({ slug: event.slug }, 'Demo engagement recorded for non-existent slug');
     return;
   }
+  // The business gets the link with the first message. A visit before that is the user who checks the page.
+  if (!(await db.listOutreachAttemptsForLead(agent.leadId)).length) return;
 
   const now = new Date().toISOString();
   const updates: Partial<DemoAgentRecord> = { lastViewedAt: now, firstViewedAt: agent.firstViewedAt || now };

@@ -1679,22 +1679,6 @@ const LeadDetailDialog: React.FC<
                 </div>
               </div>
 
-              {/* Meta advertising evidence */}
-              {lead.raw.adMonitoring && <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
-                <div className="flex items-center justify-between gap-3"><div><span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Facebook and Instagram ads</span><p className="text-[12px] text-[#736B60] dark:text-[#8b949e] mt-1">Running ads shows they are active, not how much they spend or earn.</p></div><span className="rounded-full px-2.5 py-1 text-[11px] bg-[#E9EEF2] text-[#5C7690]">{lead.raw.adMonitoring.status.replace(/_/g, ' ')}</span></div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[12px]">
-                  <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Active ads</span><strong>{lead.raw.adMonitoring.activeAdCount}</strong></div>
-                  <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Running for</span><strong>{lead.raw.adMonitoring.sustainedDays != null ? lead.raw.adMonitoring.sustainedDays + ' days' : 'Unknown'}</strong></div>
-                  <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Match with this business</span><strong>{Math.round(lead.raw.adMonitoring.matchConfidence * 100)}%</strong></div>
-                  <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Country searched</span><strong>{lead.raw.adMonitoring.countryQueried || 'Unknown'}</strong></div>
-                  <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Checked on</span><strong>{lead.raw.adMonitoring.observedAt ? new Date(lead.raw.adMonitoring.observedAt).toLocaleDateString() : 'Unknown'}</strong></div>
-                </div>
-                {lead.raw.adMonitoring.skipReason && <p className="text-[12px] text-[#736B60]">Ads were not checked ({humanize(lead.raw.adMonitoring.skipReason).toLowerCase()}). They may still be running some.</p>}
-                {lead.raw.adMonitoring.landingUrls.length > 0 && <div><span className="font-medium text-[12px]">Landing pages</span>{lead.raw.adMonitoring.landingUrls.map((url) => <a key={url} href={url} target="_blank" rel="noreferrer" className="block truncate text-[12px] text-[#5C7690] mt-1">{url}</a>)}</div>}
-                {lead.raw.adMonitoring.adTexts.length > 0 && <div><span className="font-medium text-[12px]">What the ads say</span>{lead.raw.adMonitoring.adTexts.slice(0, 3).map((text, index) => <p key={index} className="mt-1 text-[12px] line-clamp-2">{text}</p>)}</div>}
-                {lead.raw.adMonitoring.snapshotUrls.length > 0 && <div><span className="font-medium text-[12px]">See the ads</span>{lead.raw.adMonitoring.snapshotUrls.map((url) => <a key={url} href={url} target="_blank" rel="noreferrer" className="ml-2 text-[12px] text-[#5C7690]">Open</a>)}</div>}
-              </div>}
-
               {lead.contactStrategy && (
                 <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
                   <div className="flex items-center justify-between gap-3">

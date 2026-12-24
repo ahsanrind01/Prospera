@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import { applyContactResearch, researchContacts } from '../agents/contactStrategy/lib/contactResearch';
-import { synthesizeBestContactRoute } from '../agents/contactStrategy/lib/bestContactRoute';
-import { hasColdEmailRoute } from '../agents/contactStrategy/classifier';
 import { assessContactVerification } from '../agents/enrichment/lib/contactVerification';
-import { buildContactRoutes } from '../agents/scoring/lib/leadDisposition';
 import { clearWebSearchCache } from '../agents/webSearchFinder';
 import { resetProviderCircuits } from '../lib/budget/providerCircuitBreaker';
+import { emailRoute } from '../lib/leadEngine/contactRoutes';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -165,14 +163,11 @@ export async function testContactResearch() {
     assert.equal(enrichment.contactDiscovery.emails[0].source, 'prospera_inference');
     assert.equal(raw.contactVerification.email, 'provider_verified');
     applyContactResearch(raw, enrichment, { email: `mike@${domainOf(gum)}`, emailStatus: 'invalid', records: [], evidence: null });
-    assert.equal(hasColdEmailRoute(raw, enrichment), false);
+    assert.equal(emailRoute(raw, enrichment), null);
 
-    // 11. Every layer agrees that an internet-provider mailbox is usable, and that email comes first.
-    const isp = { detectedEmail: 'elmseptic@comcast.net' } as any;
-    assert.equal(hasColdEmailRoute(elm, isp), true);
-    assert.ok(buildContactRoutes(elm, isp).some((route) => route.type === 'email'));
-    assert.equal(hasColdEmailRoute(elm, { detectedEmail: 'support@brightpixelagency.com' } as any), false);
-    assert.equal(synthesizeBestContactRoute({ name: elm.name, website: elm.website, email: 'elmseptic@comcast.net', phone: '+15125550142', whatsappNumber: '+15125550142' }).channel, 'email');
+    // 11. An internet-provider mailbox is usable for the first email. The web agency's address is not.
+    assert.equal(emailRoute(elm, { detectedEmail: 'elmseptic@comcast.net' } as any), 'elmseptic@comcast.net');
+    assert.equal(emailRoute(elm, { detectedEmail: 'support@brightpixelagency.com' } as any), null);
 
     // 12. Phone facts come from the number plan, for any town, at no cost.
     const phone = assessContactVerification({ ...elm, city: 'Boise', address: '1 Main St, Boise, ID 83702', phone: '(208) 342-1234' });

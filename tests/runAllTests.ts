@@ -13,8 +13,8 @@ import { testWebhookSignature } from './webhookSignature.test';
 import { testProofAndDemo } from './proofAndDemo.test';
 import { testReviewsAndCampaigns } from './reviewsAndCampaigns.test';
 import { testCalibration } from './calibration.test';
-import { testSpecCompliance } from './specCompliance.test';
-import { testMetaAdsBudgetSystem } from './metaAdsBudgetSystem.test';
+import { testApifyBudget } from './apifyBudget.test';
+import { testApifyContactEmail } from './apifyContactEmail.test';
 import { testComprehensiveSpecPhases } from './comprehensiveSpecPhases.test';
 import { testInquiryPathAudit } from './inquiryPathAudit.test';
 import { testMissedInquiryEvidence } from './missedInquiryEvidence.test';
@@ -30,6 +30,13 @@ import { testWebsiteReading } from './websiteReading.test';
 import { testTrades } from './trades.test';
 import { testContactResearch } from './contactResearch.test';
 import { testDatabaseSchema } from './databaseSchema.test';
+import { testProsperaFixes } from './prosperaFixes.test';
+import { testLeadDecision } from './leadDecision.test';
+import { testResearch } from './research.test';
+import { testOutreachWriter } from './outreachWriter.test';
+import { testOutreachRules } from './outreachRules.test';
+import { testLeadChecks } from './leadChecks.test';
+import { testLeadProcessor } from './leadProcessor.test';
 import { db } from '../server/db/database';
 
 async function runAllTests() {
@@ -46,25 +53,32 @@ async function runAllTests() {
   const testSuites = [
     { name: 'AI Model Quota & Fallback Chain', fn: testModelQuota },
     { name: 'Best-First Web Search', fn: testSearchChain },
-    { name: 'Paid Provider Requests', fn: testProviderCalls },
+    { name: 'Provider Requests', fn: testProviderCalls },
+    { name: 'Apify Budget Per Account And Purpose', fn: testApifyBudget },
+    { name: 'Email Published On The Google Listing', fn: testApifyContactEmail },
     { name: 'Service Status & Measured Facts', fn: testServiceStatus },
     { name: 'Real Complaints In Reviews', fn: testReviewComplaints },
     { name: 'Facts Read From Website Text', fn: testSiteFacts },
     { name: 'Website Reading, Emails And Phones', fn: testWebsiteReading },
     { name: 'Trades And Job Values', fn: testTrades },
     { name: 'One Checked Address Per Lead', fn: testContactResearch },
+    { name: 'Deciding A Lead From Facts', fn: testLeadDecision },
+    { name: 'Facts, Company Register And One Search Per Lead', fn: testResearch },
+    { name: 'Writing The Emails', fn: testOutreachWriter },
+    { name: 'Rules For Contacting', fn: testOutreachRules },
+    { name: 'Reviews, Changes And The Next Check', fn: testLeadChecks },
+    { name: 'One Lead From Start To End', fn: testLeadProcessor },
+    { name: 'Older Faults Stay Fixed', fn: testProsperaFixes },
     { name: 'SecretBox AES-256-GCM', fn: testSecretBox },
     { name: 'Meta 24-Hour Service Window Policy', fn: testServiceWindow },
     { name: 'Anti-Hallucination Grounding Validator', fn: testAntiHallucination },
     { name: 'Strict Multi-Tenant Data Isolation', fn: testTenantIsolation },
     { name: 'Booking Engine Holds & Sweeper', fn: testBookingEngine },
     { name: 'Webhook HMAC SHA-256 Signature Verification', fn: testWebhookSignature },
-    { name: 'Proof Fact Validator & Trial Demo Agent Builder', fn: testProofAndDemo },
+    { name: 'Proof Page & Trial Demo Agent', fn: testProofAndDemo },
     { name: 'Reviews Engine & Reactivation Campaigns (Bilingual Opt-Out)', fn: testReviewsAndCampaigns },
     { name: 'Calibration Loop, Wilson CI & Operator Approval Gate', fn: testCalibration },
     { name: 'Database tables match the code, and a lead survives a save', fn: testDatabaseSchema },
-    { name: 'Locked System Specification Compliance', fn: testSpecCompliance },
-    { name: 'Budget-Safe Apify Meta Ads Acquisition System', fn: testMetaAdsBudgetSystem },
     { name: 'Comprehensive System & Technical Spec Implementation (Phases 1-11)', fn: testComprehensiveSpecPhases },
     { name: 'Functional Inquiry Path Audit', fn: testInquiryPathAudit },
     { name: 'Missed-Inquiry Evidence Gates', fn: testMissedInquiryEvidence },

@@ -3,14 +3,12 @@ import { db } from '../db/database';
 import { logger } from '../../lib/core/logger';
 import { LLMClient } from '../../lib/core/llmClient';
 import { getApifyAccountTokens } from '../../lib/budget/apifyClient';
-import { getBrowserlessAccounts } from '../../lib/budget/browserlessClient';
 import { summarizeAgentTelemetry } from '../../lib/telemetry/agentTelemetry';
 import { getUnifiedBudgetSnapshot } from '../../lib/budget/budgetManager';
 import { getBudgetSnapshot as getApifyBudgetSnapshot } from '../../lib/budget/apifyBudgetTracker';
 import { getProviderBudgetSnapshot } from '../../lib/budget/providerBudgetTracker';
 import { requireAdminAuth } from '../middleware/auth';
 import { OutreachChannel } from '../../src/types';
-import { discoverAdvertisers, META_ADS_CONFIG } from '../../lib/signals/metaAdLibrary';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
 import { recheckState, startRecheck } from '../workers/recheckLeads';
 
@@ -51,9 +49,6 @@ systemRouter.get('/config-status', async (req: Request, res: Response) => {
     hasSerpApiKey: configured(process.env.SERPAPI_KEY || process.env.SERPAPI_API_KEY),
     hasFirecrawlKey: configured(process.env.FIRECRAWL_API_KEY),
     hasTavilyKey: configured(process.env.TAVILY_API_KEY),
-    hasBrowserlessKey: getBrowserlessAccounts().length > 0,
-    browserlessAccountCount: getBrowserlessAccounts().length,
-    screenshotProvider: process.env.SCREENSHOT_PROVIDER || 'local',
     instaloaderEnabled: process.env.INSTALOADER_ENABLED === 'true',
     apifySocialEnrichmentEnabled: process.env.APIFY_SOCIAL_ENRICHMENT_ENABLED === 'true',
     llmProvider: LLMClient.getProvider(),
@@ -63,13 +58,6 @@ systemRouter.get('/config-status', async (req: Request, res: Response) => {
     approvedCount: leads.filter((l) => l.status === 'approved' || l.status === 'sent').length,
     qualityPolicy: {
       outreachCooldownDays: Number(process.env.OUTREACH_COOLDOWN_DAYS || 30),
-      routeStalenessDays: Number(process.env.ROUTE_STALENESS_DAYS || 90),
-      visualAuditEnabled: process.env.VISUAL_AUDIT_ENABLED !== 'false',
-      visualAuditMaxPerRun: Number(process.env.VISUAL_AUDIT_MAX_PER_RUN || 10),
-      initialReviewEnabled: process.env.APIFY_INITIAL_REVIEW_ENABLED !== 'false',
-      productionSendingEnabled: process.env.PRODUCTION_SENDING_ENABLED === 'true',
-      pilotValidationMode: process.env.PILOT_VALIDATION_MODE === 'true',
-      pilotValidationNote: 'Pilot mode relaxes soft score floors for manually reviewed non-email outreach; hard eligibility and suppression rules remain active.',
     },
   });
 });
@@ -99,30 +87,6 @@ systemRouter.get('/agent-metrics', requireAdminAuth, async (req: Request, res: R
 
 systemRouter.get('/provider-budgets', async (_req: Request, res: Response) => {
   res.json({ generatedAt: new Date().toISOString(), providers: getUnifiedBudgetSnapshot(), legacy: { apify: getApifyBudgetSnapshot(), providers: getProviderBudgetSnapshot() } });
-});
-
-/**
- * Bounded advertiser discovery. This endpoint deliberately returns raw
- * candidates only; entity validation and lead creation remain separate steps.
- */
-systemRouter.post('/meta-ads/sweep', requireAdminAuth, async (req: Request, res: Response) => {
-  const keyword = typeof req.body?.keyword === 'string' ? req.body.keyword.trim().slice(0, 160) : '';
-  const city = typeof req.body?.city === 'string' ? req.body.city.trim().slice(0, 120) : '';
-  const country = typeof req.body?.country === 'string' ? req.body.country.trim().slice(0, 80) : '';
-  const limit = Math.min(100, Math.max(1, Number(req.body?.limit || 25)));
-  if (!keyword || !city || !country) {
-    return res.status(400).json({ error: 'keyword, city, and country are required' });
-  }
-  if (!META_ADS_CONFIG.enabled) {
-    return res.status(503).json({ error: 'Meta Ads acquisition is disabled' });
-  }
-  try {
-    const candidates = await discoverAdvertisers({ keyword, city, country, limit });
-    res.json({ keyword, city, country, limit, candidates, qualifiedLeadCreation: false });
-  } catch (err: any) {
-    logger.error({ err: err?.message || String(err), keyword, city, country }, '[AdLibrary] Advertiser sweep failed');
-    res.status(502).json({ error: 'Advertiser sweep failed', detail: err?.message || String(err) });
-  }
 });
 
 systemRouter.post('/monitor/temporal', requireAdminAuth, async (req: Request, res: Response) => {

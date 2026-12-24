@@ -105,6 +105,9 @@ export async function buildDemoAgent({ leadId, expiresInDays = Number(process.en
   return demo;
 }
 
+/** The visitor wants an appointment. */
+export const asksToBook = (message: string): boolean => /\b(?:book|booking|appointments?|slots?|schedul(?:e|ing)|reserv(?:e|ation)|come (?:out|over|round|by))\b/i.test(message);
+
 /**
  * Sweeper to expire stale demo agents past their expiration date.
  */

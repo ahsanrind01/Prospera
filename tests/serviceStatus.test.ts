@@ -4,15 +4,13 @@ import { getModelChain } from '../lib/models';
 import { pauseProvider, resetProviderCircuits } from '../lib/budget/providerCircuitBreaker';
 import { aiUnavailableUntil, getServiceStatus } from '../lib/telemetry/serviceStatus';
 import { fetchPageSpeed } from '../lib/signals/pageSpeed';
-import { buildProofFacts } from '../server/services/proof/proofAssetRenderer';
-import { validateProofFacts } from '../server/services/proof/proofFactValidator';
 
-/** Settings must show what really works, and proof pages only what was measured. */
+/** Settings must show what really works. */
 export async function testServiceStatus() {
   const originalFetch = globalThis.fetch;
   const originalEnv = { ...process.env };
   try {
-    for (const key of Object.keys(process.env)) if (/^(MODEL_|GEMINI_|GROQ_|OPENAI_|LLM_|PAGESPEED|SERPAPI|SCREENSHOT|LOBSTR|APIFY_META)/.test(key)) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (/^(MODEL_|GEMINI_|GROQ_|OPENAI_|LLM_|PAGESPEED|SERPAPI|LOBSTR)/.test(key)) delete process.env[key];
     process.env.GEMINI_API_KEY = 'test-key';
     process.env.SERPAPI_KEY = 'test-key';
     modelQuota.reset();
@@ -20,7 +18,7 @@ export async function testServiceStatus() {
 
     const steps = (job: string) => getServiceStatus().services.find((group) => group.job === job)!.steps;
     assert.deepEqual(getServiceStatus().warnings.filter((text) => !text.includes('playwright')), []);
-    assert.equal(steps('Website screenshots')[0].name, 'Built-in browser');
+    assert.deepEqual(steps('Reading a website').map((step) => step.name), ['Built-in browser', 'Plain request', 'Firecrawl']);
     pauseProvider('serpapi', 60_000, 'Plan limit reached');
     assert.deepEqual(steps('Looking up one business')[0], { name: 'SerpAPI', state: 'paused', detail: 'Plan limit reached' });
 
@@ -55,18 +53,7 @@ export async function testServiceStatus() {
     assert.equal(measured?.performanceScore, 71);
     assert.equal(measured?.accessibilityScore, 90);
     assert.equal(requested!.searchParams.getAll('category').length, 4);
-
-    // Proof pages: nothing measured means nothing shown.
-    const raw: any = { name: 'Acme', category: 'Dentist', city: 'Austin' };
-    for (const type of ['annotated_site_audit', 'reputation_scorecard', 'ad_funnel_leak_diagram', 'missed_enquiry_estimate'] as const) {
-      assert.deepEqual(buildProofFacts({ raw, enrichment: {} as any, signalHarvest: null } as any, type).facts, []);
-    }
-    const site = buildProofFacts({ raw, enrichment: { pageSpeed: measured } as any, signalHarvest: null } as any, 'annotated_site_audit').facts;
-    assert.deepEqual(site.map((fact) => fact.value), ['71 / 100']);
-    const reviews = buildProofFacts({ raw: { ...raw, rating: 4.4, userRatingsTotal: 50 }, enrichment: {} as any, signalHarvest: null } as any, 'reputation_scorecard').facts;
-    assert.deepEqual(reviews.map((fact) => fact.value), ['4.4 ★', '50', '100']);
-    assert.deepEqual(validateProofFacts(reviews, null).violations, []);
-    console.log('✅ Service status, AI stop and measured proof facts verified.');
+    console.log('✅ Service status and AI stop verified.');
   } finally {
     globalThis.fetch = originalFetch;
     for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];

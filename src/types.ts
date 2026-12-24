@@ -643,7 +643,6 @@ export interface RawLeadData {
   contactDiscovery?: EnrichmentOutput['contactDiscovery'];
   contactVerification?: ContactVerification;
   publicReviewSnippets?: PublicReviewSnippet[];
-  adMonitoring?: AdMonitoringState;
   reviewMonitoring?: ReviewMonitoringState;
   competitiveContext?: CompetitiveContext;
   decisionMakerResearch?: {
@@ -822,27 +821,6 @@ export interface PublicReviewSnippet {
   textHash?: string;
   sourceUrl?: string | null;
   source?: 'apify_google_maps' | 'website' | 'search' | 'operator';
-}
-
-export interface AdMonitoringState {
-  status: 'active' | 'no_active_ads' | 'skipped' | 'unknown' | 'failed';
-  matched: boolean;
-  matchConfidence: number;
-  activeAdCount: number;
-  earliestActiveStart?: string | null;
-  sustainedDays?: number | null;
-  landingUrls: string[];
-  adTexts: string[];
-  snapshotUrls: string[];
-  source: 'apify_ad_library' | 'meta_ad_library_api';
-  observedAt: string;
-  countryQueried?: string | null;
-  skipReason?: string | null;
-  nextReviewAt?: string | null;
-  bucketUsed?: string | null;
-  actualCostUsd?: number | null;
-  providerRunId?: string | null;
-  actorId?: string | null;
 }
 
 /** The last time that reviews were read for this lead. */
@@ -1236,7 +1214,6 @@ export interface LeadRecord {
   mode?: LeadGenMode;
   moneyScore?: number;
   painScore?: number;
-  changeScore?: number;
   signalHarvest?: SignalHarvestOutput;
   offerAssessment?: OfferAssessment;
   placeId?: string | null;
@@ -1285,7 +1262,6 @@ export interface LeadRecord {
   deliveryStatus?: 'not_sent' | 'simulated' | 'queued' | 'provider_accepted' | 'delivered' | 'failed' | 'suppressed';
   deliveryAttemptKey?: string | null;
   rejectedAt?: string | null;
-  rejectionReason?: string | null;
   errorMessage?: string | null;
   createdAt: string;
   updatedAt: string;

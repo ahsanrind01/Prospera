@@ -1,12 +1,11 @@
 import fs from 'node:fs';
-import path from 'node:path';
+import { dataFile } from './dataFile';
 import { logger } from './logger';
 
 type CacheRecord = { expiresAt: number; value: unknown };
 type CacheFile = { schemaVersion: 1; records: Record<string, CacheRecord> };
 
-const cacheFile = path.join(process.cwd(), 'data', 'persistent_cache.json');
-const lockDir = `${cacheFile}.lock`;
+const cacheFile = () => dataFile('persistent_cache.json');
 const MAX_CACHE_BYTES = 5 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 2000;
 
@@ -15,6 +14,7 @@ function waitBriefly(): void {
 }
 
 function withCacheLock<T>(operation: () => T): T | null {
+  const lockDir = `${cacheFile()}.lock`;
   let acquired = false;
   for (let attempt = 0; attempt < 50; attempt += 1) {
     try {
@@ -35,8 +35,8 @@ function withCacheLock<T>(operation: () => T): T | null {
 
 function readCache(): CacheFile {
   try {
-    if (!fs.existsSync(cacheFile)) return { schemaVersion: 1, records: {} };
-    const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    if (!fs.existsSync(cacheFile())) return { schemaVersion: 1, records: {} };
+    const parsed = JSON.parse(fs.readFileSync(cacheFile(), 'utf8'));
     if (parsed?.schemaVersion === 1 && parsed.records && typeof parsed.records === 'object') return parsed;
     // Ignore legacy/unversioned data rather than mixing old semantics with
     // current prompt and evidence contracts.
@@ -51,10 +51,9 @@ function writeCache(cache: CacheFile): void {
   try {
     const serialized = JSON.stringify(cache);
     if (Buffer.byteLength(serialized, 'utf8') > MAX_CACHE_BYTES) return;
-    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-    const temporaryFile = `${cacheFile}.${process.pid}.tmp`;
+    const temporaryFile = `${cacheFile()}.${process.pid}.tmp`;
     fs.writeFileSync(temporaryFile, serialized, 'utf8');
-    fs.renameSync(temporaryFile, cacheFile);
+    fs.renameSync(temporaryFile, cacheFile());
   } catch (error) {
     logger.warn({ err: error instanceof Error ? error.message : String(error) }, '[Cache] Persistent cache write failed');
   }

@@ -89,6 +89,7 @@ export function testLeadDecision() {
 
   // An open question about who this is stops the email, but only a promising lead asks for the user's time.
   const webOnly = { verificationStatus: 'web_unverified' };
+  assert.ok(best.identityConfidence >= 90 && check(business(webOnly), site(), [complaint, googleAds]).identityConfidence <= 70);
   assert.equal(check(business(webOnly), site(), [complaint, googleAds]).nextStep, 'check_identity');
   assert.equal(check(business({ possibleDuplicateUnresolved: true }), site(), [complaint, googleAds]).nextStep, 'check_identity');
   assert.equal(check(business(webOnly), site(null), [googleAds]).nextStep, 'wait');

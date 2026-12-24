@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
-import { buildDemoAgent } from '../services/proof/demoAgentBuilder';
+import { asksToBook, buildDemoAgent } from '../services/proof/demoAgentBuilder';
 import { recordDemoEngagement } from '../services/proof/demoEngagementSignals';
 import { LLMClient } from '../../lib/core/llmClient';
 import { retrieveRelevantKnowledge } from '../services/knowledge/retriever';
@@ -42,9 +42,6 @@ demoRouter.get('/demo/:slug', async (req: Request, res: Response) => {
     if (!agent || agent.status !== 'published' || agent.expiresAt <= nowIso) {
       return res.status(404).send('Not found.');
     }
-
-    // Record demo view event
-    await recordDemoEngagement({ slug, kind: 'view', visitorSessionId: req.ip });
 
     const html = `<!DOCTYPE html>
 <html lang="en">
@@ -200,6 +197,9 @@ demoRouter.get('/demo/:slug', async (req: Request, res: Response) => {
     const sendBtn = document.getElementById('send-btn');
     const slug = ${JSON.stringify(slug)};
 
+    // Tools that check links in emails open the page too, but only for a moment.
+    setTimeout(() => fetch('/api/demo/' + slug + '/seen', { method: 'POST' }).catch(() => {}), 3000);
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const text = input.value.trim();
@@ -247,6 +247,13 @@ demoRouter.get('/demo/:slug', async (req: Request, res: Response) => {
   }
 });
 
+demoRouter.post('/api/demo/:slug/seen', async (req: Request, res: Response) => {
+  if (!checkRateLimit(req.ip || 'unknown')) return res.status(429).end();
+  await recordDemoEngagement({ slug: req.params.slug, kind: 'view', visitorSessionId: req.ip })
+    .catch((err: any) => logger.warn({ err: err?.message, slug: req.params.slug }, 'Could not count a visit to the demo'));
+  res.status(204).end();
+});
+
 demoRouter.post('/api/demo/:slug/message', async (req: Request, res: Response) => {
   const { slug } = req.params;
   const ip = req.ip || 'unknown';
@@ -287,17 +294,8 @@ demoRouter.post('/api/demo/:slug/message', async (req: Request, res: Response) =
 
     const kbContext = retrievedKb.map((k) => `[${k.kind.toUpperCase()}] ${k.body}`).join('\n\n');
 
-    // Check for booking intent keywords
-    const lower = message.toLowerCase();
-    const asksPrice = /\b(price|pricing|cost|fee|rate|how much|kitna|qeemat|قیمت)\b/i.test(lower);
-    const isBookingIntent =
-      lower.includes('book') ||
-      lower.includes('appointment') ||
-      lower.includes('slot') ||
-      lower.includes('schedule') ||
-      lower.includes('timing') ||
-      lower.includes('kal') ||
-      lower.includes('time');
+    const asksPrice = /\b(price|pricing|cost|fee|rate|how much|kitna|qeemat|قیمت)\b/i.test(message);
+    const isBookingIntent = asksToBook(message);
 
     // Record engagement
     await recordDemoEngagement({

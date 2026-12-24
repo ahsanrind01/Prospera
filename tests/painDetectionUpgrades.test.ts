@@ -1,15 +1,10 @@
 import { strict as assert } from 'node:assert';
-import { clusterPainSignals } from '../lib/signals/signalClusters';
+import { clusterPainSignals, scoreSignals } from '../lib/signals/signalClusters';
 import { freshnessForAgeDays, ageDaysFromTimestamp } from '../lib/signals/recency';
-import { gradeResponsiveness } from '../lib/signals/socialIntentSignals';
-import { evaluateGates, scoreSignals } from '../lib/signals/moneyPainGates';
-import { EnrichmentOutput, HarvestedSignal, RawLeadData, SignalHarvestOutput } from '../src/types';
+import { HarvestedSignal } from '../src/types';
 
 function pain(type: string, weight: number, extra: Partial<HarvestedSignal> = {}): HarvestedSignal {
   return { kind: 'pain', type, strength: 'strong', weight, detail: type, source: 'local_html', observedAt: new Date().toISOString(), corroborated: false, ...extra } as HarvestedSignal;
-}
-function money(type: string, weight: number, extra: Partial<HarvestedSignal> = {}): HarvestedSignal {
-  return { kind: 'money', type, strength: 'strong', weight, detail: type, source: 'local_html', observedAt: new Date().toISOString(), corroborated: true, ...extra } as HarvestedSignal;
 }
 
 export async function testPainDetectionUpgrades() {
@@ -59,50 +54,6 @@ export async function testPainDetectionUpgrades() {
     assert.equal(fresh, 40);
     assert.equal(stale, 16, 'stale evidence decays: 40 * 0.4');
     assert.ok(ageDaysFromTimestamp('2 years ago')! > 700);
-  }
-
-  // R5/W6 — strong pain cannot bypass the money gate without demand proof.
-  {
-    const enrichment = { websiteExistenceStatus: 'exists' } as EnrichmentOutput;
-    const raw = { name: 'X', category: 'Dentist' } as RawLeadData;
-    const harvest = {} as SignalHarvestOutput;
-
-    // Broken path (weight 45) but NO money evidence → money gate must NOT pass.
-    const noDemand = evaluateGates({
-      mode: 'website',
-      signals: [pain('booking_path_broken', 45)],
-      harvest, enrichment, raw, estimatedDealValue: 5000, placeBusinessStatus: 'OPERATIONAL',
-    });
-    const moneyGateNoDemand = noDemand.gateResults.find((g) => g.gate === 'money');
-    assert.equal(moneyGateNoDemand?.passed, false, 'strong pain alone (no demand proof) must not pass money gate');
-
-    // Same broken path WITH a demand-proof money signal → override allowed.
-    const withDemand = evaluateGates({
-      mode: 'website',
-      signals: [pain('no_online_booking_appointment_trade', 40), money('high_review_volume', 40)],
-      harvest, enrichment, raw, estimatedDealValue: 5000, placeBusinessStatus: 'OPERATIONAL',
-    });
-    const moneyGateWithDemand = withDemand.gateResults.find((g) => g.gate === 'money');
-    assert.equal(moneyGateWithDemand?.passed, true, 'strong pain + demand proof passes money gate');
-
-    // ads_to_weak_landing is itself demand-proof → override allowed with no other money.
-    const adLeak = evaluateGates({
-      mode: 'website',
-      signals: [pain('ads_to_weak_landing', 40)],
-      harvest, enrichment, raw, estimatedDealValue: 5000, placeBusinessStatus: 'OPERATIONAL',
-    });
-    const moneyGateAdLeak = adLeak.gateResults.find((g) => g.gate === 'money');
-    assert.equal(moneyGateAdLeak?.passed, true, 'ads_to_weak_landing is self-demand-proof');
-  }
-
-  // The reply time that a Facebook page shows.
-  {
-    assert.equal(gradeResponsiveness('Typically replies within a day', true), 'fast');
-    assert.equal(gradeResponsiveness('Usually responds in a few days', true), 'slow');
-    assert.equal(gradeResponsiveness(null, false), 'absent');
-
-    assert.equal(gradeResponsiveness('Typically replies within minutes', true), 'instant');
-    assert.equal(gradeResponsiveness('Typically replies within an hour', true), 'fast');
   }
 
   console.log('  painDetectionUpgrades: all assertions passed');

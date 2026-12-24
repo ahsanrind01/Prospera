@@ -58,27 +58,23 @@ export function getServiceStatus(): { services: ServiceGroup[]; warnings: string
     }),
   }));
 
-  const screenshots: ServiceStep[] = [
-    localBrowserInstalled() ? { name: 'Built-in browser', state: 'ready', detail: 'free' } : { name: 'Built-in browser', state: 'not_installed', detail: null },
-     step('Browserless', 'browserless'),
-  ];
-  if ((process.env.SCREENSHOT_PROVIDER || '').toLowerCase() === 'browserless') screenshots.reverse();
+  const browser: ServiceStep = localBrowserInstalled() ? { name: 'Built-in browser', state: 'ready', detail: 'free' } : { name: 'Built-in browser', state: 'not_installed', detail: null };
 
   const services: ServiceGroup[] = [
     ...aiGroups,
     { job: 'Finding businesses', steps: [{ name: 'Apify Google Maps', state: getApifyAccountTokens().length ? 'ready' : 'not_set', detail: null }, step('Tavily', 'tavily'), step('Firecrawl', 'firecrawl'), step('SerpAPI', 'serpapi'), step('DuckDuckGo', 'duckduckgo')] },
     { job: 'Looking up one business', steps: [step('SerpAPI', 'serpapi'), step('Firecrawl', 'firecrawl'), step('Tavily', 'tavily'), step('DuckDuckGo', 'duckduckgo')] },
+    { job: 'Reading a website', steps: [browser, { name: 'Plain request', state: 'ready', detail: 'free' }, step('Firecrawl', 'firecrawl')] },
     { job: 'Finding an email', steps: [{ name: 'Their website', state: 'ready', detail: 'free' }, { name: 'Web search', state: 'ready', detail: 'one search per lead' }, step('Hunter', 'hunter')] },
     { job: 'Checking an email', steps: [{ name: 'Mail server test', state: 'ready', detail: 'free' }, step('QuickEmailVerification', 'quickemailverification'), step('ZeroBounce', 'zerobounce')] },
     { job: 'Checking a phone number', steps: [{ name: 'Built-in number plan', state: 'ready', detail: 'free' }] },
-    { job: 'Website screenshots', steps: screenshots },
     { job: 'Website speed', steps: [step('Google PageSpeed', 'pagespeed')] },
     { job: 'Open or closed', steps: [step('Google Places', 'places')] },
   ];
 
   const warnings: string[] = [];
   if (!localBrowserInstalled()) {
-    warnings.push('The built-in browser is not installed, so live form checks and free screenshots do not run. On the server, run: npx playwright install chromium');
+    warnings.push('The built-in browser is not installed, so forms are not tried out and websites that need a browser are not read. On the server, run: npx playwright install chromium');
   }
   const smart = process.env.MODEL_SMART?.trim();
   if (smart && limitsForModel(smart).rpd <= 50) {
@@ -88,9 +84,6 @@ export function getServiceStatus(): { services: ServiceGroup[]; warnings: string
   const volumeRpm = limitsForModel(getModelChain('CHEAP')[0].model).rpm;
   if (rpmCeiling > 0 && rpmCeiling <= volumeRpm) {
     warnings.push(`GEMINI_RPM_LIMIT=${rpmCeiling} slows every model down. Each model now has its own limit, so this line can be removed from .env.`);
-  }
-  if (process.env.APIFY_META_ADS_ENABLED === 'true' && !process.env.APIFY_META_ADS_ACTOR_ID?.trim()) {
-    warnings.push('Meta ads lookup is on, but APIFY_META_ADS_ACTOR_ID is empty, so it never runs.');
   }
   if (configuredKey(process.env.LOBSTR_API_KEY) && !Object.keys(process.env).some((key) => /^LOBSTR_\w+_SQUID_ID$/.test(key) && process.env[key]?.trim())) {
     warnings.push('LOBSTR_API_KEY is set, but no LOBSTR_…_SQUID_ID is, so Lobstr never runs.');

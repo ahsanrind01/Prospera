@@ -67,14 +67,11 @@ const PROVIDER_LABELS: Record<string, { label: string; description: string }> = 
   zerobounce: { label: 'ZeroBounce', description: 'Checks if an email address works' },
   lobstr: { label: 'Lobstr', description: 'Reads social pages' },
   places: { label: 'Google Places', description: 'Google Maps details' },
-  browserless: { label: 'Browserless', description: 'Takes pictures of websites' },
 };
 
 const BUCKET_DESCRIPTIONS: Record<string, string> = {
   maps_discovery: 'Finding businesses on Google Maps',
-  meta_ads: 'Checking Facebook and Instagram ads',
   review_monitoring: 'Reading customer reviews',
-  experiment_sampling: 'Test searches',
 };
 
 export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOpen, onClose }) => {

@@ -117,7 +117,7 @@ async function research(raw: RawLeadData, context: ProcessContext, leadId: strin
   await db.appendTruthClaims(claims);
   await db.saveLeadSignals(leadId, runId, DEFAULT_MODE, harvest);
   await save('scored', {
-    raw, enrichment, signalHarvest: harvest, moneyScore: harvest.moneyScore, painScore: harvest.painScore, changeScore: harvest.changeScore,
+    raw, enrichment, signalHarvest: harvest, moneyScore: harvest.moneyScore, painScore: harvest.painScore,
     currentTrigger: harvest.signals.find((signal) => signal.kind === 'change')?.detail || null,
     decisionSummary: buildDecisionSummary(decision, raw, harvest), ...decisionFields(decision),
   });
@@ -246,7 +246,7 @@ export async function finishLead(lead: ResearchedLead, decision: LeadDecision | 
   const { raw, enrichment, harvest } = lead;
   const { say, move } = leadLog(lead.runId, lead.id, raw.name);
   const reject = async (reason: string): Promise<LeadResult> => {
-    await move('rejected', { raw, disposition: 'reject', priority: 'REJECT', rejectedAt: new Date().toISOString(), rejectionReason: reason, errorMessage: reason });
+    await move('rejected', { raw, disposition: 'reject', priority: 'REJECT', rejectedAt: new Date().toISOString(), errorMessage: reason });
     say('human_gate', 'info', `Rejected "${raw.name}". ${reason}`);
     return 'rejected';
   };

@@ -1,12 +1,12 @@
 import fs from 'node:fs';
-import path from 'node:path';
+import { dataFile } from '../core/dataFile';
 import { logger } from '../core/logger';
 
-export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'quickemailverification' | 'zerobounce' | 'lobstr' | 'places' | 'pagespeed' | 'browserless';
+export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'quickemailverification' | 'zerobounce' | 'lobstr' | 'places' | 'pagespeed';
 
 type BudgetFile = Record<string, Partial<Record<MeteredProvider, number>>>;
 
-const FILE = path.join(process.cwd(), 'data', 'provider_budget.json');
+const budgetFile = () => dataFile('provider_budget.json');
 const reservations = new Map<string, { provider: MeteredProvider; units: number }>();
 
 function monthKey(): string {
@@ -19,7 +19,6 @@ function cap(provider: MeteredProvider): number {
     tavily: 1000,
     firecrawl: 1000,
     serpapi: 250,
-    browserless: 1000,
     hunter: 50,
     quickemailverification: 3000, // 100 free checks every day
     zerobounce: 100,
@@ -35,7 +34,7 @@ function cap(provider: MeteredProvider): number {
 
 function read(): BudgetFile {
   try {
-    return fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8')) || {} : {};
+    return fs.existsSync(budgetFile()) ? JSON.parse(fs.readFileSync(budgetFile(), 'utf8')) || {} : {};
   } catch (err: any) {
     logger.warn({ err: err?.message || String(err) }, '[ProviderBudget] Could not read budget file');
     return {};
@@ -44,8 +43,7 @@ function read(): BudgetFile {
 
 function write(data: BudgetFile): void {
   try {
-    fs.mkdirSync(path.dirname(FILE), { recursive: true });
-    fs.writeFileSync(FILE, JSON.stringify(data, null, 2), 'utf8');
+    fs.writeFileSync(budgetFile(), JSON.stringify(data, null, 2), 'utf8');
   } catch (err: any) {
     logger.error({ err: err?.message || String(err) }, '[ProviderBudget] Could not persist budget file');
   }
@@ -58,20 +56,11 @@ function isUsableToken(value: string | undefined): boolean {
 export function isProviderConfigured(provider: MeteredProvider): boolean {
   if (provider === 'tavily' && process.env.TAVILY_ENABLED === 'false') return false;
   if (provider === 'firecrawl' && process.env.FIRECRAWL_ENABLED === 'false') return false;
-  if (provider === 'browserless') {
-    const keys = [
-      'BROWSERLESS_API_KEY',
-      'BROWSERLESS_API_TOKEN',
-      ...Array.from({ length: 20 }, (_, i) => `BROWSERLESS_NAME${i + 1}_API_TOKEN`),
-      ...Array.from({ length: 20 }, (_, i) => `BROWSERLESS_API_KEY_${i + 1}`),
-    ];
-    return keys.some((k) => isUsableToken(process.env[k]));
-  }
 
   const has = (...names: string[]) => names.some((name) => isUsableToken(process.env[name]));
   if (provider === 'pagespeed') return has('PAGESPEED_API_KEY') || (process.env.PAGESPEED_INSIGHTS_ENABLED === 'true' && has('PAGESPEED_INSIGHTS_API_KEY'));
 
-  const envMap: Record<Exclude<MeteredProvider, 'browserless' | 'pagespeed'>, string[]> = {
+  const envMap: Record<Exclude<MeteredProvider, 'pagespeed'>, string[]> = {
     tavily: ['TAVILY_API_KEY'],
     firecrawl: ['FIRECRAWL_API_KEY'],
     serpapi: ['SERPAPI_KEY', 'SERPAPI_API_KEY'],
@@ -94,7 +83,6 @@ export function getProviderBudgetSnapshot(includeAll = false) {
     'tavily',
     'firecrawl',
     'serpapi',
-    'browserless',
     'pagespeed',
     'hunter',
     'quickemailverification',

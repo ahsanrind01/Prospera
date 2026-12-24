@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import path from 'node:path';
+import { dataFile } from './dataFile';
 import { logger } from './logger';
 
 /**
@@ -131,7 +131,6 @@ export class ModelQuotaManager {
   private readonly now: () => number;
   private readonly persist: boolean;
   private readonly limits?: Record<string, ModelLimits>;
-  private readonly file = path.join(process.cwd(), 'data', 'llm_quota.json');
   private windows = new Map<string, Array<{ at: number; tokens: number }>>();
   private state: PersistedState;
 
@@ -146,7 +145,7 @@ export class ModelQuotaManager {
     const empty = { day: pacificDay(this.now()), counts: {}, blocks: {} };
     if (!this.persist) return empty;
     try {
-      const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      const saved = JSON.parse(fs.readFileSync(dataFile('llm_quota.json'), 'utf8'));
       return saved?.day === empty.day ? { ...empty, ...saved } : empty;
     } catch {
       return empty;
@@ -156,10 +155,10 @@ export class ModelQuotaManager {
   private save(): void {
     if (!this.persist) return;
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const temporary = `${this.file}.${process.pid}.tmp`;
+      const file = dataFile('llm_quota.json');
+      const temporary = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(temporary, JSON.stringify(this.state), 'utf8');
-      fs.renameSync(temporary, this.file);
+      fs.renameSync(temporary, file);
     } catch (error) {
       logger.warn({ err: error instanceof Error ? error.message : String(error) }, '[ModelQuota] Could not save daily counts');
     }
