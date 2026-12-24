@@ -85,7 +85,9 @@ export async function testProofAndDemo() {
   // Who looked and stayed quiet for two days gets one more message. Who wrote to the demo or answered does not.
   const later = new Date(Date.now() + 49 * 60 * 60 * 1000);
   assert.deepEqual([(await rowOf(odd.id, later)).writeAgain, (await rowOf(lead.id, later)).writeAgain], [true, false]);
-  assert.deepEqual([await remindAboutVisitors(later), await remindAboutVisitors(later)], [1, 0], 'one reminder is enough');
+  // Other tests can leave visitors in the same database, so the list says how many there are.
+  const quiet = (await listLeadPages(later)).filter((page) => page.writeAgain).length;
+  assert.deepEqual([await remindAboutVisitors(later), await remindAboutVisitors(later)], [quiet, 0], 'one reminder is enough');
   await db.updateLead(odd.id, { status: 'not_interested' });
   assert.equal((await rowOf(odd.id, later)).writeAgain, false, 'a no is an answer');
 
