@@ -99,6 +99,13 @@
       "when": 1786814000000,
       "tag": "0013_decision_summary",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1786815000000,
+      "tag": "0014_run_minimum_score",
+      "breakpoints": true
     }
   ]
 }

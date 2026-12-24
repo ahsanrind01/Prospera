@@ -4,7 +4,6 @@ import {
   EnrichmentOutput,
   BuyerIntelligenceOutput,
   ScoringOutput,
-  ArbiterOutput,
   DraftingOutput,
   ManualOutreachAsset,
   OutreachBundle,
@@ -63,6 +62,7 @@ export const runs = pgTable('runs', {
   country: text('country').notNull().default(''),
   mode: text('mode').$type<LeadGenMode>().notNull().default('reviews'),
   limit: integer('limit').notNull().default(4),
+  minQualifyingScore: integer('min_qualifying_score'),
   status: text('status').notNull().default('running'),
   totalLeadsFound: integer('total_leads_found').notNull().default(0),
   leadsProcessed: integer('leads_processed').notNull().default(0),
@@ -110,7 +110,8 @@ export const leads = pgTable(
     visualAudit: jsonb('visual_audit').$type<VisualAuditOutput>(),
     buyerIntelligence: jsonb('buyer_intelligence').$type<BuyerIntelligenceOutput>(),
     scoring: jsonb('scoring').$type<ScoringOutput>(),
-    arbiter: jsonb('arbiter').$type<ArbiterOutput>(),
+    /** Not written any more. Older leads have the answer of a second AI check here. */
+    arbiter: jsonb('arbiter'),
     mode: text('mode').$type<LeadGenMode>(),
     moneyScore: integer('money_score'),
     painScore: integer('pain_score'),
@@ -310,6 +311,7 @@ export const outreachAttempts = pgTable('outreach_attempts', {
   createdAt: text('created_at').notNull(),
 });
 
+/** Filled by older versions. A check now compares with the lead itself. The table stays, because its rows must go when a lead goes. */
 export const temporalSnapshots = pgTable('temporal_snapshots', {
   id: text('id').primaryKey(),
   leadId: text('lead_id').notNull().references(() => leads.id),
@@ -339,6 +341,7 @@ export const temporalTriggers = pgTable('temporal_triggers', {
   index('temporal_triggers_identity_status_idx').on(table.identityId, table.status, table.detectedAt),
 ]);
 
+/** Filled by older versions. The reviews are stored with the lead. */
 export const reviewCache = pgTable('review_cache', {
   cacheKey: text('cache_key').primaryKey(),
   placeId: text('place_id'),

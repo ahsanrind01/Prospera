@@ -3,30 +3,17 @@ import { buildOutcomeCalibrationReport } from '../../server/services/calibration
 
 const pct = (n: number, d: number): number | null => d > 0 ? Number(((n / d) * 100).toFixed(2)) : null;
 
+/** How much of the scores and texts rests on stored facts. */
 export function buildEvidenceCoverageMetrics(leads: LeadRecord[]) {
   const scored = leads.filter((lead) => Boolean(lead.scoring));
-  const highImpactFields = ['commercialProblems', 'websiteOpportunity', 'strongestSalesAngle', 'likelyObjections', 'objectionResponses'];
-  const buyerFieldTotals = { fields: 0, linked: 0 };
-  for (const lead of scored) {
-    const ids = lead.buyerIntelligence?.claimEvidenceIds || {};
-    for (const field of highImpactFields) {
-      if (lead.buyerIntelligence && field in lead.buyerIntelligence) {
-        buyerFieldTotals.fields++;
-        if ((ids[field] || []).length > 0) buyerFieldTotals.linked++;
-      }
-    }
-  }
-  const outreachReady = leads.filter((lead) => Boolean(lead.draft));
-  const outreachLinked = outreachReady.filter((lead) => (lead.draft?.evidenceClaimIds || []).length > 0).length;
+  const parts = scored.flatMap((lead) => Object.values(lead.scoring?.breakdown || {}));
+  const partsWithFacts = parts.filter((part) => (part?.evidenceClaimIds || []).length > 0).length;
+  const drafts = leads.filter((lead) => Boolean(lead.draft));
+  const draftsWithFacts = drafts.filter((lead) => (lead.draft?.evidenceClaimIds || []).length > 0).length;
   return {
     scoredLeads: scored.length,
-    buyerHighImpactClaims: { total: buyerFieldTotals.fields, linked: buyerFieldTotals.linked, coverageRate: pct(buyerFieldTotals.linked, buyerFieldTotals.fields) },
-    outreachDrafts: { total: outreachReady.length, linked: outreachLinked, coverageRate: pct(outreachLinked, outreachReady.length) },
-    scoringDimensions: {
-      total: scored.length * 7,
-      linked: scored.reduce((sum, lead) => sum + Object.values(lead.scoring?.breakdown || {}).filter((dimension) => (dimension.evidenceClaimIds || []).length > 0).length, 0),
-      coverageRate: pct(scored.reduce((sum, lead) => sum + Object.values(lead.scoring?.breakdown || {}).filter((dimension) => (dimension.evidenceClaimIds || []).length > 0).length, 0), scored.length * 7),
-    },
+    outreachDrafts: { total: drafts.length, linked: draftsWithFacts, coverageRate: pct(draftsWithFacts, drafts.length) },
+    scoringDimensions: { total: parts.length, linked: partsWithFacts, coverageRate: pct(partsWithFacts, parts.length) },
   };
 }
 
@@ -52,14 +39,7 @@ export function buildHumanGateMetrics(leads: LeadRecord[]) {
   const reasons: Record<string, number> = {};
   const add = (reason: string) => { reasons[reason] = (reasons[reason] || 0) + 1; };
   for (const lead of verification) {
-    const text = `${(lead.verificationReasons || []).join(' ')} ${lead.errorMessage || ''}`.toLowerCase();
-    let matched = false;
-    if (/stale|expired|freshness/.test(text)) { add('stale_evidence'); matched = true; }
-    if (/confidence|unsupported|evidence/.test(text)) { add('low_evidence_confidence'); matched = true; }
-    if (/duplicate|identity/.test(text) || lead.possibleDuplicateUnresolved) { add('duplicate_unresolved'); matched = true; }
-    if (/contact|email|phone|channel|reachable/.test(text)) { add('no_verified_contact'); matched = true; }
-    if (/prompt|instruction|untrusted|injection/.test(text)) { add('prompt_injection'); matched = true; }
-    if (!matched) add('other_verification');
+    add((lead.errorMessage || lead.verificationReasons?.at(-1) || 'No reason was saved.').replace(/^Companies House lists .+ as ([\w -]+)\..*$/, 'Companies House lists the company as $1.'));
   }
   return { processed: leads.length, verificationRequired: verification.length, rate: pct(verification.length, leads.length), reasons: Object.fromEntries(Object.entries(reasons).map(([reason, count]) => [reason, { count, rate: pct(count, leads.length) }])) };
 }

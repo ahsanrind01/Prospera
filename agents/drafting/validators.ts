@@ -1,73 +1,19 @@
-import { EnrichmentOutput, OutreachChannel, RawLeadData } from '../../src/types';
-import { PRIMARY_PRODUCT } from '../../lib/leadEngine/leadGenModes';
-
-export function buildEvidenceCorpus(lead: RawLeadData, enrichment: EnrichmentOutput): string {
-  return [
-    lead.name,
-    lead.category,
-    lead.website,
-    ...(enrichment.signals || []),
-    ...(enrichment.commercialGaps || []),
-    ...(enrichment.conversionGaps || []),
-    ...(enrichment.technicalGaps || []),
-    ...(enrichment.trustGaps || []),
-    ...(enrichment.seoGaps || []),
-    enrichment.summary,
-    enrichment.websiteOpportunitySummary,
-    ...(lead.competitiveContext?.comparisonEvidence || []),
-    ...(enrichment.evidence || []).flatMap((item) => [item.claim, item.evidence]),
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
-}
-
+/**
+ * Checks on a message before the user sees it. A cold email is only worth
+ * sending when every fact in it is true, so anything that is not in the facts
+ * of the lead stops the text.
+ */
 export function normalizeWords(value: string): string[] {
   return value.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((word) => word.length > 2);
 }
 
 export function wordCount(value: string): number {
-  return normalizeWords(value).length;
-}
-
-export function compressDraftMessage(message: string, maxWords: number): string {
-  let compressed = message.trim().replace(/\s+/g, ' ');
-  const fillerPatterns = [
-    /I just wanted to reach out to you about/gi,
-    /I wanted to reach out to you about/gi,
-    /at this point in time/gi,
-    /in order to/gi,
-    /if you are interested in hearing more/gi,
-    /please feel free to/gi,
-  ];
-  for (const pattern of fillerPatterns) compressed = compressed.replace(pattern, (match) => match.includes('reach out') ? 'About' : '');
-  compressed = compressed.replace(/\s+([,.!?])/g, '$1').replace(/\s{2,}/g, ' ').trim();
-  if (wordCount(compressed) <= maxWords) return compressed;
-
-  const sentences = compressed.match(/[^.!?]+[.!?]*/g)?.map((sentence) => sentence.trim()).filter(Boolean) || [compressed];
-  while (sentences.length > 1 && wordCount(sentences.join(' ')) > maxWords) sentences.pop();
-  compressed = sentences.join(' ').trim();
-  if (wordCount(compressed) <= maxWords) return compressed;
-  const words = compressed.split(/\s+/).slice(0, maxWords);
-  return `${words.join(' ').replace(/[,:;]$/, '')}.`;
+  return value.trim().split(/\s+/).filter(Boolean).length;
 }
 
 export function meaningfulOverlap(left: string, right: string): number {
   const rightWords = new Set(normalizeWords(right));
-  return normalizeWords(left).filter((word) => rightWords.has(word)).length;
-}
-
-export function isSpecificFinding(message: string, enrichment: EnrichmentOutput): boolean {
-  const findings = [
-    ...(enrichment.signals || []),
-    ...(enrichment.commercialGaps || []),
-    ...(enrichment.conversionGaps || []),
-    ...(enrichment.technicalGaps || []),
-    ...(enrichment.trustGaps || []),
-    ...(enrichment.seoGaps || []),
-    ...(enrichment.evidence || []).map((item) => item.claim),
-  ].filter(Boolean);
-  return findings.some((finding) => meaningfulOverlap(message, finding) >= 2);
+  return new Set(normalizeWords(left).filter((word) => rightWords.has(word))).size;
 }
 
 export function containsUnsupportedClaim(message: string, evidenceCorpus: string): boolean {
@@ -87,78 +33,46 @@ export function containsUnsupportedClaim(message: string, evidenceCorpus: string
   return false;
 }
 
-export function hasVerifiedInquiryDefect(enrichment: EnrichmentOutput): boolean {
-  const audit = enrichment.inquiryPathAudit;
-  return Boolean(
-    enrichment.websiteExistenceStatus === 'none' ||
-    (audit?.safeToClaimFailure && ['broken'].includes(audit.bookingStatus)) ||
-    (audit?.safeToClaimFailure && ['broken'].includes(audit.formStatus)) ||
-    (audit?.safeToClaimFailure && ['broken'].includes(audit.quoteStatus)) ||
-    enrichment.digitalPainOpportunity?.corroborated === true
-  );
-}
-
-export function evidenceFinding(enrichment: EnrichmentOutput, touch: number): string {
-  const findings = [
-    ...(enrichment.signals || []),
-    ...(enrichment.commercialGaps || []),
-    ...(enrichment.conversionGaps || []),
-    ...(enrichment.technicalGaps || []),
-    ...(enrichment.trustGaps || []),
-    ...(enrichment.seoGaps || []),
-  ].filter(Boolean);
-  return findings[Math.min(Math.max(touch - 1, 0), Math.max(findings.length - 1, 0))] ||
-    enrichment.websiteOpportunitySummary || 'your current online customer journey';
-}
-
-export function evidenceBoundFallback(lead: RawLeadData, enrichment: EnrichmentOutput, channel: OutreachChannel, touch: number): string {
-  const finding = evidenceFinding(enrichment, touch);
-  const prefix = 'Hi';
-  const verifiedDefect = hasVerifiedInquiryDefect(enrichment);
-  if (touch === 1) {
-    return verifiedDefect
-      ? `${prefix} ${lead.name} team,\n\nI noticed ${finding.toLowerCase().replace(/[.!?]+$/, '')}. We can share a concise recovery option for that observed enquiry path. Worth a look?\n\nTeam Prospera`
-      : `${prefix} ${lead.name} team,\n\nI reviewed your public customer journey and found a few items that need validation before making recommendations. Would a short, no-obligation evidence summary be useful?\n\nTeam Prospera`;
-  }
-  if (touch === 2) {
-    return verifiedDefect
-      ? `${prefix} ${lead.name} team,\n\nOne practical angle from the audit: ${finding.toLowerCase().replace(/[.!?]+$/, '')}. We can map a simple recovery path without changing your current operations. Worth sending over?\n\nTeam Prospera`
-      : `${prefix} ${lead.name} team,\n\nWe only recommend changes after confirming the route customers actually use. If helpful, I can send the short validation checklist we use.\n\nTeam Prospera`;
-  }
-  return `${prefix} ${lead.name} team,\n\nI’ll close the loop for now. If ${PRIMARY_PRODUCT.toLowerCase()} becomes useful later, you’re welcome to reply here.\n\nTeam Prospera`;
-}
-
 export function hasGenericSpamLanguage(message: string): boolean {
-  return /\b(?:hope this email finds you well|i came across your business|i wanted to reach out|just following up|just checking in|revolutionize your business|take your business to the next level|unlock your potential|game[- ]changing|quick question)\b/i.test(message);
+  return /\b(?:hope this email finds you well|hope you(?:'re| are) (?:well|having)|i came across your business|i wanted to reach out|just following up|just checking in|revolutioni[sz]e your business|take your business to the next level|unlock your potential|game[- ]changing|quick question|streamline|leverage|synerg\w+|cutting[- ]edge|world[- ]class)\b/i.test(message);
 }
 
-export function validSubject(subject: string | null, channel: OutreachChannel): boolean {
-  if (channel === 'whatsapp') return subject === null;
-  return Boolean(subject && wordCount(subject) > 0 && wordCount(subject) < 7 && !hasGenericSpamLanguage(subject));
+const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const QUOTE = /["“]([^"“”]{8,})["”]/g;
+
+/** Words with a capital letter inside a sentence: names of people, places, months and brands. */
+function namesIn(text: string): string[] {
+  return [...text.matchAll(/(?<=[a-z0-9,;:)]\s)(?!I\b)\p{Lu}[\p{L}'-]*/gu)].map((match) => match[0].replace(/'s$/, ''));
 }
 
-export function validTouch(
-  touch: any,
-  channel: OutreachChannel,
-  enrichment: EnrichmentOutput,
-  evidenceCorpus: string,
-  maxWords: number,
-  requireFinding: boolean
-): boolean {
-  if (!touch || typeof touch.message !== 'string' || wordCount(touch.message) > maxWords) return false;
-  if (!validSubject(channel === 'whatsapp' ? null : (touch.subject || null), channel)) return false;
-  if (hasGenericSpamLanguage(touch.message) || containsUnsupportedClaim(touch.message, evidenceCorpus)) return false;
-  if (requireFinding && !isSpecificFinding(touch.message, enrichment)) return false;
-  return true;
-}
+/**
+ * Everything that is wrong with one message, in words that the model can act
+ * on. `facts` is all that we know, `mention` the fact that it must be about.
+ */
+export function messageFaults(message: string, check: { facts: string; mention?: string | null; maxWords: number }): string[] {
+  const faults: string[] = [];
+  const facts = ` ${plain(check.facts)} `;
+  const words = wordCount(message);
+  if (words < 8) faults.push('The message is empty or far too short.');
+  if (words > check.maxWords) faults.push(`The message has ${words} words. The limit is ${check.maxWords}.`);
+  if (hasGenericSpamLanguage(message)) faults.push('It uses a phrase from mass emails.');
+  if (/https?:|www\./i.test(message)) faults.push('It holds a link. Links are added later.');
+  if (!message.trim().split(/\n+/).pop()!.includes('?')) faults.push('It must end with one easy question.');
 
-export function validateDraftModelResult(result: any): void {
-  if (!result || typeof result !== 'object') {
-    throw new Error('Drafting model returned a non-object result');
+  // A quote is checked word for word, so a number or a strong word inside it is the customer's, not ours.
+  let own = message;
+  for (const [whole, quote] of message.matchAll(QUOTE)) {
+    if (facts.includes(` ${plain(quote)} `)) own = own.replace(whole, ' ');
+    else faults.push(`The quote "${quote.slice(0, 60)}" is not word for word.`);
   }
-  const sequence = result.sequence;
-  const hasSequence = sequence && typeof sequence === 'object';
-  if (!hasSequence) {
-    throw new Error('Drafting model returned no complete 4-touch sequence');
+  const unknown = [...new Set([...(own.match(/\d+(?:[.,]\d+)?/g) || []), ...namesIn(own)])].filter((item) => !facts.includes(` ${plain(item)} `));
+  if (unknown.length) faults.push(`These are not in the facts: ${unknown.join(', ')}.`);
+  if (containsUnsupportedClaim(own, check.facts.toLowerCase())) faults.push('It makes a claim or a promise that is not in the facts.');
+
+  if (check.mention) {
+    const quoted = check.mention.match(/"([^"]+)"/)?.[1];
+    const said = quoted ? ` ${plain(message)} `.includes(` ${plain(quoted)} `) : meaningfulOverlap(message, check.mention) >= Math.min(3, normalizeWords(check.mention).length);
+    if (!said) faults.push(`It does not say the main fact: ${check.mention}`);
   }
+  return faults;
 }

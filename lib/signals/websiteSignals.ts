@@ -28,10 +28,12 @@ export function detectWebsiteSignals(enrichment: EnrichmentOutput, raw: RawLeadD
   // Pain: a customer who wants to buy has no working way in.
   const paths = enrichment.inquiryPathAudit;
   const proof = (paths?.failureReasons || []).slice(0, 2).join(' ');
-  if (enrichment.hasWebsite === false || enrichment.websiteExistenceStatus === 'none') {
+  if (enrichment.possibleWebsite) {
+    // A site with this name exists. Until we know whose it is, "no website" could be false.
+  } else if (enrichment.hasWebsite === false || enrichment.websiteExistenceStatus === 'none') {
     add('pain', 'no_website_or_dead', 'strong', 30, 'The business profile lists no website.');
   } else if (enrichment.unreadReason === 'gone' || enrichment.websiteExistenceStatus === 'suspicious_domain') {
-    add('pain', 'no_website_or_dead', 'strong', 45, `The business profile sends customers to ${raw.website}, but no website is there.`);
+    add('pain', 'no_website_or_dead', 'strong', 45, `The business profile sends customers to ${raw.website}, but no website is there.`, { gone: true });
   }
   if (paths?.bookingStatus === 'broken') add('pain', 'booking_path_broken', 'strong', 45, `The booking link on the site does not work. ${proof}`.trim());
   if (paths?.formStatus === 'broken') add('pain', 'inquiry_form_broken', 'strong', 45, `The contact page that the site links to does not work. ${proof}`.trim());
@@ -43,7 +45,7 @@ export function detectWebsiteSignals(enrichment: EnrichmentOutput, raw: RawLeadD
   return signals;
 }
 
-const PAID_TRAFFIC = new Set(['google_ads_active', 'google_ads_pixel', 'meta_pixel', 'tiktok_pixel', 'meta_active_ads', 'meta_sustained_ads']);
+const PAID_TRAFFIC = new Set(['google_ads_active', 'google_ads_pixel', 'meta_pixel', 'tiktok_pixel']);
 
 /**
  * The business pays for visitors who then meet a broken or missing contact path,
@@ -63,7 +65,7 @@ export function detectAdsToWeakLanding(signals: HarvestedSignal[], enrichment: E
   return {
     kind: 'pain', type: 'ads_to_weak_landing', strength: weight >= 40 ? 'strong' : 'medium', weight,
     detail: `The business advertises, but ${problem}.`,
-    value: { paidTraffic: paid.map((signal) => signal.type), pageSpeedScore: speed ?? null },
+    value: { paidTraffic: paid.map((signal) => signal.type), pageSpeedScore: speed ?? null, problem },
     source: 'local_html', sourceUrl: websiteUrl, observedAt: new Date().toISOString(), corroborated: true,
   };
 }

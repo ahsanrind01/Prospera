@@ -81,11 +81,11 @@ export async function recomputeCalibration(options: RecomputeCalibrationOptions 
   for (const lead of windowLeads) {
     const outcome = lead.salesOutcome?.status;
     const mode = (lead.mode as string) || 'website';
-    const tier = lead.offerAssessment?.offerTier || 'Tier B';
     const category = lead.raw.category || 'General';
 
     recordStat('mode', mode, outcome);
-    recordStat('offer_tier', tier, outcome);
+    // Only leads of older versions have an offer of their own.
+    if (lead.offerAssessment?.offerTier) recordStat('offer_tier', lead.offerAssessment.offerTier, outcome);
     recordStat('category', category, outcome);
 
     // Record signals
@@ -96,8 +96,8 @@ export async function recomputeCalibration(options: RecomputeCalibrationOptions 
     }
 
     // Compute MAE on won leads
-    if (outcome === 'won') {
-      const estimatedValue = lead.offerAssessment?.estimatedDealValue || 700;
+    const estimatedValue = lead.offerAssessment?.estimatedDealValue;
+    if (outcome === 'won' && estimatedValue) {
       const clientMatch = activeClients.find((c) => c.sourceLeadId === lead.id);
       const actualAnnualValue = clientMatch?.monthlyFee ? clientMatch.monthlyFee * 12 : estimatedValue;
 

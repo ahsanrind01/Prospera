@@ -37,15 +37,26 @@ export function freshnessForAgeDays(
   return Math.max(floor, 1 - decayProgress * (1 - floor));
 }
 
-/** Parses Google-style absolute or relative review timestamps into age in days. */
-export function ageDaysFromTimestamp(value?: string | null): number | null {
-  if (!value) return null;
-  const normalized = value.trim().replace(/^(edited|updated)\s+/i, '');
-  const absolute = Date.parse(normalized);
-  if (Number.isFinite(absolute)) return Math.max(0, Math.floor((Date.now() - absolute) / 86400000));
-  const relative = normalized.toLowerCase().match(/^(\d+|a|an)\s+(year|month|week|day|hour)s?\s+ago$/);
-  if (!relative) return null;
-  const amount = relative[1] === 'a' || relative[1] === 'an' ? 1 : Number(relative[1]);
-  const days: Record<string, number> = { year: 365, month: 30, week: 7, day: 1, hour: 1 / 24 };
-  return Math.max(0, Math.floor(amount * days[relative[2]]));
+const DAY = 86_400_000;
+const UNIT_DAYS: Record<string, number> = { year: 365, month: 30, week: 7, day: 1, hour: 1 / 24 };
+
+/**
+ * When a review was written, as a time stamp. A phrase like "2 weeks ago" was
+ * right on the day when it was read, so it counts from that day.
+ */
+export function writtenAt(value?: string | null, readAt?: string | null): number | null {
+  const text = (value || '').trim().replace(/^(?:edited|updated)\s+/i, '');
+  const phrase = text.match(/^(\d+|an?)\s+(year|month|week|day|hour)s?\s+ago$/i);
+  if (!phrase) {
+    const exact = Date.parse(text);
+    return Number.isFinite(exact) ? exact : null;
+  }
+  const read = Date.parse(readAt || '');
+  return (Number.isFinite(read) ? read : Date.now()) - (Number(phrase[1]) || 1) * UNIT_DAYS[phrase[2].toLowerCase()] * DAY;
+}
+
+/** How many days ago that was. */
+export function ageDaysFromTimestamp(value?: string | null, readAt?: string | null): number | null {
+  const time = writtenAt(value, readAt);
+  return time === null ? null : Math.max(0, Math.floor((Date.now() - time) / DAY));
 }

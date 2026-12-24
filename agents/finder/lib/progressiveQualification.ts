@@ -1,11 +1,7 @@
 import { canPursueLead } from '../../eligibility/lib/eligibilityPolicy';
 import { isNationalGeographyScope } from '../geography';
-import { isGovOrEnterprise } from '../../scoring/lib/scoringGuardrails';
 import {
   RawLeadData,
-  EnrichmentOutput,
-  ContactStrategyOutput,
-  ScoringOutput,
   CandidateYieldAssessment,
   YieldBand,
 } from '../../../src/types';
@@ -29,7 +25,6 @@ export function evaluateCandidateYield(
   // 1. Initial Commercial Eligibility Safety Gate
   const pursuit = canPursueLead(candidate);
   const isExcluded =
-    isGovOrEnterprise(candidate) ||
     pursuit.decision === 'suppress' ||
     candidate.commercialEligibility === 'excluded';
 
@@ -219,134 +214,4 @@ export function evaluateCandidateYield(
     expectedContactReadiness,
     priorityRank: finalYieldScore,
   };
-}
-
-/**
- * Deterministically decides whether to trigger deep, expensive Playwright + Vision LLM audit.
- * Avoids launching headless browsers or vision models for unambiguous, broken, or low-leverage sites.
- */
-export function shouldPerformDeepVisualAudit(
-  candidate: RawLeadData,
-  enrichment: EnrichmentOutput
-): boolean {
-  const renderedPageEvidence = Boolean(
-    enrichment.websiteCrawl?.pages?.some((page) => (page.contentLength || 0) > 0) ||
-    ((enrichment.websiteCrawl?.pagesInspected || 0) > 0 && enrichment.websiteCrawl?.status === 'partial')
-  );
-
-  // 1. Hard skips: must have a reachable website and no prompt injection
-  if (
-    !enrichment.hasWebsite ||
-    !candidate.website ||
-    (enrichment.websiteQuality === 'none' && !renderedPageEvidence) ||
-    (enrichment.websiteExistenceStatus === 'inaccessible' && !renderedPageEvidence) ||
-    enrichment.promptInjectionDetected
-  ) {
-    return false;
-  }
-
-  // 2. High-leverage / high-yield prospects
-  const yieldBand = candidate.yieldAssessment?.yieldBand;
-  if (yieldBand === 'high' || (candidate.prequalificationScore || 0) >= 60) {
-    return true;
-  }
-
-  // 3. Borderline/dated sites where visual proof differentiates opportunity
-  if (enrichment.websiteQuality === 'poor' || enrichment.websiteQuality === 'decent') {
-    return true;
-  }
-
-  // 4. Digital pain or conversion opportunity signals detected in text crawl
-  if (
-    enrichment.digitalPainOpportunity &&
-    enrichment.digitalPainOpportunity.score >= 40
-  ) {
-    return true;
-  }
-  if (enrichment.conversionOpportunities && enrichment.conversionOpportunities.length > 0) {
-    return true;
-  }
-
-  // 5. High-ticket vertical keywords where visual design drives customer booking
-  const highTicketKeywords = [
-    'dentist',
-    'dental',
-    'clinic',
-    'doctor',
-    'medspa',
-    'lawyer',
-    'attorney',
-    'legal',
-    'hvac',
-    'roofing',
-    'contractor',
-    'remodel',
-    'plumber',
-    'luxury',
-    'architect',
-  ];
-  const cat = (candidate.category || '').toLowerCase();
-  if (highTicketKeywords.some((kw) => cat.includes(kw))) {
-    return true;
-  }
-
-  return false;
-}
-
-/**
- * Independent deterministic verification gate before the LLM Drafting Agent runs.
- * Guarantees that only leads with actionable, verified contact routes and safe content proceed to drafting.
- */
-export function canDraftLead(
-  candidate: RawLeadData,
-  enrichment: EnrichmentOutput,
-  contactStrategy: ContactStrategyOutput,
-  scoring: ScoringOutput
-): { allowed: boolean; reason?: string } {
-  if (enrichment.promptInjectionDetected) {
-    return { allowed: false, reason: 'Prompt injection detected in crawled website content' };
-  }
-
-  if (candidate.categoryUnverified) {
-    return { allowed: false, reason: 'Business category remains unverified' };
-  }
-
-  if (candidate.verificationStatus === 'web_unverified' || candidate.verificationStatus === 'social_unverified') {
-    return { allowed: false, reason: 'Business identity remains unverified' };
-  }
-
-  if (contactStrategy.decision === 'avoid_outreach') {
-    return { allowed: false, reason: 'Contact strategy designated this lead as avoid_outreach' };
-  }
-
-  if (contactStrategy.decision === 'research_further') {
-    return { allowed: false, reason: 'Contact strategy requires further research before outreach' };
-  }
-
-  if (contactStrategy.decision === 'wait') {
-    return { allowed: false, reason: 'Contact strategy recommended waiting for later follow-up' };
-  }
-
-  if (scoring.priority === 'REJECT' || scoring.priority === 'P4') {
-    return { allowed: false, reason: `Scoring priority (${scoring.priority}) is below drafting threshold` };
-  }
-
-  // Route verification check
-  const channel = contactStrategy.recommendedChannel;
-  if (channel === 'email') {
-    const hasValidEmail =
-      ['present_unverified', 'syntactically_valid', 'provider_verified', 'operator_verified'].includes(candidate.contactVerification?.email || '') &&
-      Boolean(enrichment.detectedEmail || candidate.email);
-    if (!hasValidEmail) {
-      return { allowed: false, reason: 'Recommended email channel lacks an actionable email address' };
-    }
-  } else if (channel === 'whatsapp' || channel === 'phone') {
-    const hasValidPhone =
-      ['present_unverified', 'syntactically_valid', 'provider_verified', 'operator_verified'].includes(candidate.contactVerification?.phone || '') &&
-      Boolean(candidate.contactVerification?.phoneNormalized || candidate.phone);
-    if (!hasValidPhone) return { allowed: false, reason: 'Recommended phone/whatsapp channel lacks verified phone number' };
-    return { allowed: true };
-  }
-
-  return { allowed: true };
 }

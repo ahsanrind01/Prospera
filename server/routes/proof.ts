@@ -61,13 +61,13 @@ proofRouter.get('/proof/:slug', async (req: Request, res: Response) => {
 // ----------------------------------------------------------------------------
 
 proofRouter.post('/api/admin/proof/generate', async (req: Request, res: Response) => {
-  const { leadId, assetType, expiresInDays } = req.body;
+  const { leadId, expiresInDays } = req.body;
   if (!leadId) {
     return res.status(400).json({ error: 'leadId is required.' });
   }
 
   try {
-    const record = await renderProofAsset({ leadId, assetType, expiresInDays });
+    const record = await renderProofAsset({ leadId, expiresInDays });
     return res.status(201).json(record);
   } catch (err: any) {
     logger.error({ err: err.message, leadId }, 'Failed to generate proof asset');

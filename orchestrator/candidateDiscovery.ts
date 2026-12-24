@@ -3,7 +3,7 @@ import { db } from '../server/db/database';
 import { runFinderAgent, FinderLeadList } from '../agents/finder';
 import { beginAgentTelemetry, finishAgentTelemetry, runInAgentTelemetryContext } from '../lib/telemetry/agentTelemetry';
 import { logger } from '../lib/core/logger';
-import { buildCohortBenchmark } from '../lib/signals/cohortBenchmark';
+import { addGoogleReviews } from '../lib/reviews/googleReviews';
 import { evaluateCandidateYield } from '../agents/finder';
 import {
   LeadRecord,
@@ -12,7 +12,6 @@ import {
   RunRecord,
 } from '../src/types';
 import { emitTrace } from './telemetryEvents';
-import { collectInitialReviewEvidence, attachCompetitiveContext } from './helpers';
 import { checkCellEligibility } from '../lib/leadEngine/cellScheduler';
 import { isNationalGeographyScope } from '../agents/finder/geography';
 
@@ -21,7 +20,6 @@ export interface CandidateDiscoveryResult {
   skippedCount: number;
   uncertainDuplicateCount: number;
   finderResult: FinderLeadList;
-  cohortBenchmark: ReturnType<typeof buildCohortBenchmark>;
   isDemoMode: boolean;
   activeCandidates: RawLeadData[];
   nearMissCandidates: RawLeadData[];
@@ -334,19 +332,16 @@ export async function discoverAndQualifyCandidates(
     }
   }
 
-  const candidatesWithReviews = isResume
-    ? freshCandidates
-    : await collectInitialReviewEvidence(
-        freshCandidates,
-        (message, data) => emitTrace({ runId, agent: 'finder', status: 'info', message, data }),
-        { localRunId: runId, shouldCancel: async () => { await ensureActive(); return false; } }
-      );
+  if (!isResume) {
+    await addGoogleReviews(freshCandidates, 'lowest', { localRunId: runId, shouldCancel: () => db.isRunCancelled(runId) })
+      .then((count) => emitTrace({ runId, agent: 'finder', status: 'info', message: `Read ${count} customer reviews of ${freshCandidates.length} businesses.` }))
+      .catch((error: any) => emitTrace({ runId, agent: 'finder', status: 'info', message: `Could not read customer reviews: ${error?.message || error}. The search goes on without them.` }));
+  }
   await ensureActive();
-  const candidatesWithContext = attachCompetitiveContext(candidatesWithReviews, request.category, request.city);
 
   const evaluatedCandidates: RawLeadData[] = [];
   const suppressedCandidates: RawLeadData[] = [];
-  for (const lead of candidatesWithContext) {
+  for (const lead of freshCandidates) {
     lead.geographyScope = isNationalGeographyScope() ? 'national' : 'local';
     const yieldAssessment = evaluateCandidateYield(lead, { category: request.category, city: request.city });
     lead.yieldAssessment = yieldAssessment;
@@ -381,7 +376,6 @@ export async function discoverAndQualifyCandidates(
   const candidateProcessingList = [...activeCandidates, ...nearMissCandidates];
   freshCandidates.splice(0, freshCandidates.length, ...candidateProcessingList);
   const isDemoMode = freshCandidates.some((l) => l.isSynthetic);
-  const cohortBenchmark = buildCohortBenchmark(freshCandidates, request.category, request.city);
 
   await db.updateRun(runId, {
     totalLeadsFound: freshCandidates.length,
@@ -409,7 +403,6 @@ export async function discoverAndQualifyCandidates(
     skippedCount,
     uncertainDuplicateCount,
     finderResult,
-    cohortBenchmark,
     isDemoMode,
     activeCandidates,
     nearMissCandidates,

@@ -3,7 +3,9 @@ import { LLMClient } from '../../lib/core/llmClient';
 import { InboundReply, ReplyCategory } from '../../src/types';
 import { db } from '../../server/db/database';
 import { logger } from '../../lib/core/logger';
+import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
+import { markDoNotContact, suppressLead } from '../../server/services/outreach/suppressionAndOutcomeStore';
 
 /**
  * Reply Classifier & SLA Router Agent (§6.2, §16.2)
@@ -186,25 +188,18 @@ export async function processInboundReply(input: {
   let initialStatus: InboundReply['status'] = 'pending';
   let actionTaken: string | null = null;
 
-  // Execute immediate automated policies
+  // They said no: every way to reach them is blocked, and the lead leaves the follow-ups.
   if (classification.category === 'unsubscribe' || classification.category === 'hostile') {
     initialStatus = 'suppressed';
-    actionTaken = `Suppressed lead entity due to ${classification.category}`;
-    if (input.leadId) {
-      try {
-        const lead = await db.getLead(input.leadId);
-        const entityKey = lead?.raw?.website || lead?.placeId || input.senderContact || input.leadId;
-        if (entityKey) {
-          await db.setSuppression(entityKey, true, `Inbound reply: ${classification.category}`);
-        }
-        await db.updateLead(input.leadId, {
-          deliveryStatus: 'suppressed',
-          status: 'rejected',
-          rejectionReason: `Inbound reply classification: ${classification.category}`,
-        });
-      } catch (e: any) {
-        logger.error({ err: e?.message }, '[ReplyClassifier] Failed to suppress lead');
-      }
+    actionTaken = 'Added to the do-not-contact list. No more messages to this business.';
+    const reason = `They answered: ${classification.category === 'hostile' ? 'an angry no' : 'no more messages'}`;
+    if (input.senderContact?.includes('@')) await markDoNotContact({ email: input.senderContact, reason });
+    const lead = input.leadId ? await db.getLead(input.leadId) : null;
+    if (lead) {
+      await suppressLead(lead, reason);
+      const next = (['not_interested', 'rejected'] as const).find((status) => canTransitionLead(lead.status, status));
+      if (next) await db.transitionLeadStatus(lead.id, lead.status, next, { deliveryStatus: 'suppressed' }, 'inbound_reply');
+      else await db.updateLead(lead.id, { deliveryStatus: 'suppressed' });
     }
   } else if (classification.category === 'auto_reply' || classification.category === 'bounce_notification') {
     initialStatus = 'auto_handled';

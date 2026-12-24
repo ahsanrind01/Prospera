@@ -5,12 +5,19 @@ export interface FunnelLead {
   status: LeadStatus;
   raw: any;
   finalScore?: number;
+  disposition?: string | null;
   priority?: string;
   scoring?: { priority?: string };
   salesOutcome?: {
     revenueAmount?: number | null;
     revenueCurrency?: string | null;
   };
+}
+
+/** A lead worth contacting: hot or warm. Leads from before these labels count from a score of 60. */
+export function isGoodLead(lead: FunnelLead): boolean {
+  if (lead.raw?.commercialEligibility === 'excluded' || ['rejected', 'failed', 'verification_required'].includes(lead.status)) return false;
+  return lead.disposition ? ['hot', 'warm'].includes(lead.disposition) : (lead.finalScore ?? 0) >= 60;
 }
 
 export interface FunnelTransition {
@@ -57,11 +64,7 @@ export function calculateFunnelMetrics(
     allRuns.reduce((sum, run) => sum + (run.rawCandidatesDiscovered || 0), 0),
     allLeads.length,
   );
-  const qualified = allLeads.filter((lead) =>
-    (lead.finalScore ?? 0) >= 60 &&
-    lead.raw?.commercialEligibility !== 'excluded' &&
-    !['rejected', 'failed', 'verification_required'].includes(lead.status)
-  ).length;
+  const qualified = allLeads.filter(isGoodLead).length;
   const eligible = allLeads.filter((lead) => lead.raw?.commercialEligibility === 'eligible').length;
   const verified = allLeads.filter((lead) => lead.raw?.verificationStatus === 'directory_verified').length;
   const enriched = allLeads.filter((lead) => reached(lead, 'enriched')).length;

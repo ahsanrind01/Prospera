@@ -2,9 +2,9 @@ import type { ContactDiscoveryEvidence, ContactResearchRecord, EnrichmentOutput,
 import { meteredLookup, readAnswer } from '../../../lib/budget/meteredLookup';
 import { isProviderConfigured, MeteredProvider } from '../../../lib/budget/providerBudgetTracker';
 import { isOnBusinessDomain, isSideInbox, rankBusinessEmails } from '../../../lib/leadEngine/emailSanity';
+import { marketOf } from '../../../lib/leadEngine/permission';
 import { assessContactVerification } from '../../enrichment/lib/contactVerification';
 import { isOwnedBusinessWebsite } from '../../enrichment/lib/websiteUrl';
-import { bestContactRouteFor } from './bestContactRoute';
 import { contactResearchCacheKey, getCachedContactResearch, setCachedContactResearch } from './contactResearchCache';
 import { canCheckMailboxes, checkEmail, domainAcceptsMail, EmailStatus, isDeadAddress } from './emailCheck';
 import { findWebPresence } from './webPresence';
@@ -130,8 +130,7 @@ export async function researchContacts(
   }
 
   if (!settled() && domain && canCheckMailboxes()) {
-    const british = /\b(?:uk|gb|united kingdom|england|scotland|wales)\b/i.test(`${lead.country || ''} ${lead.address || ''}`);
-    for (const address of likelyInboxes(domain, enrichment.ownerName, british)) {
+    for (const address of likelyInboxes(domain, enrichment.ownerName, marketOf(lead) === 'GB')) {
       if (published.has(address)) continue;
       const status = await checkEmail(address, records, acceptsMail);
       if (status === 'valid') await consider(evidenceFor(address, 'prospera_inference', site!, site), status);
@@ -167,5 +166,4 @@ export function applyContactResearch(raw: RawLeadData, enrichment: EnrichmentOut
   } else if (isDeadAddress(found.emailStatus)) {
     raw.contactVerification.email = 'invalid';
   }
-  enrichment.bestContactRoute = bestContactRouteFor(raw, enrichment);
 }

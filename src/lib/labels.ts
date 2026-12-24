@@ -1,3 +1,5 @@
+import { emailRoute } from '../../lib/leadEngine/contactRoutes';
+import { MISSING_SENDER } from '../../lib/leadEngine/sender';
 import { signalLabel } from '../../lib/signals/signalList';
 import type { LeadRecord } from '../types';
 
@@ -20,16 +22,11 @@ const STATUS_LABELS: Record<string, string> = {
   found: 'Found',
   enriching: 'Checking website',
   enriched: 'Website checked',
-  intelligence_gathered: 'Business researched',
-  scoring: 'Scoring',
   scored: 'Scored',
-  arbitrating: 'Double-checking score',
-  arbitrated: 'Score double-checked',
   drafting: 'Writing draft',
-  drafted: 'Draft written',
   awaiting_approval: 'Waiting for your review',
-  qualified_no_contact: 'Good fit, no email found',
-  verification_required: 'Needs re-checking',
+  qualified_no_contact: 'Contact by hand',
+  verification_required: 'Waits for your answer',
   approved: 'Approved',
   sent: 'Marked as sent',
   contacted: 'Contacted',
@@ -57,15 +54,16 @@ export const priorityLabel = (priority?: string | null) => (priority ? PRIORITY_
 
 /** C1 is the best contact route and C5 the weakest; C0 means none was found. */
 const CONTACT_GRADES: Record<string, { label: string; detail: string }> = {
-  C1: { label: 'Named person, verified', detail: 'A named person with a verified address (C1, best)' },
-  C2: { label: 'Named person, likely', detail: 'A named person with a likely address (C2)' },
-  C3: { label: 'Shared inbox or form', detail: 'A shared inbox such as info@, or a verified form (C3)' },
-  C4: { label: 'Contact form only', detail: 'Only a contact or booking form was found (C4)' },
-  C5: { label: 'Phone or social only', detail: 'Only a phone number or social profile was found (C5)' },
-  C0: { label: 'No contact route', detail: 'No way to contact this business was found (C0)' },
+  C1: { label: 'Personal address, checked', detail: 'The email address of one person, and it was checked (C1, best)' },
+  C2: { label: 'Personal address', detail: 'The email address of one person, not checked yet (C2)' },
+  C3: { label: 'Shared inbox', detail: 'An inbox that several people read, such as info@ (C3)' },
+  C4: { label: 'Contact form only', detail: 'No email address, but a contact form (C4)' },
+  C5: { label: 'Phone or social only', detail: 'No email address, only a phone number or a social page (C5)' },
+  C0: { label: 'No contact found', detail: 'No way to contact this business was found (C0)' },
 };
 export const contactGrade = (grade?: string | null) =>
   (grade && CONTACT_GRADES[grade]) || { label: grade || 'Not checked', detail: 'Contact route not checked yet' };
+export const CONTACT_GRADE_OPTIONS = Object.entries(CONTACT_GRADES).map(([grade, { label }]) => ({ grade, label }));
 
 const DISPOSITION_LABELS: Record<string, string> = {
   hot: 'Hot',
@@ -75,15 +73,6 @@ const DISPOSITION_LABELS: Record<string, string> = {
 };
 export const dispositionLabel = (value?: string | null) =>
   value ? DISPOSITION_LABELS[value.toLowerCase()] || humanize(value) : 'Not decided';
-
-/** Quick first look at a business (listing, reviews, contact routes), made before the full score. */
-const FIRST_CHECK_LABELS: Record<string, string> = {
-  high: 'Strong',
-  medium: 'Fair',
-  near_miss: 'Weak',
-  unviable: 'Too weak',
-};
-export const firstCheckLabel = (band?: string | null) => (band ? FIRST_CHECK_LABELS[band] || humanize(band) : 'Not checked');
 
 const WEBSITE_LABELS: Record<string, string> = {
   none: 'No website',
@@ -99,12 +88,8 @@ const STEP_LABELS: Record<string, string> = {
   finder: 'Find businesses',
   enrichment: 'Check website',
   signal_harvest: 'Collect signals',
-  buyer_intelligence: 'Research business',
-  contact_strategy: 'Choose contact route',
-  email_search: 'Find email',
-  offer_strategy: 'Choose offer',
+  contact_strategy: 'Find address',
   scoring: 'Score',
-  arbiter: 'Double-check score',
   drafting: 'Write draft',
   human_gate: 'Your decisions',
 };
@@ -123,19 +108,45 @@ const CHANNEL_LABELS: Record<string, string> = {
 export const channelLabel = (channel?: string | null) =>
   channel ? CHANNEL_LABELS[channel.toLowerCase()] || humanize(channel) : 'None';
 
-/**
- * Mirrors the server's rule for approving a draft: it must be an email draft
- * and the lead needs an address that has not been marked invalid. Returns the
- * reason to show, or null when the lead can be approved.
- */
+/** Why the server would refuse to approve this text, or null when it can be approved. */
 export function approvalBlocker(lead: LeadRecord): string | null {
   if (lead.raw?.isSynthetic || lead.isSynthetic) return 'This is a sample lead, so it cannot be approved.';
   if (!lead.draft) return 'There is no draft to approve yet.';
   if (lead.draft.channel !== 'email') return `Only email drafts can be approved here. This one is for ${channelLabel(lead.draft.channel)}.`;
-  const email = lead.enrichment?.detectedEmail || lead.raw?.email || '';
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return 'No email address was found, so the draft cannot be approved.';
-  if (lead.raw?.contactVerification?.email === 'invalid') return 'The email address is not valid, so the draft cannot be approved.';
+  if (!emailRoute(lead.raw, lead.enrichment)) return 'There is no email address that works, so the draft cannot be approved.';
+  if (Object.values(lead.draft.sequence || {}).some((touch) => touch?.message.includes(MISSING_SENDER))) {
+    return `The text still says "${MISSING_SENDER}". Write your name there first.`;
+  }
   return null;
+}
+
+export type Tone = 'good' | 'info' | 'warn' | 'bad';
+
+/** Where the email address comes from. An address that the business publishes itself gets the most answers. */
+export function emailSource(lead: LeadRecord): { label: string; note: string; tone: Tone } | null {
+  const address = (lead.enrichment?.detectedEmail || lead.raw?.email)?.toLowerCase();
+  if (!address) return null;
+  if (lead.raw.contactVerification?.email === 'invalid') return { label: 'Dead address', note: 'The mail server says that this address does not exist.', tone: 'bad' };
+  // Older leads use other names for the same places.
+  const source: string | undefined = lead.enrichment?.contactDiscovery?.emails?.find((email) => email.value.toLowerCase() === address)?.source;
+  switch (source) {
+    case 'official_site': case 'json_ld': case 'link_hub': case 'prospera_deep_crawl':
+      return { label: 'From their website', note: 'The business publishes this address itself.', tone: 'good' };
+    case 'directory':
+      return { label: 'From their Google listing', note: 'The business publishes this address itself.', tone: 'good' };
+    case 'social_bio': case 'prospera_social_bio':
+      return { label: 'From their social page', note: 'It stands on their public social page.', tone: 'info' };
+    case 'web_search': case 'search':
+      return { label: 'Found online', note: 'It stands on another page about this business.', tone: 'info' };
+    case 'hunter':
+      return { label: 'From Hunter', note: 'Hunter lists this address for their website.', tone: 'info' };
+    case 'prospera_inference':
+      return { label: 'Guessed and checked', note: 'A usual inbox name that the email checker confirmed. The business does not publish it.', tone: 'warn' };
+    default:
+      return lead.raw.discoverySources?.includes('apify_contact_email')
+        ? { label: 'From their Google listing', note: 'The business publishes this address itself.', tone: 'good' }
+        : { label: 'Source not saved', note: 'We did not save where this address came from.', tone: 'info' };
+  }
 }
 
 /** Shows any stored value as readable text instead of raw JSON. */

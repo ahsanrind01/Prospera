@@ -52,10 +52,10 @@ const TABS: { view: OperatorView; label: string; Icon: React.ElementType; starts
   { view: 'proofs', label: 'Reports and demos', Icon: Sparkles },
 ];
 
-export const OperatorWorkspace: React.FC<{ initialView?: OperatorView; onOpenLead?: (leadId: string) => void }> = ({ initialView = 'replies', onOpenLead }) => {
+export const OperatorWorkspace: React.FC<{ onOpenLead?: (leadId: string) => void }> = ({ onOpenLead }) => {
   // The SLA queue is the operator home because it is the shortest path from
   // attention to revenue. The measured overview remains one click away.
-  const [currentView, setCurrentView] = useState<OperatorView>(initialView);
+  const [currentView, setCurrentView] = useState<OperatorView>('replies');
   const [clients, setClients] = useState<any[]>([]);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState<number>(0);

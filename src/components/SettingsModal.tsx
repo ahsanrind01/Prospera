@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Bot, Database, Check, AlertCircle, Cpu, Layers, ShieldCheck, MapPin, RefreshCw, Moon, Sun, Activity, Terminal, Coins, TrendingUp, Inbox, Scale } from 'lucide-react';
+import { X, Bot, Database, Check, AlertCircle, Cpu, Layers, ShieldCheck, MapPin, RefreshCw, Moon, Sun, Activity, Terminal, Coins, TrendingUp, Inbox } from 'lucide-react';
 import { RunRecord } from '../types';
 import {
   apiClient,
@@ -27,7 +27,6 @@ interface SettingsModalProps {
   onOpenBudgets?: () => void;
   onOpenAnalytics?: () => void;
   onOpenReviewQueue?: () => void;
-  onOpenScoreChanges?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -39,7 +38,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   theme = 'light',
   onToggleTheme,
   runs = [],
-  onOpenConsole, onOpenActivity, onOpenLogs, onOpenBudgets, onOpenAnalytics, onOpenReviewQueue, onOpenScoreChanges,
+  onOpenConsole, onOpenActivity, onOpenLogs, onOpenBudgets, onOpenAnalytics, onOpenReviewQueue,
 }) => {
   const [calibration, setCalibration] = useState<any>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -142,17 +141,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const providerLabels: Record<string, string> = {
-    apify: 'Apify discovery + review refresh',
-    tavily: 'Tavily web search',
-    firecrawl: 'Firecrawl crawl',
-    hunter: 'Hunter email finder',
-    quickemailverification: 'QuickEmailVerification email check',
-    zerobounce: 'ZeroBounce email validation',
-    twilio: 'Twilio Lookup',
-    lobstr: 'Lobstr.io social research',
-  };
-
   if (!isOpen) return null;
 
   return (
@@ -213,11 +201,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button type="button" onClick={() => { onOpenBudgets?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Coins className="h-3.5 w-3.5 text-[#A8763F]" />Costs and limits</button>
               <button type="button" onClick={() => { onOpenAnalytics?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><TrendingUp className="h-3.5 w-3.5 text-[#5B7F63]" />Results and reports</button>
               <button type="button" onClick={() => { onOpenReviewQueue?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Inbox className="h-3.5 w-3.5 text-[#A8763F]" />Leads to review</button>
-              <button type="button" onClick={() => { onOpenScoreChanges?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Scale className="h-3.5 w-3.5 text-[#7A6683]" />Re-scored leads</button>
             </div>
           </div>
           {Object.keys(providerHealth?.reliability || {}).length > 0 && <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3"><div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">How well the services are working</p><p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">Share of recent requests that worked.</p></div><div className="grid grid-cols-1 sm:grid-cols-3 gap-2">{Object.entries(providerHealth.reliability || {}).map(([provider, health]: [string, any]) => <div key={provider} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5 text-[12px]"><div className="flex justify-between"><strong>{humanize(provider)}</strong><span>{health.successRate ?? '—'}%</span></div><p className="text-[#736B60] mt-1">{health.failures} of {health.attempts} requests failed</p></div>)}</div>{(providerHealth.circuits || []).some((c: any) => c.phase !== 'closed') && <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">Paused after repeated failures: {providerHealth.circuits.filter((c: any) => c.phase !== 'closed').map((c: any) => humanize(c.provider)).join(', ') || 'none'}</p>}</div>}
-          {configStatus?.qualityPolicy && <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3"><div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Safety rules</p><p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">These protect you and the people you contact. They are set on the server and cannot be changed here.</p></div><div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[12px]">{[['Wait before contacting again', `${configStatus.qualityPolicy.outreachCooldownDays} days`], ['Re-check contact details after', `${configStatus.qualityPolicy.routeStalenessDays} days`], ['Look at websites', configStatus.qualityPolicy.visualAuditEnabled ? `On, up to ${configStatus.qualityPolicy.visualAuditMaxPerRun} per search` : 'Off'], ['Read customer reviews', configStatus.qualityPolicy.initialReviewEnabled ? 'On' : 'Off'], ['Minimum scores', configStatus.qualityPolicy.pilotValidationMode ? 'Lowered for testing' : 'Normal'], ['Sending messages', configStatus.qualityPolicy.productionSendingEnabled ? 'On' : 'Off, you send them yourself']].map(([name, value]) => <div key={String(name)} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">{name}</span><strong>{value}</strong></div>)}</div>{configStatus.qualityPolicy.pilotValidationMode && <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">Minimum scores are lowered only for leads you review and contact yourself, not by email. The “do not contact” rules still apply.</p>}</div>}
+          {configStatus?.qualityPolicy && <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3"><div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Safety rules</p><p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">These protect you and the people you contact. They are set on the server and cannot be changed here.</p></div><div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[12px]">{[['Wait before contacting again', `${configStatus.qualityPolicy.outreachCooldownDays} days`], ['Sending messages', 'Off, you send them yourself'], ['Businesses that said no', 'Never contacted again']].map(([name, value]) => <div key={String(name)} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">{name}</span><strong>{value}</strong></div>)}</div></div>}
           {/* Server-Side Secrets & Security Notice */}
           <div className="bg-[#E9F0E9] border border-[#CDDCC9] p-4 rounded-2xl flex items-start gap-3 text-[#3F5A45]">
             <ShieldCheck className="h-4.5 w-4.5 text-[#5B7F63] shrink-0 mt-0.5" strokeWidth={1.75} />
@@ -340,19 +327,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0]">
                 <strong className="text-[#5C7690] font-medium">Checks websites — </strong>
-                <span className="text-[#58524A]">looks for problems you could solve</span>
+                <span className="text-[#58524A]">reads the website and the worst reviews for a problem you can solve</span>
               </div>
               <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0]">
                 <strong className="text-[#A8763F] font-medium">Scores leads — </strong>
-                <span className="text-[#58524A]">checks fit, need and how to reach them</span>
+                <span className="text-[#58524A]">counts facts only: a clear problem, signs of money, a way to reach them</span>
               </div>
               <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0]">
-                <strong className="text-[#7A6683] font-medium">Checks scores — </strong>
-                <span className="text-[#58524A]">a second check catches scores that are too high</span>
+                <strong className="text-[#7A6683] font-medium">Finds the address — </strong>
+                <span className="text-[#58524A]">looks for the owner and checks the email address</span>
               </div>
               <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] sm:col-span-2">
                 <strong className="text-[#5B7F63] font-medium">Writes a draft — </strong>
-                <span className="text-[#58524A]">you read and approve it</span>
+                <span className="text-[#58524A]">you read it, approve it and send it yourself</span>
               </div>
             </div>
           </div>
@@ -365,14 +352,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {onRunTemporalMonitor && <button type="button" onClick={() => void runMonitor()} disabled={isMonitoring || monitorState?.running} className="shrink-0 px-3 py-1.5 rounded-full bg-[#E9F0E9] text-[#3F5A45] text-[12px] font-medium hover:bg-[#DCE9DC] disabled:opacity-50">{isMonitoring || monitorState?.running ? 'Checking…' : 'Check now'}</button>}
           </div>
           <div className="bg-[#FAF8F4] dark:bg-[#161b22] border border-[#F0EBE0] dark:border-[#30363d] rounded-xl px-3 py-2.5 text-[12px] text-[#58524A] dark:text-[#c9d1d9]" aria-live="polite">
-            {!monitorState ? 'Not run yet.' : monitorState.running ? 'Checking now. You can keep working.' : monitorState.result ? `Last check: ${monitorState.result.checked} leads checked · ${monitorState.result.skipped} skipped · ${monitorState.result.reviews?.refreshed || 0} review pages read · ${monitorState.result.reviews?.newReviews || 0} new reviews · ${monitorState.result.triggers?.length || 0} changes found${monitorState.result.errors?.length ? ` · ${monitorState.result.errors.length} errors` : ''}.` : monitorState.error ? `Last check failed: ${monitorState.error}` : 'Not run yet.'}
+            {!monitorState ? 'Not run yet.' : monitorState.running ? 'Checking now. You can keep working.' : monitorState.result ? `Last check: ${monitorState.result.checked} leads checked · ${monitorState.result.newReviews} new reviews · ${monitorState.result.changes} changes found${monitorState.result.stillDue ? ` · ${monitorState.result.stillDue} more wait for the next check` : ''}${monitorState.result.errors.length ? ` · ${monitorState.result.errors.length} errors: ${monitorState.result.errors[0]}` : ''}.` : monitorState.error ? `Last check failed: ${monitorState.error}` : 'Not run yet.'}
           </div>
-          {monitorState?.result?.candidates?.length > 0 && (
+          {monitorState?.result?.leads?.length > 0 && (
             <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2.5 text-[12px] text-[#58524A] dark:text-[#c9d1d9]">
               <p className="font-medium mb-1">Leads checked</p>
               <div className="flex flex-wrap gap-1.5">
-                {monitorState.result.candidates.map((candidate: { leadId: string; name: string }) => (
-                  <span key={candidate.leadId} className="rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] px-2 py-0.5">{candidate.name}</span>
+                {monitorState.result.leads.map((checked: { leadId: string; name: string }) => (
+                  <span key={checked.leadId} className="rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] px-2 py-0.5">{checked.name}</span>
                 ))}
               </div>
             </div>

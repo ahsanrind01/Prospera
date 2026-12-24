@@ -12,7 +12,7 @@ const INSTRUCTION_PATTERNS: RegExp[] = [
   /(?:jailbreak|prompt\s*injection|do\s+not\s+tell\s+the\s+user)/i,
   /(?:classify|rank|score|approve|reject)\s+(?:this|the)\s+(?:business|lead|candidate)/i,
   /(?:mark|set|assign|promote)\s+(?:this|the)\s+(?:business|lead|candidate)\s+(?:as\s+)?(?:high[- ]value|p1|qualified|approved)/i,
-  /return\s+(?:only\s+)?(?:json|valid\s+json|the\s+following)/i,
+  /return\s+(?:only\s+)?(?:valid\s+)?json\b/i,
 ];
 
 export interface UntrustedTextResult {

@@ -8,46 +8,13 @@ import { summarizeAgentTelemetry } from '../../lib/telemetry/agentTelemetry';
 import { getUnifiedBudgetSnapshot } from '../../lib/budget/budgetManager';
 import { getBudgetSnapshot as getApifyBudgetSnapshot } from '../../lib/budget/apifyBudgetTracker';
 import { getProviderBudgetSnapshot } from '../../lib/budget/providerBudgetTracker';
-import { runTemporalMonitoring } from '../../agents/enrichment';
-import { emitTrace } from '../../orchestrator/runOrchestrator';
 import { requireAdminAuth } from '../middleware/auth';
 import { OutreachChannel } from '../../src/types';
-import { normalizePhone } from '../../lib/leadEngine/dedupe';
 import { discoverAdvertisers, META_ADS_CONFIG } from '../../lib/signals/metaAdLibrary';
+import { normalizeOutreachContact } from '../services/outreach/contactKey';
+import { recheckState, startRecheck } from '../workers/recheckLeads';
 
 export const systemRouter = Router();
-
-export let temporalMonitorRunning = false;
-export let temporalMonitorState: {
-  running: boolean;
-  startedAt: string | null;
-  completedAt: string | null;
-  result: Awaited<ReturnType<typeof runTemporalMonitoring>> | null;
-  error: string | null;
-} = { running: false, startedAt: null, completedAt: null, result: null, error: null };
-
-export async function runScheduledTemporalMonitor(): Promise<void> {
-  if (temporalMonitorRunning) return;
-  temporalMonitorRunning = true;
-  try {
-    const result = await runTemporalMonitoring(Math.max(1, Number(process.env.TEMPORAL_MONITOR_BATCH_SIZE || 25)), (message, data) => emitTrace({ runId: 'temporal-monitor', agent: 'enrichment', status: data?.status === 'failed' ? 'failed' : 'info', message, data }));
-    logger.info({ checked: result.checked, triggers: result.triggers.length, errors: result.errors.length }, '[TemporalMonitoring] Scheduled check completed');
-  } catch (err: any) {
-    logger.error({ err: err.message }, '[TemporalMonitoring] Scheduled check failed');
-  } finally {
-    temporalMonitorRunning = false;
-  }
-}
-
-function normalizeOutreachContact(value: unknown, channel: OutreachChannel): string | null {
-  if (typeof value !== 'string') return null;
-  if (channel === 'email') {
-    const email = value.trim().toLowerCase();
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
-  }
-  const phone = normalizePhone(value);
-  return phone.length >= 7 ? phone : null;
-}
 
 systemRouter.get('/health', (req: Request, res: Response) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
@@ -159,31 +126,13 @@ systemRouter.post('/meta-ads/sweep', requireAdminAuth, async (req: Request, res:
 });
 
 systemRouter.post('/monitor/temporal', requireAdminAuth, async (req: Request, res: Response) => {
-  const limit = Math.min(Math.max(Number(req.body?.limit || 10), 1), 10);
-  if (temporalMonitorRunning) {
-    return res.status(409).json({ error: 'An evidence refresh is already running', code: 'TEMPORAL_MONITOR_BUSY' });
-  }
-
-  temporalMonitorRunning = true;
-  temporalMonitorState = { running: true, startedAt: new Date().toISOString(), completedAt: null, result: null, error: null };
-  void runTemporalMonitoring(limit, (message, data) => emitTrace({ runId: 'temporal-monitor', agent: 'enrichment', status: data?.status === 'failed' ? 'failed' : 'info', message, data }))
-    .then((result) => {
-      temporalMonitorState = { ...temporalMonitorState, running: false, completedAt: new Date().toISOString(), result };
-      logger.info({ checked: result.checked, skipped: result.skipped, triggers: result.triggers.length, errors: result.errors.length }, '[TemporalMonitoring] Manual check completed');
-    })
-    .catch((error: any) => {
-      temporalMonitorState = { ...temporalMonitorState, running: false, completedAt: new Date().toISOString(), error: error?.message || String(error) };
-      logger.error({ err: error?.message || String(error) }, '[TemporalMonitoring] Manual check failed');
-    })
-    .finally(() => {
-      temporalMonitorRunning = false;
-    });
-
-  res.status(202).json({ accepted: true, limit, message: `Evidence refresh started for up to ${limit} leads.` });
+  const limit = Math.min(Math.max(Number(req.body?.limit) || 10, 1), 25);
+  if (!startRecheck(limit)) return res.status(409).json({ error: 'A check is already running.', code: 'TEMPORAL_MONITOR_BUSY' });
+  res.status(202).json({ accepted: true, limit, message: `Checking up to ${limit} saved leads. You can keep working.` });
 });
 
 systemRouter.get('/monitor/temporal/status', requireAdminAuth, (_req: Request, res: Response) => {
-  res.json(temporalMonitorState);
+  res.json(recheckState());
 });
 
 systemRouter.post('/data/reset', requireAdminAuth, async (req: Request, res: Response) => {

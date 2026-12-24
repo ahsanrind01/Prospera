@@ -1,5 +1,5 @@
 import { logger } from '../../lib/core/logger';
-import { resumeInterruptedRuns } from '../../orchestrator/runOrchestrator';
+import { resumeInterruptedRuns } from '../../orchestrator/pipeline';
 import { db } from '../db/database';
 import { dispatchPendingReviewRequests } from '../services/reviews/reviewRequestEngine';
 import { startBookingSweeper, stopBookingSweeper } from '../services/booking/sweeper';
@@ -8,9 +8,7 @@ import { expireDemoAgents } from '../services/proof/demoAgentBuilder';
 import { expireProofAssets } from '../services/proof/proofAssetRenderer';
 import { queueUnansweredDemoFollowUps } from '../services/proof/demoEngagementSignals';
 import { recomputeCalibration } from '../services/calibration/recomputeCalibration';
-import { runScheduledTemporalMonitor } from '../routes/system';
-import { runScheduledReverification } from './reverification';
-import { closeSharedScreenshotBrowser } from '../../agents/visualAudit/screenshotCapturer';
+import { startRecheck } from './recheckLeads';
 
 let timers: NodeJS.Timeout[] = [];
 
@@ -21,12 +19,6 @@ export function startBackgroundJobs(): void {
   void db.pruneOperationalData().catch((err: any) => {
     logger.error({ err: err.message }, '[Database] Operational retention failed');
   });
-  if (process.env.VERIFICATION_RECHECK_RUN_ON_STARTUP === 'true') {
-    void runScheduledReverification().catch((err: any) => {
-      logger.error({ err: err?.message || String(err) }, '[Reverification] Startup verification retry failed');
-    });
-  }
-
   startBookingSweeper();
   startInboundQueueWorker();
 
@@ -54,19 +46,15 @@ export function startBackgroundJobs(): void {
   nightlyCalibrationTimer.unref?.();
   timers.push(nightlyCalibrationTimer);
 
-  const monitorIntervalHours = Math.max(1, Number(process.env.TEMPORAL_MONITOR_INTERVAL_HOURS || 6));
-  const temporalMonitorTimer = setInterval(() => { void runScheduledTemporalMonitor(); }, monitorIntervalHours * 60 * 60 * 1000);
-  temporalMonitorTimer.unref?.();
-  timers.push(temporalMonitorTimer);
-
-  const verificationIntervalHours = Math.max(1, Number(process.env.VERIFICATION_RECHECK_WORKER_INTERVAL_HOURS || 6));
-  const reverificationTimer = setInterval(() => {
-    void runScheduledReverification().catch((err: any) => {
-      logger.error({ err: err?.message || String(err) }, '[Reverification] Scheduled verification retry failed');
-    });
-  }, verificationIntervalHours * 60 * 60 * 1000);
-  reverificationTimer.unref?.();
-  timers.push(reverificationTimer);
+  const recheckHours = Math.max(1, Number(process.env.TEMPORAL_MONITOR_INTERVAL_HOURS) || 6);
+  const recheckLimit = Math.max(1, Number(process.env.TEMPORAL_MONITOR_BATCH_SIZE) || 25);
+  // Also soon after the start: an app that runs for two hours a day would never reach the timer.
+  const firstRecheck = setTimeout(() => { startRecheck(recheckLimit); }, 3 * 60 * 1000);
+  const recheckTimer = setInterval(() => { startRecheck(recheckLimit); }, recheckHours * 60 * 60 * 1000);
+  for (const timer of [firstRecheck, recheckTimer]) {
+    timer.unref?.();
+    timers.push(timer);
+  }
 }
 
 export function stopBackgroundJobs(): void {
@@ -74,5 +62,4 @@ export function stopBackgroundJobs(): void {
   stopInboundQueueWorker();
   timers.forEach((timer) => clearInterval(timer));
   timers = [];
-  void closeSharedScreenshotBrowser();
 }

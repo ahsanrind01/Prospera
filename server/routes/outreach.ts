@@ -1,13 +1,16 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { db } from '../db/database';
-import { normalizePhone } from '../../lib/leadEngine/dedupe';
+import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
-import { emitTrace } from '../../orchestrator/runOrchestrator';
+import { permissionNeeded } from '../../lib/leadEngine/permission';
+import { normalizeE164Phone } from '../../lib/leadEngine/phone';
+import { emitTrace } from '../../orchestrator/telemetryEvents';
 import { requireAdminAuth, outreachLimiter } from '../middleware/auth';
-import { OutreachChannel, LeadStatus, SalesOutcome } from '../../src/types';
+import { OutreachChannel, LeadRecord, LeadStatus, SalesOutcome } from '../../src/types';
 import { listDueManualFollowUps } from '../services/outreach/followUpScheduler';
-import { hasColdEmailRoute } from '../../agents/contactStrategy/classifier';
+import { checkSuppression, markDoNotContact, suppressLead } from '../services/outreach/suppressionAndOutcomeStore';
+import { normalizeOutreachContact } from '../services/outreach/contactKey';
 
 export const outreachRouter = Router();
 
@@ -28,23 +31,13 @@ const outcomeSchema = z.object({
   revenueType: z.enum(['one_time', 'recurring', 'unknown']).optional(),
 }).strict();
 
-function normalizeOutreachContact(value: unknown, channel: OutreachChannel): string | null {
-  if (typeof value !== 'string') return null;
-  if (channel === 'email') {
-    const email = value.trim().toLowerCase();
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
-  }
-  const phone = normalizePhone(value);
-  return phone.length >= 7 ? phone : null;
-}
-
-function getLeadOutreachContact(lead: any): { channel: OutreachChannel; contact: string } | null {
-  const channel = lead.draft?.channel as OutreachChannel;
-  if (channel !== 'email' && channel !== 'whatsapp') return null;
-  if (channel === 'email' && !hasColdEmailRoute(lead.raw, lead.enrichment || {})) return null;
-  const rawContact = channel === 'email' ? lead.enrichment?.detectedEmail : lead.raw?.phone;
-  const contact = normalizeOutreachContact(rawContact, channel);
-  return contact ? { channel, contact } : null;
+/** Where this lead is reached on a channel, written the way the do-not-contact list and the 30-day pause look it up. */
+function contactOf(lead: LeadRecord, channel: string): string | null {
+  if (channel === 'email') return emailRoute(lead.raw, lead.enrichment)?.toLowerCase() || null;
+  if (channel === 'phone') return normalizeE164Phone(lead.raw.phone, lead.raw.country || lead.raw.address) || null;
+  if (channel === 'whatsapp') return normalizeOutreachContact(lead.raw.phone, 'whatsapp');
+  if (channel === 'contact_form') return lead.enrichment?.contactDiscovery?.contactForms?.[0] || lead.raw.website || null;
+  return lead.raw.socialLinks?.find((link) => link.platform === channel)?.url || lead.raw.socialProfile?.profileUrl || lead.raw.socialProfile?.handle || null;
 }
 
 outreachRouter.post('/outreach/consent', requireAdminAuth, outreachLimiter, async (req: Request, res: Response) => {
@@ -66,6 +59,7 @@ outreachRouter.post('/outreach/opt-out', outreachLimiter, async (req: Request, r
   }
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 200) : 'recipient_opt_out';
   const control = await db.suppressOutreachContact(`${channel}:${contact}`, channel, reason);
+  await markDoNotContact(channel === 'email' ? { email: contact, reason } : { phone: String(req.body.contact), reason });
   res.json({ ok: true, suppressed: true, control });
 });
 
@@ -75,11 +69,15 @@ outreachRouter.post('/leads/:id/manual-outreach', requireAdminAuth, outreachLimi
   const allowedChannels = ['email', 'phone', 'whatsapp', 'instagram', 'facebook', 'linkedin', 'contact_form'];
   const channel = String(req.body?.channel || lead.contactStrategy?.recommendedChannel || '');
   if (!allowedChannels.includes(channel)) return res.status(400).json({ error: 'Unsupported manual outreach channel.' });
-  const contact = String(req.body?.contact || lead.raw.phone || lead.raw.website || lead.raw.socialProfile?.linkedWebsiteOrContact || lead.raw.socialProfile?.handle || lead.raw.name).trim().slice(0, 500);
-  if (!contact) return res.status(400).json({ error: 'A contact or profile reference is required.' });
+  const contact = contactOf(lead, channel) || String(req.body?.contact || lead.raw.name).trim().slice(0, 500);
+  const outcome = String(req.body?.outcome || 'sent_manually');
   const idempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || `manual:${lead.id}:${channel}:${Date.now()}`);
   const result = await db.recordManualOutreachAttempt(idempotencyKey, `${channel}:${contact}`, lead.id, channel);
   if (!result.claimed) return res.status(409).json({ error: 'This manual outreach action was already recorded.', attempt: result.existing });
+  // Without an answer on the phone nobody was contacted yet, so the lead stays on the list.
+  if (outcome !== 'no_answer' && lead.status !== 'contacted' && lead.status !== 'sent' && canTransitionLead(lead.status, 'contacted')) {
+    await db.transitionLeadStatus(lead.id, lead.status, 'contacted', {}, 'manual_outreach');
+  }
   emitTrace({
     runId: lead.runId,
     leadId: lead.id,
@@ -87,7 +85,7 @@ outreachRouter.post('/leads/:id/manual-outreach', requireAdminAuth, outreachLimi
     agent: 'human_gate',
     status: 'completed',
     message: `Manual ${channel} outreach recorded for "${lead.raw.name}". No external delivery was performed by Prospera.`,
-    data: { channel, contact, manual: true, outcome: String(req.body?.outcome || 'sent_manually'), notes: String(req.body?.notes || '').slice(0, 500) },
+    data: { channel, contact, manual: true, outcome, notes: String(req.body?.notes || '').slice(0, 500) },
   });
   res.json({ ok: true, manual: true, attempt: result.existing });
 });
@@ -113,18 +111,19 @@ outreachRouter.post('/leads/:id/send', requireAdminAuth, outreachLimiter, async 
     return res.status(503).json({ error: 'Live sending is not enabled until a channel adapter with delivery/complaint webhooks is configured.', code: 'LIVE_SENDER_NOT_CONFIGURED' });
   }
 
-  const destination = getLeadOutreachContact(lead);
-  if (!destination) {
-    return res.status(409).json({ error: 'No valid destination exists for the drafted channel.' });
-  }
+  const channel = lead.draft?.channel;
+  const contact = channel === 'email' || channel === 'whatsapp' ? contactOf(lead, channel) : null;
+  if (!channel || !contact) return res.status(409).json({ error: 'No valid destination exists for the drafted channel.' });
 
-  const contactKey = `${destination.channel}:${destination.contact}`;
+  const contactKey = `${channel}:${contact}`;
   const control = await db.getOutreachControl(contactKey);
-  if (!control || control.consentStatus !== 'opted_in' || control.suppressed) {
-    return res.status(403).json({
-      error: 'Recipient consent is required and the contact must not be suppressed before sending.',
-      code: control?.suppressed ? 'contact_suppressed' : 'consent_required',
-    });
+  const refusal = await checkSuppression({ leadId: lead.id, phone: lead.raw.phone, email: channel === 'email' ? contact : null, website: lead.raw.website });
+  if (control?.suppressed || refusal.doNotContact) {
+    return res.status(403).json({ error: 'This business is on the do-not-contact list.', code: 'contact_suppressed' });
+  }
+  const needed = permissionNeeded(lead.raw, lead.enrichment, channel);
+  if (needed && control?.consentStatus !== 'opted_in') {
+    return res.status(403).json({ error: `${needed} Record their permission first.`, code: 'consent_required' });
   }
 
   const recentSince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
@@ -138,7 +137,7 @@ outreachRouter.post('/leads/:id/send', requireAdminAuth, outreachLimiter, async 
     deliveryStatus: 'simulated' as const,
     deliveryAttemptKey: idempotencyKey,
   };
-  const send = await db.claimAndMarkOutreachSent(idempotencyKey, contactKey, lead.id, destination.channel, deliveryExtra);
+  const send = await db.claimAndMarkOutreachSent(idempotencyKey, contactKey, lead.id, channel, deliveryExtra);
   if (!send.claimed) {
     if (send.blocked === 'suppressed') {
       return res.status(403).json({ error: 'Recipient is suppressed at send time.', code: 'contact_suppressed' });
@@ -235,6 +234,8 @@ outreachRouter.post('/leads/:id/outcome', requireAdminAuth, async (req: Request,
     return res.status(409).json({ error: 'Lead state changed concurrently; retry with the latest status', code: 'STATE_CONFLICT' });
   }
   const updated = transition.updated;
+  // The emails promise it: who says no is never contacted again.
+  if (status === 'not_interested') await suppressLead(lead, 'They are not interested');
 
   emitTrace({
     runId: lead.runId,

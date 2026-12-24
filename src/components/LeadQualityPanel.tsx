@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { ExternalLink, Eye, MapPin, Phone, ShieldCheck } from 'lucide-react';
 import { LeadRecord } from '../types';
+import { buildContactRoutes, emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { channelLabel, humanize } from '../lib/labels';
-import { emailBelongsToBusiness } from '../../lib/leadEngine/emailSanity';
 
 interface LeadQualityPanelProps {
   lead: LeadRecord;
@@ -24,7 +24,7 @@ const Badge: React.FC<{ children: React.ReactNode; tone?: Tone }> = ({ children,
 
 // Exact values, not a text search: "unverified" contains "verified" and
 // "inactive" contains "active", so matching on parts coloured them as good.
-const GOOD = new Set(['verified', 'provider_verified', 'operator_verified', 'eligible', 'operational', 'active', 'high', 'confirmed', 'matched', 'inside_area', 'in_area', 'completed', 'good', 'modern', 'maintained']);
+const GOOD = new Set(['verified', 'provider_verified', 'operator_verified', 'eligible', 'operational', 'active', 'confirmed', 'matched', 'inside_area', 'in_area', 'completed', 'good', 'modern', 'maintained']);
 const BAD = new Set(['excluded', 'ineligible', 'invalid', 'closed', 'closed_permanently', 'permanently_closed', 'suppressed', 'mismatch', 'blocked', 'failed', 'poor', 'abandoned', 'outside_area', 'outside_requested_area']);
 const toneFor = (value: unknown): Tone => {
   const text = String(value ?? '').toLowerCase();
@@ -63,16 +63,16 @@ const Screenshot: React.FC<{ src: string; title: string; note?: string; name: st
 /** Where the lead stands on your rules, how to reach it, and what the website looks like. */
 export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({ lead, reviewPacket }) => {
   const raw = lead.raw;
-  const candidatePrimaryRoute: any = lead.contactStrategy?.primaryRoute || raw.bestContactRoute || lead.enrichment?.bestContactRoute;
-  const primaryEmailMismatch = Boolean(candidatePrimaryRoute?.channel === 'email' && candidatePrimaryRoute.destination && !emailBelongsToBusiness(String(candidatePrimaryRoute.destination), raw));
-  const primaryEmailInvalid = Boolean(candidatePrimaryRoute?.channel === 'email' && raw.contactVerification?.email === 'invalid');
-  const rejectedEmailRoute = primaryEmailMismatch || primaryEmailInvalid;
-  const primaryRoute: any = rejectedEmailRoute
-    ? (raw.phone && raw.contactVerification?.phoneValid !== false
-      ? { channel: 'phone', destination: raw.phone, confidence: raw.contactVerification?.phoneValid ? 'verified' : 'likely', actionPrompt: 'Call them. The email address is not safe to use.' }
-      : null)
-    : candidatePrimaryRoute;
-  const backupRoute: any = lead.contactStrategy?.backupRoute;
+  const plan = lead.contactStrategy;
+  const address = lead.enrichment?.detectedEmail || raw.email;
+  const refused = !address || emailRoute(raw, lead.enrichment) ? null
+    : raw.contactVerification?.email === 'invalid' ? 'The email address does not exist, so it is not used.'
+    : 'The email address does not seem to belong to this business, so it is not used.';
+  const phone = buildContactRoutes(raw, lead.enrichment).find((route) => route.type === 'phone');
+  const primaryRoute = plan?.primaryRoute && !(refused && plan.primaryRoute.channel === 'email')
+    ? plan.primaryRoute
+    : phone ? { channel: 'phone', destination: phone.value } : null;
+  const backupRoute = plan?.backupRoute;
   const visual: any = raw.visualAudit || (lead as any).visualAudit;
   const eligibility = raw.commercialEligibility;
   const eligibilityConfidence = raw.eligibilityConfidence ?? reviewPacket?.reviewChecks?.eligibility?.confidence;
@@ -85,46 +85,37 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({ lead, review
   const jsonLd = raw.jsonLdData;
   const siteName = (jsonLd as any)?.legalName || jsonLd?.name;
   const bioLinks = raw.socialDiscovery?.extractedContactLinks || [];
-  const nextAction = lead.buyerIntelligence?.recommendedNextAction;
   const captured = visual?.analyzedAt ? new Date(visual.analyzedAt).toLocaleDateString() : undefined;
   const pictures = visual?.screenshotPaths || {};
   const hasPictures = Boolean(pictures.desktop || pictures.mobile || pictures.additional?.length);
 
-  const routeStatus: { text: string; tone: Tone } = isSuppressed
+  const emailChecked = ['provider_verified', 'operator_verified'].includes(raw.contactVerification?.email || '');
+  const routeStatus: { text: string; tone: Tone } | null = isSuppressed
     ? { text: 'Do not contact', tone: 'bad' }
     : inCooldown
     ? { text: `Wait until ${new Date(routeControl.cooldownUntil).toLocaleDateString()}`, tone: 'warn' }
-    : ['high', 'verified'].includes(primaryRoute?.confidence)
-    ? { text: 'Checked', tone: 'good' }
-    : { text: 'Check it first', tone: 'warn' };
+    : primaryRoute?.channel !== 'email' ? null
+    : emailChecked ? { text: 'Checked', tone: 'good' } : { text: 'Not checked', tone: 'warn' };
 
   return (
     <div className="lg:col-span-12 grid grid-cols-1 lg:grid-cols-2 gap-5">
       <section className={card}>
         <div className={heading}><Phone className="h-4 w-4 text-[#5B7F63]" /> Best way to reach them</div>
-        {rejectedEmailRoute && (
-          <p className="text-[12.5px] text-[#A85F4F] dark:text-[#ff7b72]">
-            {primaryEmailInvalid ? 'The email address is not valid, so it is not used.' : 'The email address does not match their website, so it is not used.'}
-          </p>
-        )}
+        {refused && <p className="text-[12.5px] text-[#A85F4F] dark:text-[#ff7b72]">{refused}</p>}
         {primaryRoute?.destination ? (
           <>
             <div className="flex flex-wrap items-center gap-2">
               <strong className="text-[14px] text-[#2C2924] dark:text-[#f0f6fc]">{channelLabel(primaryRoute.channel)}</strong>
-              <Badge tone={routeStatus.tone}>{routeStatus.text}</Badge>
-              {primaryRoute.routeFreshness?.stalenessWarning && <Badge tone="warn">{primaryRoute.routeFreshness.stalenessWarning}</Badge>}
+              {routeStatus && <Badge tone={routeStatus.tone}>{routeStatus.text}</Badge>}
             </div>
             <p className="break-all text-[13px] text-[#405B73] dark:text-[#79c0ff]">{primaryRoute.destination}</p>
-            {(primaryRoute.actionPrompt || primaryRoute.reasoning) && <p className="text-[12.5px] text-[#58524A] dark:text-[#c9d1d9]">{primaryRoute.actionPrompt || primaryRoute.reasoning}</p>}
+            {plan?.approach && <p className="text-[12.5px] text-[#58524A] dark:text-[#c9d1d9]">{plan.approach}</p>}
             {backupRoute?.destination && (
               <p className="text-[12.5px] text-[#736B60] dark:text-[#8b949e] break-all">If that fails: {channelLabel(backupRoute.channel)}, {backupRoute.destination}</p>
             )}
           </>
         ) : (
           <p className="text-[12.5px] text-[#58524A] dark:text-[#c9d1d9]">No safe way to contact them was found yet.</p>
-        )}
-        {nextAction && (
-          <p className="rounded-xl border border-[#CDDCC9] dark:border-[rgba(46,160,67,0.35)] bg-[#F2F6F3] dark:bg-[rgba(46,160,67,0.12)] p-3 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc]"><strong>Suggested next step:</strong> {nextAction}</p>
         )}
       </section>
 
@@ -157,37 +148,31 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({ lead, review
         ) : null}
       </section>
 
-      <section className={card}>
+      {visual && <section className={card}>
         <div className={heading}><Eye className="h-4 w-4 text-[#5C7690]" /> How the website looks</div>
-        {visual ? (
-          <>
-            <div className="flex flex-wrap gap-1.5">
-              {visual.visualQuality && <Badge tone={toneFor(visual.visualQuality)}>Look: {humanize(visual.visualQuality).toLowerCase()}</Badge>}
-              {visual.maintenanceStatus && <Badge tone={toneFor(visual.maintenanceStatus)}>Upkeep: {humanize(visual.maintenanceStatus).toLowerCase()}</Badge>}
-              {visual.photographyType && <Badge>Photos: {humanize(visual.photographyType).toLowerCase()}</Badge>}
-            </div>
-            {(visual.visualQualityReason || visual.evidenceSummary) && <p className="text-[12.5px] leading-relaxed text-[#58524A] dark:text-[#c9d1d9]">{visual.visualQualityReason || visual.evidenceSummary}</p>}
-            {visual.visualDeficiencies?.length > 0 && (
-              <ul className="list-disc space-y-1 pl-4 text-[12.5px] text-[#58524A] dark:text-[#c9d1d9]">
-                {visual.visualDeficiencies.slice(0, 3).map((item: string) => <li key={item}>{item}</li>)}
-              </ul>
-            )}
-            {hasPictures ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {pictures.desktop && <Screenshot src={`/api/leads/${lead.id}/visual-screenshot/desktop`} title="On a computer" note={captured} name={raw.name} />}
-                {pictures.mobile && <Screenshot src={`/api/leads/${lead.id}/visual-screenshot/mobile`} title="On a phone" note={captured} name={raw.name} />}
-                {(pictures.additional || []).map((page: any, index: number) => (
-                  <Screenshot key={page.url || index} src={`/api/leads/${lead.id}/visual-screenshot/additional/${index}`} title={page.title || `Page ${index + 1}`} name={raw.name} />
-                ))}
-              </div>
-            ) : (
-              <p className="text-[12.5px] text-[#736B60] dark:text-[#8b949e]">No pictures of this website were saved.</p>
-            )}
-          </>
-        ) : (
-          <p className="text-[12.5px] text-[#736B60] dark:text-[#8b949e]">The look of this website was not checked.</p>
+        <div className="flex flex-wrap gap-1.5">
+          {visual.visualQuality && <Badge tone={toneFor(visual.visualQuality)}>Look: {humanize(visual.visualQuality).toLowerCase()}</Badge>}
+          {visual.maintenanceStatus && <Badge tone={toneFor(visual.maintenanceStatus)}>Upkeep: {humanize(visual.maintenanceStatus).toLowerCase()}</Badge>}
+          {visual.photographyType && <Badge>Photos: {humanize(visual.photographyType).toLowerCase()}</Badge>}
+        </div>
+        {(visual.visualQualityReason || visual.evidenceSummary) && <p className="text-[12.5px] leading-relaxed text-[#58524A] dark:text-[#c9d1d9]">{visual.visualQualityReason || visual.evidenceSummary}</p>}
+        {visual.visualDeficiencies?.length > 0 && (
+          <ul className="list-disc space-y-1 pl-4 text-[12.5px] text-[#58524A] dark:text-[#c9d1d9]">
+            {visual.visualDeficiencies.slice(0, 3).map((item: string) => <li key={item}>{item}</li>)}
+          </ul>
         )}
-      </section>
+        {hasPictures ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {pictures.desktop && <Screenshot src={`/api/leads/${lead.id}/visual-screenshot/desktop`} title="On a computer" note={captured} name={raw.name} />}
+            {pictures.mobile && <Screenshot src={`/api/leads/${lead.id}/visual-screenshot/mobile`} title="On a phone" note={captured} name={raw.name} />}
+            {(pictures.additional || []).map((page: any, index: number) => (
+              <Screenshot key={page.url || index} src={`/api/leads/${lead.id}/visual-screenshot/additional/${index}`} title={page.title || `Page ${index + 1}`} name={raw.name} />
+            ))}
+          </div>
+        ) : (
+          <p className="text-[12.5px] text-[#736B60] dark:text-[#8b949e]">No pictures of this website were saved.</p>
+        )}
+      </section>}
 
       <section className={card}>
         <div className={heading}><ExternalLink className="h-4 w-4 text-[#5C7690]" /> Where the details came from</div>

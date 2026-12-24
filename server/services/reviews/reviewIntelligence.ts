@@ -1,16 +1,8 @@
-import { PublicReviewSnippet, ReviewIntelligence, ReviewTheme, RawLeadData, DigitalPainOpportunity, WebsiteAuditScore, ConversionOpportunity } from '../../../src/types';
-import { sanitizeUntrustedText } from '../../../agents/enrichment';
+import { sanitizeUntrustedText } from '../../../agents/enrichment/lib/untrustedContent';
+import { PublicReviewSnippet, ReviewIntelligence, ReviewTheme, RawLeadData } from '../../../src/types';
+import { writtenAt } from '../../../lib/signals/recency';
 import { findComplaints } from './complaintPatterns';
 
-const LINKED_OPPORTUNITIES: Partial<Record<ReviewTheme['theme'], ReviewTheme['linkedOpportunityTypes']>> = {
-  customer_reported_unreachable: ['online_booking', 'lead_capture'],
-  booking_friction: ['online_booking', 'reservation_system'],
-  outdated_website: ['social_to_website_funnel', 'local_seo_conversion'],
-  online_ordering: ['online_ordering', 'ecommerce_enablement'],
-  pricing_clarity: ['quote_intake', 'lead_capture'],
-  customer_service: ['lead_capture'],
-  availability: ['online_booking', 'reservation_system'],
-};
 const englishHint = /\b(?:the|and|was|were|not|very|good|bad|service|website|booking|price|they|with|for)\b/i;
 
 export function minimumReviewsForConclusion(reviewCount: number): number {
@@ -36,22 +28,6 @@ export function hasActionableDirectionalReviewEvidence(review?: ReviewIntelligen
     || (['customer_service', 'availability'].includes(theme.theme) && theme.count >= 2));
 }
 
-function reviewTimestampMs(value?: string | null): number | null {
-  if (!value) return null;
-  const normalized = value.trim().replace(/^(edited|updated)\s+/i, '');
-  const absolute = Date.parse(normalized);
-  if (Number.isFinite(absolute)) return absolute;
-  const relative = normalized.toLowerCase().match(/^(\d+|a|an)\s+(year|month|week|day|hour)s?\s+ago$/);
-  if (!relative) return null;
-  const amount = relative[1] === 'a' || relative[1] === 'an' ? 1 : Number(relative[1]);
-  const days: Record<string, number> = { year: 365, month: 30, week: 7, day: 1, hour: 1 / 24 };
-  return Date.now() - amount * days[relative[2]] * 86400000;
-}
-
-function newestReviewsFirst(reviews: PublicReviewSnippet[]): PublicReviewSnippet[] {
-  return [...reviews].sort((a, b) => (reviewTimestampMs(b.publishedAt) ?? 0) - (reviewTimestampMs(a.publishedAt) ?? 0));
-}
-
 /** A hotel review under a clinic or an agency means the reviews were matched to the wrong place. */
 function reviewCategoryMismatch(lead: RawLeadData, text: string): boolean {
   const business = `${lead.category || ''} ${lead.name || ''}`;
@@ -71,10 +47,12 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
   let negativeReviewsWithResponse = 0;
   let categoryMismatchCount = 0;
   let recentReviewCount = 0;
-  // Providers may return reviews in arbitrary order. Analyze the newest
-  // evidence first so the bounded sample is useful for current decisions.
-  const orderedReviews = newestReviewsFirst(reviews);
-  for (const review of orderedReviews.slice(0, 100)) {
+  // Older leads did not store when a review was read, so the day when the business was found counts.
+  const foundAt = lead.sourceObservations?.[0]?.observedAt;
+  const newestFirst = reviews
+    .map((review) => ({ review, timestamp: writtenAt(review.publishedAt, review.collectedAt || foundAt) }))
+    .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
+  for (const { review, timestamp } of newestFirst.slice(0, 100)) {
     const safe = sanitizeUntrustedText(review.text, 700);
     if (!safe.text) continue;
     analyzedReviewCount++;
@@ -82,7 +60,6 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
       categoryMismatchCount++;
       continue;
     }
-    const timestamp = reviewTimestampMs(review.publishedAt);
     if (timestamp !== null && Date.now() - timestamp <= 180 * 86400000) recentReviewCount++;
     if (englishHint.test(safe.text)) englishLikeCount++;
     if (safe.injectionDetected) injectionWarnings++;
@@ -94,7 +71,7 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
       else unansweredNegativeReviewCount++;
     }
     for (const { theme, sentence } of complaints) {
-      const existing = themes.get(theme) || { theme, count: 0, confidence: 0, examples: [], evidenceUrls: [], quotes: [], linkedOpportunityTypes: LINKED_OPPORTUNITIES[theme] || [] };
+      const existing = themes.get(theme) || { theme, count: 0, confidence: 0, examples: [], evidenceUrls: [], quotes: [] };
       existing.count++;
       if (existing.examples.length < 3) existing.examples.push(sentence);
       if (review.sourceUrl && existing.evidenceUrls.length < 3 && !existing.evidenceUrls.includes(review.sourceUrl)) existing.evidenceUrls.push(review.sourceUrl);
@@ -151,68 +128,4 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
       ? `Only ${analyzedReviewCount}/${reviewCount} reviews were analyzed; broad reputation conclusions require ${minimumReviews} current reviews, but any explicit or repeated digital-friction evidence is available as a capped directional signal.`
       : languageCoverage === 'english' ? undefined : 'Only English reviews are read for complaints, so some may have been missed.',
   };
-}
-
-export function buildDigitalPainOpportunity(reviewIntelligence: ReviewIntelligence | undefined, websiteAudit?: WebsiteAuditScore, opportunities: ConversionOpportunity[] = [], observedAt = new Date().toISOString()): DigitalPainOpportunity | undefined {
-  if (!reviewIntelligence || reviewIntelligence.themes.length === 0) return undefined;
-  const sufficient = hasSufficientReviewEvidence(reviewIntelligence);
-  const directional = hasActionableDirectionalReviewEvidence(reviewIntelligence);
-  if (!sufficient && !directional) return undefined;
-  const signals = reviewIntelligence.themes.map((theme) => {
-    const highSeverity = ['booking_friction', 'unanswered_phone', 'customer_reported_unreachable', 'outdated_website', 'online_ordering', 'pricing_clarity', 'availability'].includes(theme.theme);
-    return { theme: theme.theme, count: theme.count, confidence: theme.confidence, severity: highSeverity ? 'high' as const : 'medium' as const, evidence: [`${theme.count} sampled review${theme.count === 1 ? '' : 's'} matched the ${theme.theme.replace(/_/g, ' ')} complaint theme`, ...(theme.examples.slice(0, 2))], linkedOpportunityTypes: theme.linkedOpportunityTypes };
-  });
-  const reviewPoints = Math.min(50, signals.reduce((sum, signal) => sum + Math.min(15, signal.count * 5), 0));
-  const confidencePoints = Math.round((signals.reduce((sum, signal) => sum + signal.confidence, 0) / signals.length) * 20);
-  const recommendedOpportunityTypes = Array.from(new Set(signals.flatMap((signal) => signal.linkedOpportunityTypes)));
-  const corroborated = Boolean(websiteAudit && opportunities.some((opportunity) => recommendedOpportunityTypes.includes(opportunity.type)));
-  // Directional samples can inform prioritization, but receive a substantial
-  // cap/discount until the required review coverage is available.
-  const corroborationPoints = corroborated ? (sufficient ? 30 : 15) : 0;
-  const rawScore = reviewPoints + confidencePoints + corroborationPoints + (signals.some((signal) => signal.severity === 'high') ? 10 : 0);
-  const score = Math.min(sufficient ? 100 : 60, Math.round(rawScore * (sufficient ? 1 : 0.7)));
-  return { score, max: 100, signals, corroborated, evidence: [
-    ...signals.slice(0, 4).flatMap((signal) => signal.evidence),
-    ...(directional && !sufficient ? ['Directional high-signal review evidence is included with a capped score; broader review coverage is still recommended.'] : []),
-    ...(corroborated ? ['Review complaints align with an independently detected website or conversion gap'] : ['Review complaint themes have not yet been corroborated by a matching website gap']),
-  ], recommendedOpportunityTypes, observedAt };
-}
-
-/**
- * Synthesizes a grounded 1-line personalized outreach opening hook from high-confidence review complaint themes.
- * Only generated when supported by verified review intelligence; never invented.
- */
-export function synthesizePersonalizedOutreachHook(
-  reviewIntelligence: ReviewIntelligence | undefined,
-  businessName?: string
-): string | undefined {
-  if (!reviewIntelligence || !reviewIntelligence.themes || reviewIntelligence.themes.length === 0 || (!hasSufficientReviewEvidence(reviewIntelligence) && !hasActionableDirectionalReviewEvidence(reviewIntelligence))) {
-    return undefined;
-  }
-
-  // Lost inquiries come first; other themes need two customers saying the same.
-  const topTheme = reviewIntelligence.themes.find((theme) => theme.theme === 'customer_reported_unreachable')
-    || reviewIntelligence.themes.find((theme) => theme.count >= 2);
-  if (!topTheme) return undefined;
-  const name = businessName ? businessName.trim() : 'your business';
-
-  switch (topTheme.theme) {
-    case 'booking_friction':
-      return `I noticed recent customer reviews mentioning difficulty scheduling appointments by phone — a direct online booking option could make that process easier.`;
-    case 'customer_reported_unreachable':
-    case 'unanswered_phone':
-      return `${topTheme.count === 1 ? 'A public review says' : `${topTheme.count} public reviews say`} it was hard to reach ${name} — an automatic text back or online enquiry option would catch those customers.`;
-    case 'outdated_website':
-      return `Customer feedback highlighted outdated information on your digital channels — refreshing the site with current hours and services could make that information easier to trust.`;
-    case 'online_ordering':
-      return `Recent customer reviews frequently requested online ordering and digital menus — a direct ordering option could make those requests easier to serve.`;
-    case 'pricing_clarity':
-      return `Multiple reviews mentioned uncertainty around service rates and estimates — clearer online pricing or an enquiry form could reduce that friction.`;
-    case 'availability':
-      return `Feedback showed clients struggling to find open appointment slots — showing availability or offering an online request form could simplify scheduling.`;
-    case 'customer_service':
-      return `Customer reviews pointed to delays in enquiry follow-up — a clearer digital contact route could make it easier to respond consistently.`;
-    default:
-      return undefined;
-  }
 }

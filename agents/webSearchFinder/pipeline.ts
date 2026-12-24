@@ -12,7 +12,7 @@ import {
   classifyAddressGeography,
   assessCommercialEligibility,
 } from '../finder';
-import { canPursueLead } from '../eligibility';
+import { canPursueLead } from '../eligibility/lib/eligibilityPolicy';
 
 import { SearchResultItem } from './types';
 import { classifySearchPageType, canonicalSearchUrl } from './classifier';

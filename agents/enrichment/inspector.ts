@@ -45,7 +45,6 @@ function unreadSite(facts: Partial<ScrapedSignals> & Pick<ScrapedSignals, 'websi
   return {
     hasWebsite: true,
     sslStatus: 'unknown',
-    sslVerified: false,
     fetchSucceeded: false,
     mobileOptimizedHint: false,
     mobileDetectionStatus: 'uncertain',

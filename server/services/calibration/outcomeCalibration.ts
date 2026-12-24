@@ -1,4 +1,4 @@
-import { LeadRecord } from '../../../src/types';
+import { LeadRecord, ScoringBreakdown } from '../../../src/types';
 
 export type ObservedLeadOutcome = 'uncontacted' | 'contacted' | 'replied' | 'meeting' | 'proposal' | 'won' | 'lost';
 
@@ -23,7 +23,7 @@ const outcomeFor = (lead: LeadRecord): ObservedLeadOutcome => {
   return 'uncontacted';
 };
 
-const scoreOf = (lead: LeadRecord) => lead.finalScore ?? lead.arbiter?.adjustedScore ?? lead.scoring?.score;
+const scoreOf = (lead: LeadRecord) => lead.finalScore ?? lead.scoring?.score;
 const positive = (outcome: ObservedLeadOutcome) => ['replied', 'meeting', 'proposal', 'won'].includes(outcome);
 
 export function buildOutcomeCalibrationReport(leads: LeadRecord[]): OutcomeCalibrationReport {
@@ -39,10 +39,10 @@ export function buildOutcomeCalibrationReport(leads: LeadRecord[]): OutcomeCalib
     return { band: `${min}-${max}`, total: rows.length, positive: positiveCount, won: wonCount, positiveRate: rows.length ? Math.round(positiveCount / rows.length * 100) : null, winRate: rows.length ? Math.round(wonCount / rows.length * 100) : null };
   });
 
-  const dimensionKeys = ['websiteOpportunity', 'commercialValue', 'abilityToPay', 'buyingIntentTiming', 'reachability', 'decisionMakerAccess', 'serviceFit'] as const;
+  // The parts of the score changed over time, so they are read from the leads.
+  const dimensionKeys = [...new Set(outcomes.flatMap((item) => Object.keys(item.lead.scoring?.breakdown || {})))] as Array<keyof ScoringBreakdown>;
   const dimensions = dimensionKeys.map((dimension) => {
     const rows = outcomes.map((item) => ({ value: item.lead.scoring?.breakdown?.[dimension]?.score, outcome: item.outcome })).filter((item) => typeof item.value === 'number');
-    if (!rows.length) return { dimension, observed: 0, average: null, positiveRateHigh: null, positiveRateLow: null, lift: null, recommendation: 'Collect scored outcomes before changing this dimension.' };
     const average = rows.reduce((sum, item) => sum + (item.value as number), 0) / rows.length;
     const high = rows.filter((item) => (item.value as number) >= average);
     const low = rows.filter((item) => (item.value as number) < average);

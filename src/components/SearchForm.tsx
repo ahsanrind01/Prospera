@@ -136,7 +136,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
   const [isCustomCity, setIsCustomCity] = useState(false);
 
   const [limit, setLimit] = useState(4);
-  const [minQualifyingScore, setMinQualifyingScore] = useState(60);
+  const [minQualifyingScore, setMinQualifyingScore] = useState(45);
 
   // When country changes, reset city dropdown to the first city of that country
   const handleCountryChange = (country: string) => {
@@ -367,8 +367,8 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
                 disabled={isLoading}
               >
                 <option value={0}>Any score</option>
-                <option value={45}>45 or more (wide)</option>
-                <option value={60}>60 or more (recommended)</option>
+                <option value={45}>45 or more (recommended)</option>
+                <option value={60}>60 or more (strong)</option>
                 <option value={75}>75 or more (only the best)</option>
               </select>
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e]" />

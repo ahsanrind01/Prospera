@@ -14,7 +14,6 @@ import { runsRouter } from './server/routes/runs';
 import { leadsRouter } from './server/routes/leads';
 import { outreachRouter } from './server/routes/outreach';
 import { metricsRouter } from './server/routes/metrics';
-import { agentsRouter } from './server/routes/agents';
 import { webhooksRouter } from './server/routes/webhooks';
 import { clientsRouter } from './server/routes/clients';
 import { conversationsRouter } from './server/routes/conversations';
@@ -111,7 +110,6 @@ async function startServer() {
   app.use('/api', leadsRouter);
   app.use('/api', outreachRouter);
   app.use('/api', metricsRouter);
-  app.use('/api', agentsRouter);
 
   // Central API Error Boundary
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {

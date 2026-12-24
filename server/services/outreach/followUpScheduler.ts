@@ -1,5 +1,7 @@
+import { emailRoute } from '../../../lib/leadEngine/contactRoutes';
+import type { OutreachChannel, OutreachTouch } from '../../../src/types';
 import { db } from '../../db/database';
-import { LeadRecord, OutreachChannel } from '../../../src/types';
+import { checkSuppression } from './suppressionAndOutcomeStore';
 
 export type FollowUpQueueItem = {
   leadId: string;
@@ -9,50 +11,46 @@ export type FollowUpQueueItem = {
   touch: 2 | 3 | 4;
   delayDays: number;
   scheduledAt: string;
-  status: 'due' | 'scheduled' | 'blocked';
-  reason?: string;
-  contact?: string | null;
+  status: 'due' | 'scheduled';
+  subject: string | null;
+  message: string;
+  contact: string | null;
 };
 
-const NON_EMAIL_CHANNELS = new Set<string>(['phone', 'whatsapp', 'instagram', 'facebook', 'linkedin', 'contact_form']);
+const DAY = 86_400_000;
+/** Two messages never go out closer together than this, also when the first ones were late. */
+const SHORTEST_PAUSE_DAYS = 2;
+const TOUCHES = [1, 2, 3, 4] as const;
 
-/** Derives a safe operator queue; this never sends an external message. */
+/**
+ * The next message for every lead that got the first one and did not answer.
+ * It only lists them: the user sends each one and marks it here. An answer,
+ * whatever it says, ends the follow-ups.
+ */
 export async function listDueManualFollowUps(now = new Date()): Promise<FollowUpQueueItem[]> {
   const [leads, attempts] = await Promise.all([db.listLeads(), db.listOutreachAttempts()]);
-  const attemptsByLead = new Map<string, Array<Record<string, unknown>>>();
-  for (const attempt of attempts) {
-    const leadId = String(attempt.leadId || '');
-    if (!leadId || attempt.status === 'failed') continue;
-    const list = attemptsByLead.get(leadId) || [];
-    list.push(attempt);
-    attemptsByLead.set(leadId, list);
-  }
-
-  const result: FollowUpQueueItem[] = [];
-  for (const lead of leads as LeadRecord[]) {
-    const channel = lead.draft?.channel as OutreachChannel | undefined;
-    if (!channel || !NON_EMAIL_CHANNELS.has(channel)) continue;
-    const leadAttempts = (attemptsByLead.get(lead.id) || []).sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
-    if (leadAttempts.length === 0 || leadAttempts.length >= 4) continue;
-    const nextTouch = Math.min(4, leadAttempts.length + 1) as 2 | 3 | 4;
-    const touch = (lead.draft.sequence as any)?.[`touch${nextTouch}`];
-    if (!touch?.message) continue;
-    const lastAttemptAt = Date.parse(String(leadAttempts[leadAttempts.length - 1].createdAt || ''));
-    if (!Number.isFinite(lastAttemptAt)) continue;
-    const scheduledAt = new Date(lastAttemptAt + Math.max(0, Number(touch.delayDays || 0)) * 86400000);
-    const blocked = ['replied', 'interested', 'not_interested', 'nurture', 'rejected'].includes(lead.status);
-    result.push({
-      leadId: lead.id,
-      runId: lead.runId,
-      leadName: lead.raw.name,
-      channel,
-      touch: nextTouch,
-      delayDays: Math.max(0, Number(touch.delayDays || 0)),
-      scheduledAt: scheduledAt.toISOString(),
-      status: blocked ? 'blocked' : scheduledAt.getTime() <= now.getTime() ? 'due' : 'scheduled',
-      reason: blocked ? `Paused because lead status is ${lead.status}` : undefined,
-      contact: lead.raw.phone || lead.raw.socialProfile?.handle || lead.raw.website || null,
+  const queue: FollowUpQueueItem[] = [];
+  for (const lead of leads) {
+    if (!lead.draft || !['sent', 'contacted'].includes(lead.status)) continue;
+    const { channel, sequence } = lead.draft;
+    const sentAt = attempts
+      .filter((attempt) => attempt.leadId === lead.id && attempt.channel === channel && attempt.status !== 'failed')
+      .map((attempt) => Date.parse(String(attempt.createdAt)))
+      .filter(Number.isFinite)
+      .sort((a, b) => a - b);
+    // A sequence can skip a number: a third message is only written when there is something new to say.
+    const written = TOUCHES.filter((touch) => sequence?.[`touch${touch}`]?.message);
+    const touch = written[sentAt.length];
+    if (!sentAt.length || !touch || touch === 1) continue;
+    const next = sequence[`touch${touch}`] as OutreachTouch;
+    const contact = channel === 'email' ? emailRoute(lead.raw, lead.enrichment) : lead.raw.phone || null;
+    if ((await checkSuppression({ leadId: lead.id, email: channel === 'email' ? contact : null, phone: lead.raw.phone, website: lead.raw.website })).doNotContact) continue;
+    const dueAt = Math.max(sentAt[0] + Number(next.delayDays || 0) * DAY, sentAt[sentAt.length - 1] + SHORTEST_PAUSE_DAYS * DAY);
+    queue.push({
+      leadId: lead.id, runId: lead.runId, leadName: lead.raw.name, channel, touch, delayDays: Number(next.delayDays || 0),
+      scheduledAt: new Date(dueAt).toISOString(), status: dueAt <= now.getTime() ? 'due' : 'scheduled',
+      subject: next.subject, message: next.message, contact,
     });
   }
-  return result.sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
+  return queue.sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
 }

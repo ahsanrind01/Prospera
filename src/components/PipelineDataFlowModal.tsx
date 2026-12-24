@@ -15,19 +15,13 @@ import {
   Layers,
   Code,
   Radio,
-  Clock,
-  ShieldCheck,
-  CheckCircle2,
+  Route,
   AlertTriangle,
   Send,
   UserCheck,
-  ArrowRight,
-  Maximize2,
-  Minimize2,
-  RefreshCw,
 } from 'lucide-react';
-import { LeadRecord, RunRecord, TraceEvent } from '../types';
-import { contactGrade, humanize, priorityLabel, statusLabel, stepLabel } from '../lib/labels';
+import { AgentRole, LeadRecord, RunRecord, TraceEvent } from '../types';
+import { contactGrade, dispositionLabel, humanize, priorityLabel, statusLabel, stepLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface PipelineDataFlowModalProps {
@@ -40,98 +34,15 @@ interface PipelineDataFlowModalProps {
   sseConnected?: boolean;
 }
 
-type PipelineStageId =
-  | 'all'
-  | 'stage1_sourcing'
-  | 'stage2_selection'
-  | 'stage3_enrichment'
-  | 'stage4_signals'
-  | 'stage5_scoring'
-  | 'stage6_pitch'
-  | 'stage7_delivery';
-
-interface StageDefinition {
-  id: PipelineStageId;
-  number: number;
-  shortLabel: string;
-  description: string;
-  agentRoles: string[];
-  icon: React.ElementType;
-  badgeBg: string;
-  textColor: string;
-}
-
-const PIPELINE_STAGES: StageDefinition[] = [
-  {
-    id: 'stage1_sourcing',
-    number: 1,
-    shortLabel: '1. Find',
-    description: 'Raw place discovery payloads from Google Maps & Apify Meta Ads Library with unprocessed coordinates, phones, and reviews.',
-    agentRoles: ['finder', 'orchestrator'],
-    icon: Database,
-    badgeBg: 'bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300 border-blue-300',
-    textColor: 'text-blue-600 dark:text-blue-400',
-  },
-  {
-    id: 'stage2_selection',
-    number: 2,
-    shortLabel: '2. Choose',
-    description: 'Deduplication checks, 14-day discovery cell cooldown, 90-day market cap, and pre-Meta cheap whitelist gating.',
-    agentRoles: ['finder', 'human_gate', 'orchestrator'],
-    icon: ShieldCheck,
-    badgeBg: 'bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border-indigo-300',
-    textColor: 'text-indigo-600 dark:text-indigo-400',
-  },
-  {
-    id: 'stage3_enrichment',
-    number: 3,
-    shortLabel: '3. Check website',
-    description: 'Raw HTML crawl, SSL certificates, mobile responsiveness, booking platform detection, and PageSpeed Insights audits.',
-    agentRoles: ['enrichment'],
-    icon: Code,
-    badgeBg: 'bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 border-purple-300',
-    textColor: 'text-purple-600 dark:text-purple-400',
-  },
-  {
-    id: 'stage4_signals',
-    number: 4,
-    shortLabel: '4. Signals',
-    description: 'Canonical money, pain, and change signals with 45-day freshness decay curves and quote-backed unreachable review evidence.',
-    agentRoles: ['signal_harvest', 'buyer_intelligence'],
-    icon: Radio,
-    badgeBg: 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border-amber-300',
-    textColor: 'text-amber-600 dark:text-amber-400',
-  },
-  {
-    id: 'stage5_scoring',
-    number: 5,
-    shortLabel: '5. Score',
-    description: '7-dimension weighted rubric, Blind Arbiter second-opinion comparison, Contactability rungs (C0-C5), and Lead Disposition.',
-    agentRoles: ['scoring', 'arbiter', 'offer_strategy'],
-    icon: Sparkles,
-    badgeBg: 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border-emerald-300',
-    textColor: 'text-emerald-600 dark:text-emerald-400',
-  },
-  {
-    id: 'stage6_pitch',
-    number: 6,
-    shortLabel: '6. Write draft',
-    description: 'Synthesized 4-touch outreach cadence (Days 0, 3, 8, 15), anti-hallucination fact grounding, and operator approval review gates.',
-    agentRoles: ['drafting', 'contact_strategy'],
-    icon: Send,
-    badgeBg: 'bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 border-teal-300',
-    textColor: 'text-teal-600 dark:text-teal-400',
-  },
-  {
-    id: 'stage7_delivery',
-    number: 7,
-    shortLabel: '7. Contact',
-    description: '10-category reply intent classification, SLA response timers, resolution actions, and missed-call / webchat recovery webhooks.',
-    agentRoles: ['human_gate', 'orchestrator'],
-    icon: Clock,
-    badgeBg: 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 border-rose-300',
-    textColor: 'text-rose-600 dark:text-rose-400',
-  },
+/** One entry per part of the app that writes to the log, in the order of the work. */
+const PIPELINE_STAGES: Array<{ id: AgentRole; icon: React.ElementType; badgeBg: string; textColor: string }> = [
+  { id: 'finder', icon: Database, badgeBg: 'bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300 border-blue-300', textColor: 'text-blue-600 dark:text-blue-400' },
+  { id: 'enrichment', icon: Code, badgeBg: 'bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 border-purple-300', textColor: 'text-purple-600 dark:text-purple-400' },
+  { id: 'signal_harvest', icon: Radio, badgeBg: 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border-amber-300', textColor: 'text-amber-600 dark:text-amber-400' },
+  { id: 'scoring', icon: Sparkles, badgeBg: 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border-emerald-300', textColor: 'text-emerald-600 dark:text-emerald-400' },
+  { id: 'contact_strategy', icon: Route, badgeBg: 'bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 border-indigo-300', textColor: 'text-indigo-600 dark:text-indigo-400' },
+  { id: 'drafting', icon: Send, badgeBg: 'bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-300 border-teal-300', textColor: 'text-teal-600 dark:text-teal-400' },
+  { id: 'human_gate', icon: UserCheck, badgeBg: 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 border-rose-300', textColor: 'text-rose-600 dark:text-rose-400' },
 ];
 
 export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
@@ -145,8 +56,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
 }) => {
   const [selectedRunId, setSelectedRunId] = useState<string>(activeRunId || 'all');
   const [selectedLeadId, setSelectedLeadId] = useState<string>('all');
-  const [selectedStage, setSelectedStage] = useState<PipelineStageId>('all');
-  const [filterAgent, setFilterAgent] = useState<string>('all');
+  const [selectedStage, setSelectedStage] = useState<AgentRole | 'all'>('all');
   const [filterLevel, setFilterLevel] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedEventIds, setExpandedEventIds] = useState<Record<string, boolean>>({});
@@ -207,18 +117,12 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
       if (selectedLeadId !== 'all' && e.leadId && e.leadId !== selectedLeadId) return false;
 
       // 3. Stage filter
-      if (selectedStage !== 'all') {
-        const stageDef = PIPELINE_STAGES.find((s) => s.id === selectedStage);
-        if (stageDef && !stageDef.agentRoles.includes(e.agent)) return false;
-      }
+      if (selectedStage !== 'all' && e.agent !== selectedStage) return false;
 
-      // 4. Agent filter
-      if (filterAgent !== 'all' && e.agent !== filterAgent) return false;
-
-      // 5. Level filter
+      // 4. Level filter
       if (filterLevel !== 'all' && e.status !== filterLevel) return false;
 
-      // 6. Search query
+      // 5. Search query
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const msgMatch = e.message.toLowerCase().includes(q);
@@ -230,7 +134,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
 
       return true;
     });
-  }, [events, selectedRunId, selectedLeadId, selectedStage, filterAgent, filterLevel, searchQuery]);
+  }, [events, selectedRunId, selectedLeadId, selectedStage, filterLevel, searchQuery]);
 
   const copyJsonToClipboard = (data: any, id: string) => {
     navigator.clipboard.writeText(JSON.stringify(data, null, 2));
@@ -347,10 +251,10 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
               <span>All steps</span>
             </button>
 
-            {PIPELINE_STAGES.map((stage) => {
+            {PIPELINE_STAGES.map((stage, index) => {
               const Icon = stage.icon;
               const isSelected = selectedStage === stage.id;
-              const stageEventsCount = events.filter((e) => (selectedRunId === 'all' || e.runId === selectedRunId) && stage.agentRoles.includes(e.agent)).length;
+              const stageEventsCount = events.filter((e) => (selectedRunId === 'all' || e.runId === selectedRunId) && e.agent === stage.id).length;
 
               return (
                 <button
@@ -363,7 +267,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                   }`}
                 >
                   <Icon className={`w-3.5 h-3.5 ${isSelected ? stage.textColor : 'text-slate-400'}`} />
-                  <span>{stage.shortLabel}</span>
+                  <span>{index + 1}. {stepLabel(stage.id)}</span>
                   <span className="text-[11px] opacity-70 px-1 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800">
                     {stageEventsCount}
                   </span>
@@ -375,7 +279,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
           {/* ============================================================
               3. SCOPE FILTERS & SEARCH CONTROLS
               ============================================================ */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2 pt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2 pt-1">
             {/* Search Run Scope */}
             <div>
               <label className="block text-[11px] font-bold text-slate-500 mb-1">
@@ -414,29 +318,6 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                     {l.raw.name}
                   </option>
                 ))}
-              </select>
-            </div>
-
-            {/* Agent Role */}
-            <div>
-              <label className="block text-[11px] font-bold text-slate-500 mb-1">
-                Part of the app
-              </label>
-              <select
-                value={filterAgent}
-                onChange={(e) => setFilterAgent(e.target.value)}
-                className="w-full text-xs font-medium px-2.5 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-1 focus:ring-indigo-500 text-slate-800 dark:text-slate-200"
-              >
-                <option value="all">All parts</option>
-                <option value="finder">Finding businesses</option>
-                <option value="enrichment">Checking websites</option>
-                <option value="signal_harvest">Looking for signals</option>
-                <option value="buyer_intelligence">Reading reviews</option>
-                <option value="scoring">Scoring</option>
-                <option value="arbiter">Second check</option>
-                <option value="drafting">Writing drafts</option>
-                <option value="human_gate">Your reviews</option>
-                <option value="orchestrator">Running the search</option>
               </select>
             </div>
 
@@ -630,12 +511,12 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                   </div>
                   {expandedStageSections.selection && <div className="p-4 bg-white dark:bg-slate-950 space-y-3 border-t border-slate-200 dark:border-slate-800 text-xs">
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
-                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Verification</span><strong>{activeLead.raw.verificationStatus || 'unverified'}</strong></div>
-                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Right type of business</span><strong>{activeLead.raw.categoryMatchStatus || 'unknown'}</strong></div>
-                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">First check</span><strong>{activeLead.raw.yieldAssessment?.yieldBand || 'not evaluated'}</strong></div>
-                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Decision</span><strong>{activeLead.raw.prequalificationStatus || activeLead.status}</strong></div>
+                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Is it the right business?</span><strong>{humanize(activeLead.raw.verificationStatus || 'unverified')}</strong></div>
+                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Right type of business</span><strong>{humanize(activeLead.raw.categoryMatchStatus || 'unknown')}</strong></div>
+                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Can be a customer</span><strong>{humanize(activeLead.raw.commercialEligibility || 'unknown')}</strong></div>
+                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Decision</span><strong>{dispositionLabel(activeLead.disposition)}</strong></div>
                     </div>
-                    <div className="p-3 bg-slate-900 dark:bg-slate-950 rounded-xl text-slate-200 font-mono text-[12px] overflow-x-auto max-h-56 custom-scrollbar"><pre>{JSON.stringify({ selection: { verificationStatus: activeLead.raw.verificationStatus, categoryMatchStatus: activeLead.raw.categoryMatchStatus, yieldAssessment: activeLead.raw.yieldAssessment, prequalificationStatus: activeLead.raw.prequalificationStatus }, sourceObservations: activeLead.raw.sourceObservations, providerPayloadAvailableInStage1Event: Boolean(activeLeadProviderPayload) }, null, 2)}</pre></div>
+                    <div className="p-3 bg-slate-900 dark:bg-slate-950 rounded-xl text-slate-200 font-mono text-[12px] overflow-x-auto max-h-56 custom-scrollbar"><pre>{JSON.stringify({ verificationStatus: activeLead.raw.verificationStatus, verificationReasons: activeLead.raw.verificationReasons, categoryMatchStatus: activeLead.raw.categoryMatchStatus, commercialEligibility: activeLead.raw.commercialEligibility, eligibilityReasons: activeLead.raw.eligibilityReasons, sourceObservations: activeLead.raw.sourceObservations }, null, 2)}</pre></div>
                   </div>}
                 </div>
 
@@ -759,7 +640,7 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                   )}
                 </div>
 
-                {/* 4. 4-Dimension Routing & Scoring */}
+                {/* 5. Score and decision */}
                 <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                   <div
                     onClick={() => toggleStageSection('routing')}
@@ -770,14 +651,14 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                         5
                       </span>
                       <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                        Scored and checked again
+                        Score and decision
                       </h4>
                     </div>
                     <div className="flex items-center gap-2">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          copyJsonToClipboard({ scoring: activeLead.scoring, arbiter: activeLead.arbiter }, 'routing');
+                          copyJsonToClipboard({ scoring: activeLead.scoring, decisionSummary: activeLead.decisionSummary }, 'routing');
                         }}
                         className="text-[12px] font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1"
                       >
@@ -810,13 +691,13 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                       </div>
 
                       <div className="p-3 bg-slate-900 dark:bg-slate-950 rounded-xl text-slate-200 font-mono text-[12px] overflow-x-auto max-h-48 custom-scrollbar">
-                        <pre>{JSON.stringify({ scoring: activeLead.scoring, arbiter: activeLead.arbiter }, null, 2)}</pre>
+                        <pre>{JSON.stringify({ scoring: activeLead.scoring, decisionSummary: activeLead.decisionSummary }, null, 2)}</pre>
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* 5. Pitch Synthesis & Sequences */}
+                {/* 6. Drafts */}
                 <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                   <div
                     onClick={() => toggleStageSection('pitch')}

@@ -310,3 +310,27 @@ export function findOwnerName(text: string, businessName?: string | null): strin
   }
   return null;
 }
+
+/**
+ * The owner's name from the end of a reply to a review: "Thanks again! Mike
+ * Alvarez, Owner". The customer who is being thanked is not the owner, so the
+ * name must start the signature.
+ */
+export function findSignedOwner(replies: string[], businessName?: string | null): string | null {
+  for (const reply of replies) {
+    const parts = reply.split(/[.!?\n]+|\s[-–—~]+\s*|\b(?:regards|sincerely|(?<!the )best|cheers|respectfully),\s*/i).map((text) => text?.trim()).filter(Boolean);
+    for (const signature of [parts[parts.length - 1], parts.slice(-2).join(', ')]) {
+      const name = signature && findOwnerName(signature, businessName);
+      if (name && signature.toLowerCase().startsWith(name.toLowerCase())) return name;
+    }
+  }
+  return null;
+}
+
+// ---- The company behind the site -------------------------------------------------
+
+/** The registration number that British companies must print on their website. */
+export function findCompanyNumber(text: string): string | null {
+  const found = text.match(/(?:\bcompany\b|\bregistered in (?:england|scotland|wales|northern ireland|the uk)\b)[^\d]{0,40}?\b((?:SC|NI|OC|SO)\s?\d{6}|\d{7,8})\b/i)?.[1];
+  return found ? found.replace(/\s/g, '').toUpperCase().padStart(8, '0') : null;
+}

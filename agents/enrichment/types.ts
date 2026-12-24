@@ -3,7 +3,6 @@ import {
   EnrichmentFeatureDetections,
   ContactDiscoveryEvidence,
   JsonLdBusinessData,
-  BestContactRoute,
   InquiryPathAudit,
   FormEndpoint,
   EmbeddedFormWidget,
@@ -15,7 +14,6 @@ export interface ScrapedSignals {
   hasWebsite: boolean;
   websiteExistenceStatus: WebsiteExistenceStatus;
   sslStatus: 'https' | 'https_invalid_certificate' | 'http_only' | 'none' | 'unknown';
-  sslVerified?: boolean;
   fetchSucceeded: boolean;
   unreadReason?: UnreadReason;
   statusCode?: number;
@@ -29,7 +27,6 @@ export interface ScrapedSignals {
   detectedSocials: string[];
   detectedSocialUrls?: string[];
   detectedEmail: string | null;
-  emailEvidence?: string[];
   contactDiscovery?: {
     emails: ContactDiscoveryEvidence[];
     phones: ContactDiscoveryEvidence[];
@@ -43,7 +40,6 @@ export interface ScrapedSignals {
   };
   serviceOfferings?: string[];
   jsonLdData?: JsonLdBusinessData | null;
-  bestContactRoute?: BestContactRoute;
   rawTextSample: string;
   heuristicFlags: string[];
   features: EnrichmentFeatureDetections;
@@ -61,21 +57,21 @@ export interface ScrapedSignals {
   ownerName?: string | null;
   /** The site promises 24/7 or emergency service. */
   promisesEmergencyService?: boolean;
+  /** House numbers and streets on the site, to compare with the listing. */
+  streets?: string[];
+  /** The British company number printed on the site. */
+  companyNumber?: string | null;
   detectedAdSpend: boolean;
   detectedEcommercePlatform: string | null;
   hiringSignal: boolean;
   socialPlatformCount: number;
-  linkHubWebsite?: string | null;
-  pageCount?: number;
-  pageTypes?: string[];
-  internalLinkCount?: number;
+  /** Every page that was read. */
+  pages?: Array<{ url: string; kind: string; words: number }>;
   accessibilityScore?: number;
   accessibilityDeficiencies?: string[];
   promptInjectionDetected?: boolean;
-  securityWarnings?: string[];
   contentLanguage?: 'english' | 'mixed' | 'non_english_or_unknown';
   featureDetectionConfidence?: number;
-  featureDetectionWarning?: string;
   performanceTiming?: {
     responseMs: number;
     domContentLoadedMs: number;

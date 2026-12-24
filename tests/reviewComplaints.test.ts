@@ -7,12 +7,10 @@ import { PublicReviewSnippet, RawLeadData } from '../src/types';
 const monthsAgo = (months: number) => new Date(Date.now() - months * 30 * 86_400_000).toISOString();
 const themes = (text: string, rating?: number) => findComplaints(text, rating).map((hit) => hit.theme);
 const lead = { placeId: 'p', name: 'Oak Tree Service', category: 'Tree service', city: 'Austin', userRatingsTotal: 120, rating: 4.6 } as RawLeadData;
-const signalsFor = (reviews: PublicReviewSnippet[]) => detectReviewSignals({
-  enrichment: { hasWebsite: true, websiteQuality: 'decent', signals: [], summary: '', reviewIntelligence: analyzeReviewIntelligence(lead, reviews) } as any,
-  place: null,
-  cohort: { available: false } as any,
-  reviewSnippets: reviews,
-});
+const signalsFor = (reviews: PublicReviewSnippet[]) => detectReviewSignals(
+  { hasWebsite: true, websiteQuality: 'decent', signals: [], summary: '', reviewIntelligence: analyzeReviewIntelligence(lead, reviews) } as any,
+  { ...lead, publicReviewSnippets: reviews },
+);
 
 /** Only a real complaint may become pain, and one clear complaint is enough to count. */
 export async function testReviewComplaints() {

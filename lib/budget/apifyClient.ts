@@ -801,91 +801,74 @@ export async function runGoogleMapsActor(
   throw lastError instanceof Error ? lastError : new ApifyRunError('All configured Apify accounts failed');
 }
 
-/**
- * Refreshes recent Google reviews for exact, already-known place URLs.
- * This is intentionally separate from discovery: it never searches for new
- * businesses and is only called by the P1/P2 temporal monitor.
- */
-export async function runGoogleReviewsRefresh(
-  placeUrls: string[],
-  onProgress?: (message: string, data?: Record<string, unknown>) => void,
-  options?: { maxReviews?: number; purpose?: 'initial_prequalification' | 'temporal_monitor'; localRunId?: string; shouldCancel?: () => Promise<boolean> },
+/** Reads Google reviews of known places, a fixed number for each. It never looks for new businesses. */
+export async function runGoogleReviews(
+  placeIds: string[],
+  options: {
+    maxReviews: number;
+    sort: 'lowestRanking' | 'newest';
+    /** Only reviews written after this date. */
+    since?: string;
+    localRunId?: string;
+    shouldCancel?: () => Promise<boolean>;
+    onProgress?: (message: string, data?: Record<string, unknown>) => void;
+  },
 ): Promise<ApifyReviewRefreshResponse> {
-  const urls = Array.from(new Set(placeUrls.filter((url) => /^https?:\/\//i.test(url))));
-  if (!urls.length) return { results: [], costUsd: 0, provenance: { provider: 'apify', actorId: '', runId: null, datasetId: null, retrievedAt: new Date().toISOString() } };
+  const { maxReviews, sort, since, localRunId, shouldCancel, onProgress } = options;
+  // New businesses come first. What re-checks may spend is capped on its own.
+  const bucket = sort === 'newest' ? 'review_monitoring' : 'maps_discovery';
   const accounts = getApifyAccountTokens();
+  if (!accounts.length) throw new ApifyRunError('No Apify account token is configured, so reviews cannot be read');
   const actorId = process.env.APIFY_GOOGLE_REVIEWS_ACTOR_ID?.trim() || 'compass/google-maps-reviews-scraper';
-  const maxReviews = Math.max(1, Math.min(100, Number(options?.maxReviews || process.env.APIFY_REVIEW_REFRESH_MAX_REVIEWS || 25)));
-  const estimatedCost = apifyBudgetTracker.estimateActorCost('reviews', urls.length * maxReviews);
+  const estimatedCost = apifyBudgetTracker.estimateActorCost('reviews', placeIds.length * maxReviews);
 
-  const execute = async (token: string, accountName: string): Promise<ApifyReviewRefreshResponse> => {
+  const execute = async (token: string): Promise<ApifyReviewRefreshResponse> => {
     const client = new ApifyClient({ token });
-    onProgress?.(`${options?.purpose === 'initial_prequalification' ? 'Pre-scoring review sample' : 'Refreshing'} up to ${maxReviews} newest Google reviews for ${urls.length} lead(s) via Apify account ${accountName}.`, { provider: 'apify_google_reviews', account: accountName, places: urls.length, maxReviews, purpose: options?.purpose || 'temporal_monitor' });
     const run = await retryTransientApify(() => client.actor(actorId).start({
-      startUrls: urls.map((url) => ({ url })),
-      maxReviews,
-      reviewsSort: 'newest',
-      reviewsOrigin: 'google',
-      personalData: false,
-      language: process.env.APIFY_REVIEW_REFRESH_LANGUAGE || 'en',
-    }), 'review actor start', onProgress, options?.shouldCancel);
+      placeIds, maxReviews, reviewsSort: sort, reviewsOrigin: 'google', personalData: false, language: 'en',
+      ...(since ? { reviewsStartDate: since } : {}),
+    }), 'review actor start', onProgress, shouldCancel);
     if (!run?.id) throw new ApifyRunError('Apify review refresh did not return a run ID');
-    registerApifyRun(options?.localRunId, run.id, token);
+    registerApifyRun(localRunId, run.id, token);
     let finished = run;
     const startedAt = Date.now();
     try {
       while (!['SUCCEEDED', 'FAILED', 'TIMED-OUT', 'ABORTED'].includes(String(finished.status))) {
-        if (options?.shouldCancel && await options.shouldCancel()) {
-          await cancelApifyRuns(options.localRunId || '');
+        if (shouldCancel && await shouldCancel()) {
+          await cancelApifyRuns(localRunId || '');
           throw new ApifyRunError(`Google review refresh cancelled by operator (run ${run.id})`, 'timeout');
         }
         if (Date.now() - startedAt > 180000) throw new ApifyRunError(`Google review refresh exceeded the polling limit (run ${run.id})`, 'timeout');
         await new Promise((resolve) => setTimeout(resolve, 5000));
-        finished = await retryTransientApify(() => client.run(run.id).get(), 'review status poll', onProgress, options?.shouldCancel);
+        finished = await retryTransientApify(() => client.run(run.id).get(), 'review status poll', onProgress, shouldCancel);
       }
     } finally {
-      unregisterApifyRun(options?.localRunId, run.id);
+      unregisterApifyRun(localRunId, run.id);
     }
     if (finished.status !== 'SUCCEEDED') throw new ApifyRunError(`Google review refresh failed with status "${finished.status}"${finished.statusMessage ? `: ${finished.statusMessage}` : ''}`);
     if (!finished.defaultDatasetId) throw new ApifyRunError('Google review refresh completed without a dataset');
     const { items } = await retryTransientApify(
-      () => client.dataset(finished.defaultDatasetId!).listItems({ limit: 10000 }),
-      'review dataset download',
-      onProgress,
-      options?.shouldCancel
+      () => client.dataset(finished.defaultDatasetId!).listItems({ limit: 10000 }), 'review dataset download', onProgress, shouldCancel
     );
-    const validItems = validateApifyReviewItems(items as unknown[]);
     const costUsd = typeof finished.usageTotalUsd === 'number' ? finished.usageTotalUsd : estimatedCost;
-    return { results: validItems, costUsd, provenance: { provider: 'apify', actorId, runId: finished.id || null, datasetId: finished.defaultDatasetId, retrievedAt: new Date().toISOString() } };
+    return { results: validateApifyReviewItems(items as unknown[]), costUsd, provenance: { provider: 'apify', actorId, runId: finished.id || null, datasetId: finished.defaultDatasetId, retrievedAt: new Date().toISOString() } };
   };
 
-  if (!accounts.length) {
-    throw new ApifyRunError('No named Apify account token is configured for Google review refresh');
-  }
-  let lastError: unknown;
-  try {
-    for (const [index, account] of accounts.entries()) {
-      try {
-        onProgress?.(`Trying Apify review account ${account.name}${index > 0 ? ` (failover ${index + 1}/${accounts.length})` : ''}.`, { provider: 'apify_google_reviews', account: account.name, accountIndex: index });
-        const reservation = apifyBudgetTracker.tryReserve(account.name, estimatedCost, 'review_monitoring');
-        if (!reservation) {
-          onProgress?.(`Skipping Apify review account ${account.name}: its local monthly budget or review_monitoring bucket is exhausted.`, { provider: 'apify_google_reviews', account: account.name, status: 'budget_exhausted' });
-          continue;
-        }
-        try {
-          const response = await execute(account.token, account.name);
-          apifyBudgetTracker.settleReservation(reservation, response.costUsd);
-          return response;
-        } catch (accountError) {
-          apifyBudgetTracker.settleReservation(reservation, estimatedCost);
-          throw accountError;
-        }
-      } catch (err) {
-        lastError = err;
-        if (!canFailoverApifyError(err) || index === accounts.length - 1) throw err;
-        logger.warn({ account: account.name, err: (err as any)?.message || String(err) }, '[Apify] Review account failed; trying next named account');
-      }
+  onProgress?.(`Reading up to ${maxReviews} Google reviews for each of ${placeIds.length} business(es).`, { provider: 'apify_google_reviews', places: placeIds.length, maxReviews, sort });
+  let lastError: unknown = new ApifyRunError('The monthly budget for reviews is used up');
+  for (const [index, account] of accounts.entries()) {
+    const reservation = apifyBudgetTracker.tryReserve(account.name, estimatedCost, bucket);
+    if (!reservation) continue;
+    try {
+      const response = await execute(account.token);
+      apifyBudgetTracker.settleReservation(reservation, response.costUsd);
+      return response;
+    } catch (error) {
+      apifyBudgetTracker.settleReservation(reservation, estimatedCost);
+      lastError = error;
+      if (!canFailoverApifyError(error)) throw error;
+      logger.warn({ account: account.name, next: accounts[index + 1]?.name, err: (error as any)?.message || String(error) }, '[Apify] Reading reviews failed with this account');
     }
-    throw lastError instanceof Error ? lastError : new ApifyRunError('All configured Apify review accounts failed');
-  } catch (err) { throw err; }
+  }
+  throw lastError;
 }

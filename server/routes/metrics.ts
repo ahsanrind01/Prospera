@@ -3,13 +3,13 @@ import { getServiceStatus } from '../../lib/telemetry/serviceStatus';
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
 import { logger } from '../../lib/core/logger';
-import { calculateFunnelMetrics, calculateRevenueMetrics } from '../../lib/telemetry/funnelMetrics';
+import { calculateFunnelMetrics, calculateRevenueMetrics, isGoodLead } from '../../lib/telemetry/funnelMetrics';
 import { summarizeRejectionFeedback } from '../../lib/telemetry/rejectionFeedback';
 import { buildOutcomeCalibrationReport } from '../services/calibration/outcomeCalibration';
 import { buildEvidenceCoverageMetrics, buildHumanGateMetrics, buildLeadCoverageMetrics, buildProviderReliabilityMetrics, buildVerticalCalibration } from '../../lib/telemetry/observabilityMetrics';
-import { getPromptPolicyContractStatus } from '../../lib/telemetry/promptPolicyContract';
 import { getSecurityPosture } from '../../lib/telemetry/securityPosture';
 import { getProviderCircuitSnapshot } from '../../lib/budget/providerCircuitBreaker';
+import { DEFAULT_MIN_SCORE } from '../../lib/leadEngine/leadDecision';
 import { requireAdminAuth } from '../middleware/auth';
 
 export const metricsRouter = Router();
@@ -62,9 +62,8 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
         verificationRequired: allLeads.filter((lead) => lead.status === 'verification_required').length,
         nurture: allLeads.filter((lead) => lead.status === 'nurture').length,
         outreachReady: allLeads.filter((lead) => ['awaiting_approval', 'approved', 'qualified_no_contact'].includes(lead.status)).length,
-        manualChannelReady: allLeads.filter((lead) => Boolean(lead.draft?.channel && lead.draft.channel !== 'email' && lead.draft.sequence)).length,
-        pipelineConcurrency: Math.max(1, Number(process.env.PIPELINE_LEAD_CONCURRENCY || 1)),
-        minimumScore: Number(process.env.REJECT_BELOW_SCORE || 45),
+        manualChannelReady: allLeads.filter((lead) => lead.status === 'qualified_no_contact').length,
+        minimumScore: DEFAULT_MIN_SCORE,
         note: 'Counts are observed persisted leads, not a forecast. Email delivery is intentionally excluded from this view.',
       },
       dataNotes: {
@@ -123,7 +122,7 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
     const recentRuns = allRuns.filter((run) => new Date(run.startedAt).getTime() >= windowStart);
     const runMetrics = allRuns.map((run) => {
       const runLeads = allLeads.filter((lead) => lead.runId === run.id);
-      const qualified = runLeads.filter((lead) => (lead.finalScore ?? 0) >= 60 && !['rejected', 'failed', 'verification_required'].includes(lead.status)).length;
+      const qualified = runLeads.filter(isGoodLead).length;
       return { runId: run.id, startedAt: run.startedAt, status: run.status, leads: runLeads.length, qualifiedLeads: qualified };
     });
     const humanRejections = statusTransitions.filter((transition) => transition.source === 'human_gate' && transition.toStatus === 'rejected').length;
@@ -206,11 +205,6 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
     const avgConfidence =
       confidences.length > 0 ? Math.round(confidences.reduce((a, b) => a + b, 0) / confidences.length) : 0;
 
-    const arbiterEvaluated = allLeads.filter((lead) => Boolean(lead.arbiter)).length;
-    const arbiterDisagreements = allLeads.filter((lead) => lead.arbiter?.agrees === false).length;
-    const arithmeticCorrections = allLeads.filter((lead) => lead.arbiter?.arithmeticMismatch === true).length;
-    const scoreCorrections = allLeads.filter((lead) => lead.arbiter?.agrees === false && typeof lead.arbiter?.adjustedScore === 'number').length;
-
     const categoryMap: Record<string, { total: number; qualified: number; p1: number }> = {};
     const cityMap: Record<string, number> = {};
     const lostReasonsMap: Record<string, number> = {};
@@ -221,7 +215,7 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
       const cat = l.raw.category || 'Other';
       if (!categoryMap[cat]) categoryMap[cat] = { total: 0, qualified: 0, p1: 0 };
       categoryMap[cat].total++;
-      if ((l.finalScore ?? 0) >= 60 && !['rejected', 'failed', 'verification_required'].includes(l.status)) categoryMap[cat].qualified++;
+      if (isGoodLead(l)) categoryMap[cat].qualified++;
       if (l.priority === 'P1' || l.scoring?.priority === 'P1') categoryMap[cat].p1++;
 
       const city = l.raw.city || 'Unknown';
@@ -320,17 +314,10 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
       const selected = allLeads.filter((lead) => lead.contactStrategy?.recommendedChannel === channel);
       return { channel, selected: selected.length, positiveOutcomes: selected.filter((lead) => ['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length };
     });
-    const arbiterTrend = allRuns.map((run) => {
-      const runLeads = allLeads.filter((lead) => lead.runId === run.id);
-      const evaluated = runLeads.filter((lead) => Boolean(lead.arbiter)).length;
-      const disagreements = runLeads.filter((lead) => lead.arbiter?.agrees === false).length;
-      return { runId: run.id, startedAt: run.startedAt, evaluated, disagreements, disagreementRate: evaluated > 0 ? Number((disagreements / evaluated * 100).toFixed(2)) : null };
-    }).filter((item) => item.evaluated > 0);
-
     res.json({
       generatedAt: new Date().toISOString(),
       scope: 'All persisted leads and runs',
-      qualifiedDefinition: 'Final score ≥ 60, not excluded, rejected, failed, or awaiting verification.',
+      qualifiedDefinition: 'Hot and warm leads. Not counted: rejected, failed, put aside for later, or with an open question.',
       totalLeads,
       qualifiedLeads,
       p1Leads,
@@ -374,7 +361,6 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
           p95: reviewPercentile(0.95),
           perQualifiedLead: qualifiedLeads > 0 && reviewDurations.length ? reviewDurations.reduce((sum, duration) => sum + duration, 0) / qualifiedLeads : null,
         },
-        arbiterDisagreementRate: arbiterEvaluated > 0 ? arbiterDisagreements / arbiterEvaluated : null,
         runMetrics,
         channelOutcomes,
         channelSelections,
@@ -382,22 +368,12 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
       },
       avgScore,
       avgConfidence,
-      arbiterMetrics: {
-        evaluated: arbiterEvaluated,
-        disagreements: arbiterDisagreements,
-        disagreementRate: arbiterEvaluated > 0 ? Math.round((arbiterDisagreements / arbiterEvaluated) * 100) : null,
-        arithmeticCorrections,
-        scoreCorrections,
-        note: 'Correction accuracy and bias reduction require human-labeled scores or downstream sales outcomes; use the offline ablation harness for those metrics.',
-      },
       evidenceCoverage,
       dataCoverage,
       humanGateMetrics,
       providerReliability,
       providerCircuits: getProviderCircuitSnapshot(),
-      arbiterTrend,
       verticalCalibration,
-      promptPolicyContract: getPromptPolicyContractStatus(),
       securityPosture: getSecurityPosture(),
       topIndustries,
       topCities,
@@ -458,7 +434,7 @@ metricsRouter.get('/signal-emissions', requireAdminAuth, async (req: Request, re
 
     const emissionMap = new Map<string, {
       type: string;
-      kind: 'money' | 'pain' | 'change';
+      kind: string;
       count: number;
       totalWeight: number;
       sources: Record<string, number>;
@@ -489,7 +465,7 @@ metricsRouter.get('/signal-emissions', requireAdminAuth, async (req: Request, re
         totalSignalsEmitted++;
         const existing = emissionMap.get(s.type) || {
           type: s.type,
-          kind: (s.kind as any) || 'pain',
+          kind: s.kind || 'pain',
           count: 0,
           totalWeight: 0,
           sources: {},

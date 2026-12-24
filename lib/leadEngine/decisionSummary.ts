@@ -1,56 +1,31 @@
-import { BuyerIntelligenceOutput, DecisionSummary, EnrichmentOutput, HarvestedSignal, RawLeadData, ScoringOutput, SignalHarvestOutput } from '../../src/types';
+import type { DecisionSummary, HarvestedSignal, RawLeadData, SignalHarvestOutput } from '../../src/types';
+import { signalLabel } from '../signals/signalList';
+import type { LeadDecision } from './leadDecision';
+import { MONTHLY_FEE_USD } from './leadGenModes';
+import { findTrade, JOB_VALUE_USD } from './trades';
 
-function quoteFromSignal(signal?: HarvestedSignal): string | null {
-  const value = signal?.value as any;
-  const quote = value?.topQuote || value?.quotes?.[0]?.quotedText;
-  return typeof quote === 'string' && quote.trim() ? quote.trim() : null;
+function customerQuote(signal: HarvestedSignal): string | null {
+  const text = String((signal.value as { topQuote?: string } | null)?.topQuote || '').replace(/\s+/g, ' ').trim();
+  return text ? `"${text.length > 180 ? `${text.slice(0, 177)}...` : text}"` : null;
 }
 
-function cleanQuote(value: string): string {
-  const text = value.replace(/\s+/g, ' ').trim();
-  return text.length > 180 ? `${text.slice(0, 177)}...` : text;
-}
-
-/** Builds the operator fact sheet from deterministic evidence, not LLM prose. */
-export function buildDecisionSummary(input: {
-  raw: RawLeadData;
-  enrichment?: EnrichmentOutput;
-  harvest?: SignalHarvestOutput;
-  scoring?: ScoringOutput;
-  buyerIntelligence?: BuyerIntelligenceOutput;
-  contactability?: string | null;
-  estimatedDealValue?: number;
-  monthlyFee?: number;
-}): DecisionSummary {
-  const signals = input.harvest?.signals || [];
-  const painSignal = signals.filter((signal) => signal.kind === 'pain').sort((a, b) => b.weight - a.weight)[0];
-  const moneySignal = signals.filter((signal) => signal.kind === 'money').sort((a, b) => b.weight - a.weight)[0];
-  const reviewQuote = quoteFromSignal(painSignal) || (input.raw.publicReviewSnippets || [])
-    .filter((review) => (review.rating || 5) <= 3 && review.text?.trim())
-    .map((review) => review.text.trim())[0];
-  const dealValue = Math.max(1, input.estimatedDealValue || 0);
-  const monthlyFee = Math.max(1, input.monthlyFee || 0);
-  const latestReviewAt = input.raw.reviewMonitoring?.latestReviewAt;
-  const parsedLatestReviewAt = latestReviewAt ? Date.parse(latestReviewAt) : NaN;
-  const daysSinceReview = Number.isFinite(parsedLatestReviewAt)
-    ? Math.max(0, Math.floor((Date.now() - parsedLatestReviewAt) / 86400000))
-    : null;
-  const changeSignal = signals.filter((signal) => signal.kind === 'change').sort((a, b) => b.weight - a.weight)[0];
-  const contactability = input.contactability || 'C0';
-
+/** The few lines that the user reads before anything else. Facts only, and what is our own estimate says so. */
+export function buildDecisionSummary(decision: LeadDecision, raw: RawLeadData, harvest: SignalHarvestOutput): DecisionSummary {
+  const { topProblem, topDemand } = decision;
+  const name = (signal: HarvestedSignal) => signalLabel(signal.type) || signal.detail;
+  const others = harvest.signals.filter((signal) => signal.kind === 'pain' && signal !== topProblem).map(name);
+  const change = harvest.signals.find((signal) => signal.kind === 'change');
+  const jobValue = (findTrade(raw.category) || findTrade(raw.requestedCategory))?.jobValue;
+  const fee = `The service costs $${MONTHLY_FEE_USD.from} to $${MONTHLY_FEE_USD.to} a month.`;
   return {
-    door: painSignal?.type || 'no_current_inquiry_loss_door',
-    doorQuote: reviewQuote ? `"${cleanQuote(reviewQuote)}"` : painSignal?.detail || 'No quote-level pain evidence collected.',
-    moneyProof: moneySignal
-      ? `${moneySignal.type}: ${moneySignal.detail}`
-      : 'No direct money proof observed; commercial fit remains unconfirmed.',
-    painEvidence: painSignal ? `${painSignal.type}: ${painSignal.detail}` : 'No qualifying pain signal observed.',
-    contactabilityRung: contactability,
-    whyNow: changeSignal
-      ? `${changeSignal.type} is active${changeSignal.expiresAt ? ` until ${new Date(changeSignal.expiresAt).toLocaleDateString()}` : ''}.`
-      : daysSinceReview !== null
-      ? `Latest observed review activity was ${daysSinceReview} day${daysSinceReview === 1 ? '' : 's'} ago.`
-      : 'No time-sensitive trigger observed.',
-    oneExtraCustomerMath: `At an estimated customer value of $${Math.round(dealValue).toLocaleString()}, one customer covers approximately ${Math.max(1, Math.round(dealValue / monthlyFee))} month${Math.round(dealValue / monthlyFee) === 1 ? '' : 's'} of the $${Math.round(monthlyFee).toLocaleString()}/month fee.`,
+    door: topProblem ? name(topProblem) : 'No clear problem found',
+    doorQuote: topProblem ? customerQuote(topProblem) || topProblem.detail : 'Ask how they handle calls that nobody can pick up.',
+    moneyProof: topDemand ? topDemand.detail : 'We found no sign of many customers.',
+    painEvidence: others.length ? `${others.join('. ')}.` : 'Nothing else.',
+    contactabilityRung: decision.contactability,
+    whyNow: change ? change.detail : 'Nothing new since the last check.',
+    oneExtraCustomerMath: jobValue
+      ? `Our own estimate: one job in this trade is worth about $${JOB_VALUE_USD[jobValue].toLocaleString('en-US')}. ${fee} Ask the owner for the real number.`
+      : `We do not know what one job is worth in this trade. ${fee} Ask the owner.`,
   };
 }

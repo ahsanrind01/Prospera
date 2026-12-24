@@ -1,16 +1,81 @@
-import { HarvestedSignal, TemporalTrigger, LeadRecord, ContactabilityRung } from '../../src/types';
+import { randomUUID } from 'node:crypto';
+import type { EnrichmentOutput, HarvestedSignal, PublicReviewSnippet, RawLeadData, TemporalTrigger } from '../../src/types';
+import { signalLabel, type ChangeSignalType } from './signalList';
 
 /**
- * Temporal Change-to-Signal Bridge (§5.4, §20.3)
- * Converts active, unexpired temporal triggers into harvested change signals
- * with deterministic 45-day freshness decay.
+ * What changed about a business since the last check. A change is a reason to
+ * write now, and it loses its value over 45 days.
  */
+const COUNTS_FOR_DAYS = 45;
+const DAY = 86_400_000;
+
+/** What one check found out about a business. */
+export interface CheckedFacts {
+  raw: RawLeadData;
+  enrichment: EnrichmentOutput;
+}
+
+/** The complaints that mean lost customers. Trouble with a price or a wait is no reason to write. */
+const LOST_INQUIRY_THEMES = ['customer_reported_unreachable', 'booking_friction'];
+
+const bookingTool = (site: EnrichmentOutput) => site.bookingProvider || site.siteTools?.find((tool) => tool.kind === 'booking')?.name || null;
+const advertises = (site: EnrichmentOutput) => Object.values(site.adTags || {}).some(Boolean);
+const words = (review: PublicReviewSnippet) => `"${review.text.replace(/\s+/g, ' ').trim().slice(0, 160)}"`;
+
+/**
+ * Compares two checks. A fact counts only when it was known both times, so a
+ * page that did not load once is never reported as a change.
+ */
+export function findChanges(leadId: string, before: CheckedFacts & { checkedAt: string }, after: CheckedFacts, now = new Date()): TemporalTrigger[] {
+  const changes: TemporalTrigger[] = [];
+  const add = (type: ChangeSignalType, previousValue: unknown, currentValue: unknown, evidence: string[] = []) => changes.push({
+    id: `trigger_${randomUUID()}`, leadId, type, previousValue, currentValue, confidence: 0.9, evidence, status: 'active',
+    detectedAt: now.toISOString(), expiresAt: new Date(now.getTime() + COUNTS_FOR_DAYS * DAY).toISOString(),
+  });
+
+  // The website.
+  const was = before.enrichment;
+  const is = after.enrichment;
+  const opened = was.websiteExistenceStatus === 'exists';
+  const opens = is.websiteExistenceStatus === 'exists';
+  if (opened && is.unreadReason === 'gone') add('website_recently_disappeared', before.raw.website, null);
+  if (was.hasWebsite === false && opens) add('website_recently_launched', null, after.raw.website);
+  if (opened && opens) {
+    const paths = [['bookingStatus', 'booking_path_became_broken'], ['formStatus', 'inquiry_form_became_broken']] as const;
+    for (const [path, type] of paths) {
+      if (was.inquiryPathAudit?.[path] === 'working' && is.inquiryPathAudit?.[path] === 'broken') add(type, 'working', 'broken', is.inquiryPathAudit.failureReasons.slice(0, 2));
+    }
+    if (bookingTool(was) && !bookingTool(is) && is.bookingDetectionStatus === 'not_detected') add('booking_system_removed', bookingTool(was), null);
+    if (was.adTags && !advertises(was) && advertises(is)) add('ads_appeared', false, true);
+    if (was.hiringSignal === false && is.hiringSignal) add('new_hiring_signal', false, true);
+  }
+
+  // Google's own figures.
+  const [oldRating, rating] = [before.raw.rating || 0, after.raw.rating || 0];
+  if (rating > 0 && oldRating - rating >= 0.19) add('rating_declined', oldRating, rating);
+  const [oldCount, count] = [before.raw.userRatingsTotal || 0, after.raw.userRatingsTotal || 0];
+  if (oldCount > 0 && count - oldCount >= 5) add('review_volume_increased', oldCount, count);
+  if (before.raw.businessStatus && after.raw.businessStatus && before.raw.businessStatus !== after.raw.businessStatus) {
+    add('business_status_changed', before.raw.businessStatus, after.raw.businessStatus);
+  }
+
+  // What customers wrote since then. The date of the review decides: a second look can also bring up old reviews.
+  const isNew = (date?: string | null) => Date.parse(date || '') > Date.parse(before.checkedAt);
+  const bad = (after.raw.publicReviewSnippets || []).filter((review) => isNew(review.publishedAt) && (review.rating ?? 5) <= 3);
+  if (bad.length) add('new_negative_review', 0, bad.length, bad.slice(0, 2).map(words));
+  for (const { theme, count: total, quotes = [] } of is.reviewIntelligence?.themes || []) {
+    const fresh = quotes.filter((quote) => isNew(quote.publishedAt));
+    if (!fresh.length || !LOST_INQUIRY_THEMES.includes(theme)) continue;
+    add(total > fresh.length ? 'review_complaint_theme_increased' : 'new_review_complaint_theme',
+      { theme, count: total - fresh.length }, { theme, count: total, quotes: fresh.map((quote) => quote.quotedText) });
+  }
+  return changes;
+}
 
 export function calculateTriggerFreshness(detectedAt: string): number {
   const parsed = Date.parse(detectedAt);
   if (Number.isNaN(parsed)) return 1.0;
-  const daysSinceDetected = Math.max(0, (Date.now() - parsed) / 86400000);
-  const freshness = 1 - daysSinceDetected / 45;
+  const freshness = 1 - Math.max(0, Date.now() - parsed) / DAY / COUNTS_FOR_DAYS;
   // Freshness floor of 0.2, max 1.0
   return Number(Math.max(0.2, Math.min(1.0, freshness)).toFixed(4));
 }
@@ -26,203 +91,56 @@ export function isTriggerActiveAndUnexpired(trigger: TemporalTrigger): boolean {
   return true;
 }
 
-export function getChangeSignalBaseWeightAndKind(triggerType: string, triggerValue?: unknown): {
-  kind: 'change';
-  baseWeight: number;
-} {
-  switch (triggerType) {
-    case 'rating_declined':
-      return { kind: 'change', baseWeight: 35 };
-    case 'review_count_rose':
-      return { kind: 'change', baseWeight: 20 };
-    case 'new_review_complaint_theme': {
-      const theme = (triggerValue as any)?.theme || (triggerValue as any)?.currentValue?.theme;
-      if (theme === 'customer_reported_unreachable' || theme === 'unanswered_phone') {
-        return { kind: 'change', baseWeight: 45 };
-      }
-      return { kind: 'change', baseWeight: 40 };
-    }
-    case 'meta_ad_campaign_started':
-      return { kind: 'change', baseWeight: 40 };
-    case 'meta_ad_campaign_stopped':
-      return { kind: 'change', baseWeight: 30 };
-    case 'website_became_unreachable':
-    case 'website_recently_disappeared':
-      return { kind: 'change', baseWeight: 45 };
-    case 'booking_system_removed':
-    case 'booking_path_became_broken':
-    case 'inquiry_form_became_broken':
-      return { kind: 'change', baseWeight: 35 };
-    case 'inquiry_path_mobile_degraded':
-      return { kind: 'change', baseWeight: 30 };
-    case 'booking_path_recovered':
-    case 'inquiry_form_recovered':
-      return { kind: 'change', baseWeight: 15 };
-    case 'website_redesigned':
-    case 'website_quality_declined':
-      return { kind: 'change', baseWeight: 25 };
-    case 'new_negative_review':
-    case 'review_complaint_theme_increased':
-      return { kind: 'change', baseWeight: 40 };
-    case 'review_volume_increased':
-    case 'ads_appeared':
-    case 'ad_activity_increased':
-      return { kind: 'change', baseWeight: 30 };
-    default:
-      return { kind: 'change', baseWeight: 25 };
-  }
+interface Change {
+  weight: number;
+  /** The change in words. Without it, the name of the signal says enough. */
+  tell?: (before: any, after: any) => string;
 }
+const complaint = (_: unknown, after: any) => {
+  const quote = after?.quotes?.[0];
+  const what = after?.theme === 'booking_friction' ? 'booking is hard' : 'nobody answers';
+  return `A new review says that ${what}${quote ? `: "${String(quote).slice(0, 160)}"` : '.'}`;
+};
 
-/**
- * Converts active, unexpired temporal triggers into HarvestedSignal rows.
- * Idempotent: produces at most one signal row per unique trigger ID.
- */
+/** How much a change matters as a reason to write now. A change that is not listed says little about lost inquiries. */
+const CHANGES: Record<string, Change> = {
+  website_recently_disappeared: { weight: 45, tell: () => 'The website worked at the last check and does not open now.' },
+  new_review_complaint_theme: { weight: 45, tell: complaint },
+  review_complaint_theme_increased: { weight: 40, tell: complaint },
+  new_negative_review: { weight: 40, tell: (_, after) => `${after} new bad ${Number(after) === 1 ? 'review' : 'reviews'} since the last check.` },
+  rating_declined: { weight: 35, tell: (before, after) => `The Google rating fell from ${before} to ${after}.` },
+  booking_system_removed: { weight: 35 },
+  booking_path_became_broken: { weight: 35, tell: () => 'The booking link worked at the last check and fails now.' },
+  inquiry_form_became_broken: { weight: 35, tell: () => 'The contact page worked at the last check and fails now.' },
+  ads_appeared: { weight: 30 },
+  review_volume_increased: { weight: 30, tell: (before, after) => `Google reviews rose from ${before} to ${after}.` },
+  new_hiring_signal: { weight: 20 },
+  website_recently_launched: { weight: 20 },
+};
+
+/** Turns the active changes of a lead into signals, one for each. The score applies their age, so the weight here is the full weight. */
 export function triggersToSignals(triggers: TemporalTrigger[] = []): HarvestedSignal[] {
-  const signals: HarvestedSignal[] = [];
-  const seenTriggerIds = new Set<string>();
-
-  for (const trigger of triggers) {
-    if (!trigger || !trigger.id) continue;
-    if (seenTriggerIds.has(trigger.id)) continue;
-    seenTriggerIds.add(trigger.id);
-
-    if (!isTriggerActiveAndUnexpired(trigger)) continue;
-
+  const unique = new Map(triggers.filter((trigger) => trigger?.id && isTriggerActiveAndUnexpired(trigger)).map((trigger) => [trigger.id, trigger]));
+  return [...unique.values()].map((trigger) => {
+    const { type, previousValue, currentValue } = trigger;
+    const change: Change = CHANGES[type] || { weight: 10 };
     const freshness = calculateTriggerFreshness(trigger.detectedAt);
-    const { kind, baseWeight } = getChangeSignalBaseWeightAndKind(trigger.type, trigger.currentValue);
-    const effectiveWeight = Math.max(1, Math.round(baseWeight * freshness));
-
-    const prevStr = trigger.previousValue !== undefined ? JSON.stringify(trigger.previousValue) : 'none';
-    const currStr = trigger.currentValue !== undefined ? JSON.stringify(trigger.currentValue) : 'detected';
-
-    signals.push({
-      kind,
-      type: trigger.type,
+    return {
+      kind: 'change',
+      type,
       strength: freshness >= 0.7 ? 'strong' : freshness >= 0.4 ? 'medium' : 'weak',
-      weight: effectiveWeight,
-      detail: `Temporal change detected: ${trigger.type.replace(/_/g, ' ')} (${prevStr} -> ${currStr}, freshness ${(freshness * 100).toFixed(0)}%)`,
-      value: {
-        triggerId: trigger.id,
-        leadId: trigger.leadId,
-        identityId: trigger.identityId,
-        previousValue: trigger.previousValue,
-        currentValue: trigger.currentValue,
-        freshness,
-        rawEvidence: trigger.evidence,
-      },
+      weight: change.weight,
+      detail: change.tell?.(previousValue, currentValue) || `${signalLabel(type) || type.replace(/_/g, ' ')}.`,
+      value: { triggerId: trigger.id, previousValue, currentValue, evidence: trigger.evidence },
       triggerId: trigger.id,
-      previousValue: trigger.previousValue,
-      currentValue: trigger.currentValue,
+      previousValue,
+      currentValue,
       expiresAt: trigger.expiresAt,
       freshness,
       source: 'temporal_change',
       sourceUrl: null,
       observedAt: trigger.detectedAt || new Date().toISOString(),
       corroborated: trigger.confidence >= 0.8,
-    });
-  }
-
-  return signals;
-}
-
-/** Contactability rank ordering for lead sorting: C1 (best) -> C2 -> C3 -> C4 -> C5 -> C0 */
-const RUNG_RANK: Record<string, number> = {
-  C1: 0,
-  C2: 1,
-  C3: 2,
-  C4: 3,
-  C5: 4,
-  C0: 5,
-};
-
-const DISPOSITION_RANK: Record<string, number> = {
-  hot: 0,
-  warm: 1,
-  nurture: 2,
-  reject: 3,
-};
-
-/**
- * Sorts leads according to technical spec §5.4 & §11:
- * 1. Disposition first (HOT -> WARM -> NURTURE -> REJECT)
- * 2. Freshest change signal (max freshness desc)
- * 3. Pain evidence (painScore / painEvidence desc)
- * 4. Contactability ladder (C1 -> C2 -> C3 -> C4 -> C5 -> C0)
- */
-export function sortLeadsByPriorityAndFreshness(leads: LeadRecord[]): LeadRecord[] {
-  return [...leads].sort((a, b) => {
-    // 1. Disposition
-    const dispA = DISPOSITION_RANK[a.disposition || 'nurture'] ?? 2;
-    const dispB = DISPOSITION_RANK[b.disposition || 'nurture'] ?? 2;
-    if (dispA !== dispB) return dispA - dispB;
-
-    // 2. Freshest change signal
-    const maxFreshnessA = (a.signalHarvest?.signals || [])
-      .filter((s) => s.kind === 'change' || s.freshness !== undefined)
-      .reduce((max, s) => Math.max(max, s.freshness || 0), 0);
-    const maxFreshnessB = (b.signalHarvest?.signals || [])
-      .filter((s) => s.kind === 'change' || s.freshness !== undefined)
-      .reduce((max, s) => Math.max(max, s.freshness || 0), 0);
-    if (Math.abs(maxFreshnessA - maxFreshnessB) > 0.05) {
-      return maxFreshnessB - maxFreshnessA;
-    }
-
-    // 3. Pain evidence
-    const painA = a.painEvidence ?? a.painScore ?? a.signalHarvest?.painScore ?? 0;
-    const painB = b.painEvidence ?? b.painScore ?? b.signalHarvest?.painScore ?? 0;
-    if (painA !== painB) return painB - painA;
-
-    // 4. Contactability
-    const rungA = RUNG_RANK[a.contactability || a.contactabilityGrade || 'C0'] ?? 5;
-    const rungB = RUNG_RANK[b.contactability || b.contactabilityGrade || 'C0'] ?? 5;
-    if (rungA !== rungB) return rungA - rungB;
-
-    // Tie-breaker: final score
-    return (b.finalScore || 0) - (a.finalScore || 0);
+    };
   });
-}
-
-/**
- * Re-entry evaluation: a fresh, active change trigger promotes a Nurture lead
- * into Warm or Hot review path.
- */
-export function evaluateNurtureReEntry(
-  lead: LeadRecord,
-  activeTriggers: TemporalTrigger[]
-): {
-  shouldReEnter: boolean;
-  targetDisposition: 'hot' | 'warm';
-  reason: string;
-} | null {
-  if (lead.disposition !== 'nurture') return null;
-
-  const validTriggers = activeTriggers.filter(isTriggerActiveAndUnexpired);
-  if (validTriggers.length === 0) return null;
-
-  const signals = triggersToSignals(validTriggers);
-  const highestFreshness = Math.max(...signals.map((s) => s.freshness || 0));
-  const hasStrongPainTrigger = signals.some((s) =>
-    ['rating_declined', 'website_became_unreachable', 'website_recently_disappeared', 'new_review_complaint_theme', 'new_negative_review', 'review_complaint_theme_increased'].includes(s.type)
-  );
-
-  const contactGrade = lead.contactability || lead.contactabilityGrade || 'C0';
-  const hasUsableRoute = contactGrade === 'C1' || contactGrade === 'C2' || contactGrade === 'C3';
-
-  if (highestFreshness >= 0.6 && hasStrongPainTrigger && hasUsableRoute) {
-    return {
-      shouldReEnter: true,
-      targetDisposition: 'hot',
-      reason: `Fresh temporal pain trigger (${signals.map((s) => s.type).join(', ')}) promoted lead from Nurture to Hot`,
-    };
-  }
-
-  if (signals.length > 0 && hasUsableRoute) {
-    return {
-      shouldReEnter: true,
-      targetDisposition: 'warm',
-      reason: `Active temporal change trigger (${signals.map((s) => s.type).join(', ')}) re-entered lead from Nurture to Warm`,
-    };
-  }
-
-  return null;
 }

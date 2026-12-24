@@ -22,9 +22,10 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { LeadRecord, LeadStatus, RunRecord, SalesOutcomeStatus } from '../types';
-import { sortLeadsByPriorityAndFreshness } from '../../lib/signals/changeSignals';
+import { bestLeadsFirst } from '../../lib/leadEngine/leadOrder';
+import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { LeadCard, isLeadSuppressed, leadPriority, leadScore } from './LeadCard';
-import { priorityLabel, firstCheckLabel, statusLabel, websiteLabel } from '../lib/labels';
+import { CONTACT_GRADE_OPTIONS, contactGrade, priorityLabel, statusLabel, websiteLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface LeadBoardProps {
@@ -40,7 +41,7 @@ interface LeadBoardProps {
   bulkDoneId?: number;
   onSelectLead: (leadId: string) => void;
   onApproveLead?: (leadId: string) => void;
-  onReconcileLead?: (leadId: string) => void;
+  onCheckAgain?: (leadId: string) => void;
   onOpenLogs?: (runId?: string) => void;
   onRejectLead: (leadId: string) => void;
   onSendLead: (leadId: string) => void;
@@ -71,11 +72,11 @@ const STAGE_COLUMNS: {
   },
   {
     status: 'awaiting_approval',
-    label: '2. Waiting for review',
+    label: '2. Ready for you',
     badgeBg: 'bg-[#F6ECDC]',
     text: 'text-[#A8763F]',
-    desc: 'The draft is ready. Approve or reject it',
-    statuses: ['awaiting_approval'],
+    desc: 'Approve an email, contact them by hand, or answer a question',
+    statuses: ['awaiting_approval', 'qualified_no_contact', 'verification_required'],
   },
   {
     status: 'approved_sent',
@@ -98,8 +99,8 @@ const STAGE_COLUMNS: {
     label: '5. Follow up later',
     badgeBg: 'bg-[#FFF8E8]',
     text: 'text-[#8A6427]',
-    desc: 'Good businesses that are not ready to contact yet',
-    statuses: ['nurture', 'qualified_no_contact', 'verification_required'],
+    desc: 'Nothing to do now. Prospera checks these again and tells you when something changes',
+    statuses: ['nurture'],
   },
   {
     status: 'closed_outcomes',
@@ -127,6 +128,11 @@ const STAGE_COLUMNS: {
   },
 ];
 
+type SortBy = 'score' | 'confidence' | 'newest';
+const isSortBy = (value: unknown): value is SortBy => ['score', 'confidence', 'newest'].includes(String(value));
+/** Facts older than this are shown as old. */
+const OLD_FACTS_MS = 30 * 86_400_000;
+
 const SELECT_CLASS =
   'bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1.5 text-[12.5px] text-[#58524A] focus:outline-none focus:border-[#5B7F63] cursor-pointer';
 
@@ -140,7 +146,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   bulkDoneId,
   onSelectLead,
   onApproveLead,
-  onReconcileLead,
+  onCheckAgain,
   onOpenLogs,
   onRejectLead,
   onSendLead,
@@ -157,7 +163,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   const getInitialState = () => {
     try {
       const searchParams = new URLSearchParams(window.location.search);
-        const local = JSON.parse(localStorage.getItem('prospera_cockpit_view_state_v3') || '{}');
+      const local = JSON.parse(localStorage.getItem('prospera_cockpit_view_state_v3') || '{}');
+      const sortBy = searchParams.get('sort') || local.sortBy;
 
       return {
         viewMode: (searchParams.get('view') as 'board' | 'table') || local.viewMode || 'board',
@@ -165,7 +172,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         priorityFilter: searchParams.get('priority') || local.priorityFilter || 'all',
         qualityFilter: searchParams.get('quality') || local.qualityFilter || 'all',
         stageFilter: searchParams.get('stage') || local.stageFilter || 'all',
-        sortBy: (searchParams.get('sort') as any) || local.sortBy || 'score',
+        sortBy: isSortBy(sortBy) ? sortBy : 'score' as const,
         selectedRunId: searchParams.get('runId') || local.selectedRunId || 'all',
       };
     } catch {
@@ -188,17 +195,15 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   const [qualityFilter, setQualityFilter] = useState<string>(initial.qualityFilter);
   const [stageFilter, setStageFilter] = useState<string>(initial.stageFilter);
   const [confidenceFilter, setConfidenceFilter] = useState<'all' | 'high' | 'low'>('all');
-  const [contactFilter, setContactFilter] = useState<'all' | 'ready' | 'missing'>('all');
+  const [contactFilter, setContactFilter] = useState<'all' | 'checked' | 'unchecked'>('all');
   const [contactabilityFilter, setContactabilityFilter] = useState<string>('all');
   const [dispositionFilter, setDispositionFilter] = useState<string>('all');
-  const [yieldFilter, setYieldFilter] = useState<'all' | 'high' | 'medium' | 'near_miss' | 'unviable'>('all');
   const [eligibilityFilter, setEligibilityFilter] = useState<'all' | 'eligible' | 'needs_review' | 'excluded' | 'unknown'>('all');
-  const [visualFilter, setVisualFilter] = useState<'all' | 'completed' | 'skipped' | 'failed'>('all');
   const [freshnessFilter, setFreshnessFilter] = useState<'all' | 'fresh_only' | 'stale_only'>('all');
   const [suppressionFilter, setSuppressionFilter] = useState<'all' | 'clear' | 'suppressed'>('all');
-  const [disagreementOnly, setDisagreementOnly] = useState(false);
+  const [newsOnly, setNewsOnly] = useState(false);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
-  const [sortBy, setSortBy] = useState<'score' | 'confidence' | 'priority' | 'newest'>(initial.sortBy);
+  const [sortBy, setSortBy] = useState<SortBy>(initial.sortBy);
 
   const [selectedRunId, setSelectedRunId] = useState<string>(initial.selectedRunId);
 
@@ -234,16 +239,14 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     setContactFilter('all');
     setContactabilityFilter('all');
     setDispositionFilter('all');
-    setYieldFilter('all');
     setEligibilityFilter('all');
-    setVisualFilter('all');
     setFreshnessFilter('all');
     setSuppressionFilter('all');
-    setDisagreementOnly(false);
+    setNewsOnly(false);
   };
   const advancedFilterCount =
-    [confidenceFilter, contactFilter, yieldFilter, eligibilityFilter, visualFilter, freshnessFilter, suppressionFilter].filter((value) => value !== 'all').length +
-    (disagreementOnly ? 1 : 0);
+    [confidenceFilter, contactFilter, eligibilityFilter, freshnessFilter, suppressionFilter].filter((value) => value !== 'all').length +
+    (newsOnly ? 1 : 0);
   const activeFilterCount =
     advancedFilterCount +
     [priorityFilter, qualityFilter, stageFilter, contactabilityFilter, dispositionFilter].filter((value) => value !== 'all').length +
@@ -313,13 +316,13 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   // Reset pagination on filter change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, priorityFilter, qualityFilter, stageFilter, sortBy, selectedRunId, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, yieldFilter, eligibilityFilter, visualFilter, freshnessFilter, suppressionFilter, disagreementOnly, pageSize]);
+  }, [searchQuery, priorityFilter, qualityFilter, stageFilter, sortBy, selectedRunId, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, eligibilityFilter, freshnessFilter, suppressionFilter, newsOnly, pageSize]);
 
   // ----------------------------------------------------
   // Filter and Sort Pipeline
   // ----------------------------------------------------
   const filteredAndSortedLeads = useMemo(() => {
-    let result = leads.filter((lead) => {
+    const result = leads.filter((lead) => {
       // 1. Run ID filter
       if (selectedRunId !== 'all' && lead.runId !== selectedRunId) {
         return false;
@@ -338,8 +341,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         (lead.raw.socialProfile?.handle && lead.raw.socialProfile.handle.toLowerCase().includes(query)) ||
         lead.raw.socialLinks?.some((link) => link.url.toLowerCase().includes(query) || link.platform.includes(query)) ||
         (lead.raw.socialDiscovery?.instagramHandle && lead.raw.socialDiscovery.instagramHandle.toLowerCase().includes(query)) ||
-        (lead.buyerIntelligence?.likelyDecisionMakerRole && lead.buyerIntelligence.likelyDecisionMakerRole.toLowerCase().includes(query)) ||
-        (lead.buyerIntelligence?.strongestSalesAngle && lead.buyerIntelligence.strongestSalesAngle.toLowerCase().includes(query));
+        (lead.raw.decisionMakerResearch?.name || '').toLowerCase().includes(query) ||
+        (lead.decisionSummary?.door || '').toLowerCase().includes(query);
 
       // 3. Priority filter
       const priority = leadPriority(lead);
@@ -352,37 +355,24 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       // 5. Stage filter (Fix: Sent/Contacted includes both statuses)
       const matchesStage =
         stageFilter === 'all' ||
-        (stageFilter === 'action_needed' && ['awaiting_approval', 'approved', 'sent', 'contacted'].includes(lead.status)) ||
         (stageFilter === 'pipeline' && ['replied', 'interested', 'meeting_booked', 'proposal_sent'].includes(lead.status)) ||
         (stageFilter === 'sent' || stageFilter === 'contacted' ? (lead.status === 'sent' || lead.status === 'contacted') : lead.status === stageFilter);
 
       const confidence = lead.scoring?.evidenceConfidence ?? 0;
       const matchesConfidence = confidenceFilter === 'all' || (confidenceFilter === 'high' ? confidence >= 70 : confidence < 70);
 
-      // Contact readiness: MUST require an actual supported verified route
-      const verification: any = lead.raw.contactVerification;
-      const hasVerifiedRoute = Boolean(
-        lead.raw.contactVerification?.hasActuallyVerifiedPath ||
-        ((verification?.email === 'provider_verified' || verification?.email === 'operator_verified') && (lead.enrichment?.detectedEmail || lead.raw.email)) ||
-        ((verification?.phone === 'provider_verified' || verification?.phone === 'operator_verified') && (verification?.phoneNormalized || lead.raw.phone))
-      );
-      const matchesContact = contactFilter === 'all' || (contactFilter === 'ready' ? hasVerifiedRoute : !hasVerifiedRoute);
-
-      // Yield filter
-      const yieldBand = lead.raw.yieldAssessment?.yieldBand;
-      const matchesYield = yieldFilter === 'all' || yieldBand === yieldFilter;
+      const emailChecked = ['provider_verified', 'operator_verified'].includes(lead.raw.contactVerification?.email || '');
+      const matchesContact = contactFilter === 'all' || (contactFilter === 'checked') === emailChecked;
 
       // Eligibility filter
-      const elig = lead.raw.eligibilityDecision || lead.raw.commercialEligibility || 'unknown';
+      const elig = lead.raw.commercialEligibility || 'unknown';
       const matchesElig = eligibilityFilter === 'all' || elig === eligibilityFilter;
 
-      // Visual audit filter
-      const visualStatus = lead.raw.visualAudit?.status;
-      const matchesVisual = visualFilter === 'all' || visualStatus === visualFilter;
+      // Age of the facts
+      const isStale = Date.now() - Date.parse(lead.signalHarvest?.harvestedAt || lead.updatedAt) > OLD_FACTS_MS;
+      const matchesFreshness = freshnessFilter === 'all' || (freshnessFilter === 'stale_only') === isStale;
 
-      // Freshness filter
-      const isStale = Boolean(lead.contactStrategy?.routeFreshness?.stalenessWarning || (lead.raw.businessFreshness?.status as string | undefined) === 'stale');
-      const matchesFreshness = freshnessFilter === 'all' || (freshnessFilter === 'stale_only' ? isStale : !isStale);
+      const matchesNews = !newsOnly || Boolean(lead.currentTrigger);
 
       // Suppression filter
       const isSuppressed = isLeadSuppressed(lead);
@@ -396,8 +386,6 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       const disp = lead.disposition || '';
       const matchesDisposition = dispositionFilter === 'all' || disp.toLowerCase() === dispositionFilter.toLowerCase();
 
-      const matchesDisagreement = !disagreementOnly || Boolean(lead.arbiter && !lead.arbiter.agrees);
-
       return (
         matchesSearch &&
         matchesPriority &&
@@ -407,44 +395,18 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         matchesContact &&
         matchesContactability &&
         matchesDisposition &&
-        matchesYield &&
         matchesElig &&
-        matchesVisual &&
         matchesFreshness &&
         matchesSuppression &&
-        matchesDisagreement
+        matchesNews
       );
     });
 
-    if (sortBy === 'score') {
-      result = sortLeadsByPriorityAndFreshness(result);
-    }
-    result.sort((a, b) => {
-      if (sortBy === 'score') {
-        const freshnessA = Math.max(...(a.signalHarvest?.signals || []).filter((signal) => signal.kind === 'change').map((signal) => signal.freshness || 0), 0);
-        const freshnessB = Math.max(...(b.signalHarvest?.signals || []).filter((signal) => signal.kind === 'change').map((signal) => signal.freshness || 0), 0);
-        if (Math.abs(freshnessA - freshnessB) > 0.05) return freshnessB - freshnessA;
-        const scoreA = a.finalScore ?? a.scoring?.score ?? 0;
-        const scoreB = b.finalScore ?? b.scoring?.score ?? 0;
-        return scoreB - scoreA;
-      }
-      if (sortBy === 'confidence') {
-        const confA = a.scoring?.evidenceConfidence ?? 0;
-        const confB = b.scoring?.evidenceConfidence ?? 0;
-        return confB - confA;
-      }
-      if (sortBy === 'priority') {
-        const pOrder: Record<string, number> = { P1: 4, P2: 3, P3: 2, P4: 1, REJECT: 0 };
-        const pA = pOrder[a.priority || a.scoring?.priority || 'P3'] ?? 2;
-        const pB = pOrder[b.priority || b.scoring?.priority || 'P3'] ?? 2;
-        return pB - pA;
-      }
-      // newest
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-    });
-
-    return result;
-  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, yieldFilter, eligibilityFilter, visualFilter, freshnessFilter, suppressionFilter, disagreementOnly, sortBy]);
+    if (sortBy === 'score') return bestLeadsFirst(result);
+    return result.sort((a, b) => sortBy === 'confidence'
+      ? (b.scoring?.evidenceConfidence ?? 0) - (a.scoring?.evidenceConfidence ?? 0)
+      : Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, eligibilityFilter, freshnessFilter, suppressionFilter, newsOnly, sortBy]);
 
   // Inform parent of current filtered queue for modal next/prev navigation
   useEffect(() => {
@@ -521,7 +483,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       onApprove={onApproveLead ? () => onApproveLead(lead.id) : undefined}
       onReject={() => onRejectLead(lead.id)}
       onSend={() => onSendLead(lead.id)}
-      onReconcile={onReconcileLead ? () => onReconcileLead(lead.id) : undefined}
+      onCheckAgain={onCheckAgain ? () => onCheckAgain(lead.id) : undefined}
     />
   );
   const selectedEmailLeads = useMemo(() => leads.filter((lead) => selectedLeadIds.has(lead.id) && lead.status === 'approved' && lead.draft?.channel === 'email'), [leads, selectedLeadIds]);
@@ -665,11 +627,10 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             <option value="awaiting_approval">Waiting for review</option>
             <option value="approved">Approved</option>
             <option value="sent">Marked as sent or contacted</option>
-            <option value="action_needed">In review or approved</option>
             <option value="pipeline">In conversation</option>
+            <option value="qualified_no_contact">Contact by hand</option>
+            <option value="verification_required">Waits for your answer</option>
             <option value="nurture">Follow up later</option>
-            <option value="qualified_no_contact">Good fit, no email found</option>
-            <option value="verification_required">Needs re-checking</option>
             <option value="won">Won</option>
             <option value="lost">Lost</option>
             <option value="rejected">Not a fit</option>
@@ -704,12 +665,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
 
           <select aria-label="Filter by way to contact" value={contactabilityFilter} onChange={(e) => setContactabilityFilter(e.target.value)} className={SELECT_CLASS} title="The best way found to contact the business">
             <option value="all">Any contact route</option>
-            <option value="C1">Named person, verified</option>
-            <option value="C2">Named person, likely</option>
-            <option value="C3">Shared inbox or form</option>
-            <option value="C4">Contact form only</option>
-            <option value="C5">Phone or social only</option>
-            <option value="C0">No contact route</option>
+            {CONTACT_GRADE_OPTIONS.map(({ grade, label }) => <option key={grade} value={grade}>{label}</option>)}
           </select>
 
           <button type="button" onClick={() => setShowAdvancedFilters((value) => !value)} aria-expanded={showAdvancedFilters} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E0D4] text-[12.5px] text-[#58524A] hover:bg-[#F4F1EA] transition-colors cursor-pointer">
@@ -723,18 +679,10 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               <option value="low">Weak evidence</option>
             </select>
 
-            <select aria-label="Filter by contact readiness" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as 'all' | 'ready' | 'missing')} className={SELECT_CLASS}>
-              <option value="all">Contact verified or not</option>
-              <option value="ready">Verified contact</option>
-              <option value="missing">Not verified</option>
-            </select>
-
-            <select aria-label="Filter by yield band" value={yieldFilter} onChange={(e) => setYieldFilter(e.target.value as any)} className={SELECT_CLASS}>
-              <option value="all">Any first check</option>
-              <option value="high">First check: strong</option>
-              <option value="medium">First check: fair</option>
-              <option value="near_miss">First check: weak</option>
-              <option value="unviable">First check: too weak</option>
+            <select aria-label="Filter by checked email address" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as typeof contactFilter)} className={SELECT_CLASS}>
+              <option value="all">Address checked or not</option>
+              <option value="checked">Address checked</option>
+              <option value="unchecked">Address not checked</option>
             </select>
 
             <select aria-label="Filter by commercial eligibility" value={eligibilityFilter} onChange={(e) => setEligibilityFilter(e.target.value as any)} className={SELECT_CLASS}>
@@ -745,17 +693,10 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               <option value="unknown">Not checked</option>
             </select>
 
-            <select aria-label="Filter by visual audit" value={visualFilter} onChange={(e) => setVisualFilter(e.target.value as any)} className={SELECT_CLASS}>
-              <option value="all">Website screenshots: any</option>
-              <option value="completed">Screenshots taken</option>
-              <option value="skipped">Screenshots skipped</option>
-              <option value="failed">Screenshots failed</option>
-            </select>
-
             <select aria-label="Filter by freshness" value={freshnessFilter} onChange={(e) => setFreshnessFilter(e.target.value as any)} className={SELECT_CLASS}>
-              <option value="all">Any data age</option>
-              <option value="fresh_only">Recent data</option>
-              <option value="stale_only">Old data</option>
+              <option value="all">Checked at any time</option>
+              <option value="fresh_only">Checked in the last 30 days</option>
+              <option value="stale_only">Checked longer ago</option>
             </select>
 
             <select aria-label="Filter by suppression" value={suppressionFilter} onChange={(e) => setSuppressionFilter(e.target.value as any)} className={SELECT_CLASS}>
@@ -765,8 +706,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             </select>
 
             <label className="flex items-center gap-1.5 text-[#58524A] px-1 cursor-pointer">
-              <input type="checkbox" checked={disagreementOnly} onChange={(e) => setDisagreementOnly(e.target.checked)} className="accent-[#7A6683]" />
-              Only re-scored leads
+              <input type="checkbox" checked={newsOnly} onChange={(e) => setNewsOnly(e.target.checked)} className="accent-[#7A6683]" />
+              Only leads with something new
             </label>
           </>}
 
@@ -785,12 +726,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             <select
               id="lead-sort"
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
+              onChange={(e) => setSortBy(e.target.value as SortBy)}
               className="bg-transparent font-medium text-[#2C2924] focus:outline-none cursor-pointer"
             >
-              <option value="score">Best score</option>
+              <option value="score">Best first</option>
               <option value="confidence">Strongest evidence</option>
-              <option value="priority">Priority</option>
               <option value="newest">Newest</option>
             </select>
           </div>
@@ -972,16 +912,14 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                     </div>
                   ) : (
                     <>
-                      {activeCol.status === 'follow_up' && (
+                      {activeCol.status === 'awaiting_approval' && (
                         <div className="mb-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[12px]">
                           {(() => {
-                            const verCount = allColumnLeads.filter((l) => l.status === 'verification_required').length;
-                            const qnCount = allColumnLeads.filter((l) => l.status === 'qualified_no_contact').length;
-                            const nutCount = allColumnLeads.filter((l) => l.status === 'nurture').length;
+                            const count = (status: LeadStatus) => allColumnLeads.filter((lead) => lead.status === status).length;
                             return [
-                              { title: 'Needs re-checking', sub: 'checked again automatically or by you', count: verCount, accent: 'border-[#CAD8E2]', bg: 'bg-[#E9EEF2]', text: 'text-[#405B73]' },
-                              { title: 'Good fit, no email found', sub: 'try phone, form or social instead', count: qnCount, accent: 'border-slate-300 dark:border-slate-700', bg: 'bg-slate-50 dark:bg-slate-900/40', text: 'text-slate-700 dark:text-slate-300' },
-                              { title: 'Follow up later', sub: 'no clear problem to solve right now', count: nutCount, accent: 'border-amber-300 dark:border-amber-800', bg: 'bg-amber-50 dark:bg-amber-950/30', text: 'text-amber-800 dark:text-amber-300' },
+                              { title: 'Emails to approve', sub: 'read them, change them, approve them', count: count('awaiting_approval'), accent: 'border-amber-300 dark:border-amber-800', bg: 'bg-amber-50 dark:bg-amber-950/30', text: 'text-amber-800 dark:text-amber-300' },
+                              { title: 'Contact by hand', sub: 'no address to write to, but the text is ready', count: count('qualified_no_contact'), accent: 'border-slate-300 dark:border-slate-700', bg: 'bg-slate-50 dark:bg-slate-900/40', text: 'text-slate-700 dark:text-slate-300' },
+                              { title: 'Waits for your answer', sub: 'one open question about the business', count: count('verification_required'), accent: 'border-[#CAD8E2]', bg: 'bg-[#E9EEF2]', text: 'text-[#405B73]' },
                             ].map((b) => (
                               <div key={b.title} className={`rounded-xl border ${b.accent} ${b.bg} px-3 py-2`}>
                                 <div className={`text-[12px] font-bold ${b.text}`}>{b.title}</div>
@@ -1137,21 +1075,21 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                   <th className="py-2.5 px-3">Score</th>
                   <th className="py-2.5 px-3">Stage</th>
                   <th className="py-2.5 px-3">Website</th>
-                  <th className="py-2.5 px-3">First check</th>
+                  <th className="py-2.5 px-3">Best opening</th>
                   <th className="py-2.5 px-3">Contact</th>
-                  <th className="py-2.5 px-3">Decision maker</th>
+                  <th className="py-2.5 px-3">Owner</th>
                   <th className="py-2.5 px-3"><span className="sr-only">Action</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F0EBE0]">
                 {paginatedTableLeads.map((lead) => {
                   const score = leadScore(lead);
-                  const eligibility = lead.raw.eligibilityDecision || lead.raw.commercialEligibility;
+                  const eligibility = lead.raw.commercialEligibility;
                   const isSelected = selectedLeadIds.has(lead.id);
                   const isDuplicate = checkIsDuplicate(lead);
                   const isSuppressed = isLeadSuppressed(lead);
-                  const verification = lead.raw.contactVerification as any;
-                  const hasVerified = Boolean(verification?.hasActuallyVerifiedPath || ((verification?.email === 'provider_verified' || verification?.email === 'operator_verified') && (lead.enrichment?.detectedEmail || lead.raw.email)));
+                  const contact = contactGrade(lead.contactabilityGrade);
+                  const hasEmail = ['C1', 'C2', 'C3'].includes(lead.contactabilityGrade || '');
 
                   return (
                     <tr
@@ -1204,13 +1142,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                       </td>
                       <td className="py-3 px-3 text-[#2C2924]">{statusLabel(lead.status)}</td>
                       <td className="py-3 px-3 text-[#58524A]">{websiteLabel(lead.enrichment?.websiteQuality)}</td>
-                      <td className="py-3 px-3 text-[#58524A]">{firstCheckLabel(lead.raw.yieldAssessment?.yieldBand)}</td>
-                      <td className="py-3 px-3">
-                        <span className={hasVerified ? 'font-medium text-[#4B6B53]' : 'text-[#736B60]'}>
-                          {hasVerified ? 'Verified' : 'Not verified'}
-                        </span>
+                      <td className="py-3 px-3 text-[#58524A]">{lead.decisionSummary?.door || 'Not checked yet'}</td>
+                      <td className="py-3 px-3" title={contact.detail}>
+                        <span className={hasEmail ? 'font-medium text-[#4B6B53]' : 'text-[#736B60]'}>{contact.label}</span>
                       </td>
-                      <td className="py-3 px-3 text-[#58524A]">{lead.buyerIntelligence?.likelyDecisionMakerRole || 'Not found'}</td>
+                      <td className="py-3 px-3 text-[#58524A]">{lead.raw.decisionMakerResearch?.name || 'Not found'}</td>
                       <td className="py-3 px-3 text-right">
                         <button
                           onClick={(e) => {
@@ -1296,7 +1232,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                 <div key={lead.id} className="rounded-xl border border-[#E6E0D4] bg-[#FAF8F4] p-3">
                   <div className="flex items-center justify-between gap-3">
                     <span className="font-semibold text-[13px] text-[#2C2924]">{lead.raw.name}</span>
-                    <span className="text-[12px] text-[#736B60]">{lead.raw.email || lead.enrichment?.detectedEmail || 'No email address'}</span>
+                    <span className="text-[12px] text-[#736B60]">{emailRoute(lead.raw, lead.enrichment) || 'No email address that works'}</span>
                   </div>
                   <div className="text-[12px] text-[#58524A] mt-2"><span className="font-semibold">Subject:</span> {lead.draft?.sequence?.touch1?.subject || lead.draft?.subject || '(no subject)'}</div>
                   <div className="text-[12px] text-[#58524A] mt-1 line-clamp-3 whitespace-pre-wrap">{lead.draft?.sequence?.touch1?.message || lead.draft?.message || '(no message)'}</div>
@@ -1306,7 +1242,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             <div className="p-5 border-t border-[#F0EBE0] bg-[#FAF8F4] space-y-3">
               <label className="flex items-start gap-2 text-[12px] text-[#58524A]">
                 <input type="checkbox" checked={emailDispatchEnabled} onChange={(event) => setEmailDispatchEnabled(event.target.checked)} className="mt-0.5 accent-[#5B7F63]" />
-                <span>I have read these emails. Leads without consent, on the do-not-contact list, or contacted recently will still be refused.</span>
+                <span>I have read these emails and sent them. The app still refuses a business that is on the do-not-contact list, that was contacted in the last 30 days, or that must give permission first.</span>
               </label>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setShowEmailPreview(false)} className="px-4 py-2 rounded-full text-[12px] text-[#58524A] border border-[#E6E0D4]">Cancel</button>

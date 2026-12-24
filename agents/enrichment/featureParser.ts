@@ -8,9 +8,10 @@ import { isLinkHubUrl, expandLinkHub } from '../socialEnrichment/lib/linkHubExpa
 import { fetchPublicPage, fetchWithHeadlessBrowser, shouldRenderWithHeadlessBrowser } from './crawler';
 import { extractJsonLdData } from './lib/jsonLdParser';
 import {
-  absolutePageUrl, detectSiteTools, embeddedToolFor, findBookingLinks, findOwnerName, hasBookingButton, hasKnownFormTool,
+  absolutePageUrl, detectSiteTools, embeddedToolFor, findBookingLinks, findCompanyNumber, findOwnerName, hasBookingButton, hasKnownFormTool,
   isHiring, promisesEmergencyService, readAdTags, readTagManagerContainer,
 } from './lib/siteFacts';
+import { readStreets } from './lib/siteIdentity';
 import { sanitizeUntrustedText } from './lib/untrustedContent';
 import { ScrapedSignals } from './types';
 
@@ -171,6 +172,7 @@ const PAGE_KINDS = {
   booking: /^(?:book|booking|bookings|booknow|bookonline|appointments?|reservations?|schedule|scheduling|quote|quotes|estimate|estimates)$/,
 };
 const isPageKind = (url: string, kind: keyof typeof PAGE_KINDS) => pathWords(url).some((word) => PAGE_KINDS[kind].test(word));
+export const pageKindOf = (url: string) => (Object.keys(PAGE_KINDS) as Array<keyof typeof PAGE_KINDS>).find((kind) => isPageKind(url, kind)) || 'other';
 
 function internalLinks(html: string, baseUrl: string): string[] {
   const home = new URL(baseUrl);
@@ -184,7 +186,7 @@ function internalLinks(html: string, baseUrl: string): string[] {
 }
 
 /** One contact, one about and one booking page: where the owner's name, address and forms are. */
-function chooseInnerPages(links: string[], baseUrl: string): string[] {
+export function chooseInnerPages(links: string[], baseUrl: string): string[] {
   const shortest = (kind: keyof typeof PAGE_KINDS) =>
     links.filter((url) => isPageKind(url, kind)).sort((a, b) => a.length - b.length)[0];
   const guess = (path: string) => new URL(path, baseUrl).toString();
@@ -422,7 +424,6 @@ export async function parseFeaturesAndSignals(
     hasWebsite: true,
     websiteExistenceStatus: existenceStatus,
     sslStatus: effectiveIsHttps ? 'https' : isUncertain ? 'unknown' : 'http_only',
-    sslVerified: effectiveIsHttps,
     fetchSucceeded: true,
     statusCode,
     mobileOptimizedHint: isMobileResponsive,
@@ -435,7 +436,6 @@ export async function parseFeaturesAndSignals(
     detectedSocialUrls: socialLinks.map((item) => item.url),
     socialPlatformCount: socials.length,
     detectedEmail,
-    emailEvidence: [...emails.values()].map((email) => `${email.value} was found on ${email.sourceUrl}`),
     contactDiscovery: {
       emails: [...emails.values()],
       phones: [...phones.values()],
@@ -447,11 +447,13 @@ export async function parseFeaturesAndSignals(
       whatsappLinks: [...new Set([...whatsapp.map((link) => link.url), ...(linkHub?.whatsappUrl ? [linkHub.whatsappUrl] : [])])],
       researchedAt: observedAt,
     },
-    linkHubWebsite: linkHub?.discoveredWebsite || null,
     siteTools,
     adTags: { googleAds: adTags.googleAds, metaPixel: adTags.metaPixel, tiktokPixel: adTags.tiktokPixel },
     ownerName: jsonLdData?.ownerName || findOwnerName(siteText, business.name),
     promisesEmergencyService: promisesEmergencyService(siteText),
+    streets: readStreets([jsonLdData?.address?.formatted, jsonLdData?.address?.streetAddress, siteText].filter(Boolean).join('\n')),
+    companyNumber: findCompanyNumber(siteText),
+    pages: pages.map((item, index) => ({ url: item.url, kind: index === 0 ? 'home' : pageKindOf(item.url), words: visibleTextOf(item.html).split(/\s+/).length })),
     detectedAdSpend,
     detectedEcommercePlatform,
     hiringSignal,
@@ -464,7 +466,6 @@ export async function parseFeaturesAndSignals(
     promptInjectionDetected: sanitizeUntrustedText(`${title || ''} ${metaDescription || ''} ${h1 || ''} ${textSample}`).injectionDetected,
     contentLanguage,
     featureDetectionConfidence: contentLanguage === 'english' ? 0.9 : contentLanguage === 'mixed' ? 0.55 : 0.2,
-    featureDetectionWarning: contentLanguage === 'english' ? undefined : 'The page is not mainly in English, so a missing booking or contact feature is not certain.',
     performanceTiming: extras.performanceTiming,
     accessibilityScore: accessibility.score,
     accessibilityDeficiencies: accessibility.deficiencies,

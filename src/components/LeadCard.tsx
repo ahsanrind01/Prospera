@@ -1,16 +1,19 @@
 import React from 'react';
-import { CheckSquare, Square, Mail, MessageSquare, Scale, Send, RefreshCw } from 'lucide-react';
+import { CheckSquare, Square, Mail, MessageSquare, Send, RefreshCw, Sparkles } from 'lucide-react';
 import { LeadRecord, LeadStatus } from '../types';
 import {
   channelLabel,
   contactGrade,
   dispositionLabel,
+  emailSource,
+  formatValue,
   priorityLabel,
   approvalBlocker,
-  firstCheckLabel,
   statusLabel,
   websiteLabel,
+  type Tone,
 } from '../lib/labels';
+import { nextCheckAt } from '../../lib/leadEngine/nextCheck';
 
 export const isLeadSuppressed = (lead: LeadRecord) =>
   Boolean(lead.contactStrategy?.suppressionState?.isSuppressed || (lead.raw as any)?.suppressionState?.isSuppressed);
@@ -23,17 +26,11 @@ export const leadScore = (lead: LeadRecord): number | null => {
   return score > 0 ? score : null;
 };
 
-const STEPS: Partial<Record<LeadStatus, { step: number; label: string }>> = {
-  found: { step: 1, label: 'Found' },
-  enriching: { step: 2, label: 'Checking website' },
-  enriched: { step: 2, label: 'Website checked' },
-  intelligence_gathered: { step: 3, label: 'Researching business' },
-  scoring: { step: 4, label: 'Scoring' },
-  scored: { step: 4, label: 'Scored' },
-  arbitrating: { step: 5, label: 'Double-checking score' },
-  arbitrated: { step: 5, label: 'Score double-checked' },
-  drafting: { step: 6, label: 'Writing draft' },
-  drafted: { step: 6, label: 'Draft written' },
+const STEP_NAMES = ['Found', 'Reading the website', 'Scored', 'Writing the text'];
+/** Where an unfinished lead is. The last five names come from older versions. */
+const STEPS: Partial<Record<LeadStatus, number>> = {
+  found: 1, enriching: 2, enriched: 2, scored: 3, drafting: 4,
+  intelligence_gathered: 2, scoring: 3, arbitrating: 3, arbitrated: 3, drafted: 4,
 };
 
 const NEUTRAL = 'bg-[#F4F1EA] text-[#58524A]';
@@ -76,30 +73,17 @@ const SIGNAL_CHIPS: Array<{ types: string[]; label: string; title: string; tone:
 ];
 
 const needsManualCheck = (lead: LeadRecord) =>
-  Boolean(
-    lead.enrichment?.promptInjectionDetected ||
-      (lead.verificationReasons || []).some((reason) => /prompt injection|instruction-like|external.*metadata/i.test(reason))
-  );
+  Boolean(lead.enrichment?.promptInjectionDetected);
 
-const emailSourceChip = (lead: LeadRecord) => {
-  const address = lead.enrichment?.detectedEmail?.toLowerCase();
-  // Older leads used other names for the same places.
-  const source: string | undefined = lead.enrichment?.contactDiscovery?.emails?.find((email) => email.value.toLowerCase() === address)?.source;
-  if (!source) return null;
-  if (lead.raw.contactVerification?.email === 'invalid') return <Chip tone={PROBLEM} title="The mail server says this address does not exist">Dead email</Chip>;
-  switch (source) {
-    case 'official_site': case 'json_ld': case 'link_hub': case 'directory': case 'prospera_deep_crawl':
-      return <Chip tone={GOOD} title="The business publishes this address itself">Email from website</Chip>;
-    case 'social_bio': case 'prospera_social_bio':
-      return <Chip tone={INFO} title="Found in the business's public social profile">Email from social profile</Chip>;
-    case 'web_search': case 'search':
-      return <Chip tone={INFO} title="Found on another page about this business">Email found online</Chip>;
-    case 'hunter':
-      return <Chip tone={INFO} title="Hunter lists this address for their website">Email from Hunter</Chip>;
-    case 'prospera_inference':
-      return <Chip tone={NOTICE} title="A usual inbox name that the email checker confirmed. The business does not publish it">Guessed email</Chip>;
-    default:
-      return null;
+const EMAIL_TONES: Record<Tone, string> = { good: GOOD, info: INFO, warn: NOTICE, bad: PROBLEM };
+
+/** One line that says why the lead stands where it is. */
+const whyHere = (lead: LeadRecord): string | null => {
+  switch (lead.status) {
+    case 'nurture': return lead.nurtureReason ? formatValue(lead.nurtureReason) : null;
+    case 'verification_required': return lead.errorMessage || lead.scoring?.reasoning || null;
+    case 'qualified_no_contact': return lead.contactStrategy?.approach || null;
+    default: return null;
   }
 };
 
@@ -116,17 +100,20 @@ export interface LeadCardProps {
   onApprove?: () => void;
   onReject: () => void;
   onSend: () => void;
-  onReconcile?: () => void;
+  onCheckAgain?: () => void;
 }
 
 export const LeadCard: React.FC<LeadCardProps> = ({
-  lead, isSelected, isDuplicate, detailed, showStatus, onOpen, onToggleSelect, onApprove, onReject, onSend, onReconcile,
+  lead, isSelected, isDuplicate, detailed, showStatus, onOpen, onToggleSelect, onApprove, onReject, onSend, onCheckAgain,
 }) => {
   const isSample = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
-  const progress = STEPS[lead.status];
+  const step = STEPS[lead.status];
   const channel = lead.draft?.channel || lead.contactStrategy?.recommendedChannel;
   const grade = lead.contactabilityGrade;
-  const recheckAt = (lead as any).nextReviewAt || (lead as any).recheckAfter;
+  const source = emailSource(lead);
+  const owner = lead.raw.decisionMakerResearch;
+  const reason = detailed ? whyHere(lead) : null;
+  const nextCheck = reason ? nextCheckAt(lead) : null;
   const blocker = lead.status === 'awaiting_approval' ? approvalBlocker(lead) : null;
   const stop = (action?: () => void) => (event: React.MouseEvent) => {
     event.stopPropagation();
@@ -167,15 +154,15 @@ export const LeadCard: React.FC<LeadCardProps> = ({
           <ScoreBadge lead={lead} />
         </div>
 
-        {progress && (
-          <div className="space-y-1" title={`Step ${progress.step} of 6`}>
+        {step && (
+          <div className="space-y-1" title={`Step ${step} of ${STEP_NAMES.length}`}>
             <div className="flex items-center justify-between text-[12px]">
-              <span className="font-medium text-[#5C7690]">{progress.label}</span>
-              <span className="text-[#736B60]">{progress.step} of 6</span>
+              <span className="font-medium text-[#5C7690]">{STEP_NAMES[step - 1]}</span>
+              <span className="text-[#736B60]">{step} of {STEP_NAMES.length}</span>
             </div>
-            <div className="grid grid-cols-6 gap-1 h-1.5" aria-hidden="true">
-              {[1, 2, 3, 4, 5, 6].map((step) => (
-                <div key={step} className={`rounded-full ${step <= progress.step ? 'bg-[#5B7F63]' : 'bg-[#E6E0D4]'}`} />
+            <div className="grid grid-cols-4 gap-1 h-1.5" aria-hidden="true">
+              {STEP_NAMES.map((name, index) => (
+                <div key={name} className={`rounded-full ${index < step ? 'bg-[#5B7F63]' : 'bg-[#E6E0D4]'}`} />
               ))}
             </div>
           </div>
@@ -185,10 +172,8 @@ export const LeadCard: React.FC<LeadCardProps> = ({
           {isLeadSuppressed(lead) && <Chip tone={PROBLEM} title="On the do-not-contact list">Do not contact</Chip>}
           {showStatus && <Chip tone={INFO}>{lead.status === 'verification_required' && needsManualCheck(lead) ? 'Needs your check' : statusLabel(lead.status)}</Chip>}
           {isDuplicate && <Chip tone={NOTICE} title="Another lead has the same phone, website or name and city">Possible duplicate</Chip>}
-          {lead.arbiter && !lead.arbiter.agrees && (
-            <Chip tone="bg-[#EFE9F0] text-[#7A6683]" title="The second check changed this score"><Scale className="h-3 w-3" /> Re-scored</Chip>
-          )}
-          {!progress && leadScore(lead) === null && <Chip tone={NOTICE}>No score</Chip>}
+          {lead.currentTrigger && <Chip tone="bg-[#EFE9F0] text-[#7A6683]" title={lead.currentTrigger}><Sparkles className="h-3 w-3" /> Something new</Chip>}
+          {!step && leadScore(lead) === null && <Chip tone={NOTICE}>No score</Chip>}
           {lead.enrichment?.websiteQuality && <Chip>{websiteLabel(lead.enrichment.websiteQuality)}</Chip>}
           {channel && (
             <Chip tone={INFO} title={lead.draft?.channel ? 'A message draft is ready for this channel' : lead.contactStrategy?.approach}>
@@ -199,27 +184,21 @@ export const LeadCard: React.FC<LeadCardProps> = ({
 
           {detailed && (
             <>
-              {leadPriority(lead) && <Chip>{priorityLabel(leadPriority(lead))}</Chip>}
               {lead.disposition && <Chip tone={lead.disposition === 'hot' ? GOOD : NEUTRAL}>{dispositionLabel(lead.disposition)}</Chip>}
               {grade && <Chip tone={grade === 'C0' ? PROBLEM : NEUTRAL} title={contactGrade(grade).detail}>{contactGrade(grade).label}</Chip>}
-              {lead.raw.yieldAssessment?.yieldBand && (
-                <Chip title={`Quick look at the listing, reviews and contact routes: ${lead.raw.yieldAssessment.yieldScore ?? '—'} out of 100`}>First check: {firstCheckLabel(lead.raw.yieldAssessment.yieldBand).toLowerCase()}</Chip>
-              )}
-              {emailSourceChip(lead)}
+              {source && <Chip tone={EMAIL_TONES[source.tone]} title={source.note}>Email: {source.label.charAt(0).toLowerCase()}{source.label.slice(1)}</Chip>}
               {SIGNAL_CHIPS.filter((chip) => lead.signalHarvest?.signals?.some((signal) => chip.types.includes(signal.type))).map((chip) => (
                 <Chip key={chip.label} tone={chip.tone} title={chip.title}>{chip.label}</Chip>
               ))}
-              {lead.buyerIntelligence?.likelyDecisionMakerRole && (
-                <Chip title="Likely decision maker">Ask for: {lead.buyerIntelligence.likelyDecisionMakerRole}</Chip>
-              )}
+              {owner?.name && <Chip title={owner.evidence}>Ask for {owner.name}</Chip>}
             </>
           )}
         </div>
 
-        {detailed && (lead.nurtureReason || (lead.status === 'verification_required' && !needsManualCheck(lead))) && (
+        {reason && (
           <p className="text-[12px] text-[#58524A] leading-relaxed">
-            {lead.nurtureReason || 'Will be checked again automatically.'}
-            {recheckAt && ` Next check: ${new Date(recheckAt).toLocaleDateString()}.`}
+            {reason}
+            {nextCheck !== null && ` Next check: ${new Date(nextCheck).toLocaleDateString()}.`}
           </p>
         )}
       </div>
@@ -258,14 +237,14 @@ export const LeadCard: React.FC<LeadCardProps> = ({
         </button>
       )}
 
-      {detailed && onReconcile && ['verification_required', 'qualified_no_contact', 'nurture'].includes(lead.status) && (
+      {detailed && onCheckAgain && ['verification_required', 'qualified_no_contact', 'nurture'].includes(lead.status) && (
         <button
           type="button"
-          onClick={stop(onReconcile)}
-          title="Work out the right stage again from the latest data"
+          onClick={stop(onCheckAgain)}
+          title="Reads the website, the reviews and the address again"
           className="w-full py-1.5 px-2 rounded-lg text-[12px] font-medium border border-[#E6E0D4] text-[#58524A] hover:bg-[#F4F1EA] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
         >
-          <RefreshCw className="h-3.5 w-3.5" /> Check stage again
+          <RefreshCw className="h-3.5 w-3.5" /> Check again now
         </button>
       )}
     </div>

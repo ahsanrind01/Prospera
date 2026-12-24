@@ -1,27 +1,38 @@
-import { getPersistentCache, setPersistentCache } from '../core/persistentCache';
+import type { RawLeadData } from '../../src/types';
 import * as providerBudget from '../budget/providerBudgetTracker';
 import { providerCircuitOpen, recordKeyOrPlanProblem, recordProviderFailure, recordProviderResponse } from '../budget/providerCircuitBreaker';
 import { logger } from '../core/logger';
-import { PlaceVerification } from './types';
+import { getPersistentCache, setPersistentCache } from '../core/persistentCache';
 
-/**
- * Stage 1 — external, quota'd. Google Places API (New).
- *
- * `GET https://places.googleapis.com/v1/places/{placeId}` with header
- * `X-Goog-Api-Key: GOOGLE_MAPS_API_KEY` and a field mask. This REPLACES the
- * deprecated Apify estimates (`RawLeadData.rating` / `userRatingsTotal`):
- * verified `rating` and `userRatingCount` are authoritative over Apify values.
- *
- * A `CLOSED_PERMANENTLY` / `CLOSED_TEMPORARILY` status hard-kills the lead at the
- * `operating_status` gate before any metered spend. Cached 30 days. Metered via
- * the `places` provider so the monthly free allowance is not overrun.
- */
+/** What Google itself says about one place (Places API, New). */
+export interface PlaceVerification {
+  available: boolean;
+  placeId: string | null;
+  /** OPERATIONAL | CLOSED_TEMPORARILY | CLOSED_PERMANENTLY | null */
+  businessStatus: string | null;
+  rating: number | null;
+  userRatingCount: number | null;
+  websiteUri: string | null;
+  nationalPhoneNumber: string | null;
+  openingHours?: RawLeadData['openingHours'];
+  source: 'places_api';
+  observedAt: string;
+}
 
-const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
-const FIELD_MASK = 'businessStatus,rating,userRatingCount,priceLevel,websiteUri,nationalPhoneNumber,regularOpeningHours';
+/** Shorter than the shortest time between two checks of a lead, so that each check sees new facts. */
+const CACHE_TTL_MS = 6 * 24 * 60 * 60 * 1000;
+/** These fields all belong to one price class, so asking for fewer of them saves nothing. */
+const FIELD_MASK = 'businessStatus,rating,userRatingCount,websiteUri,nationalPhoneNumber,regularOpeningHours';
 
 function unavailable(): PlaceVerification {
-  return { available: false, placeId: null, businessStatus: null, rating: null, userRatingCount: null, priceLevel: null, websiteUri: null, nationalPhoneNumber: null, source: 'places_api', observedAt: new Date().toISOString() };
+  return { available: false, placeId: null, businessStatus: null, rating: null, userRatingCount: null, websiteUri: null, nationalPhoneNumber: null, source: 'places_api', observedAt: new Date().toISOString() };
+}
+
+/** "Monday: 9:00 AM – 5:00 PM" */
+function readHours(lines?: string[]): RawLeadData['openingHours'] {
+  const hours = (lines || []).map((line) => /^([^:]+):\s*(.+)$/.exec(line)).filter((match): match is RegExpExecArray => Boolean(match))
+    .map(([, day, text]) => ({ day: day.trim(), hours: text.trim() }));
+  return hours.length ? hours : undefined;
 }
 
 export async function verifyPlaceStatus(placeId: string | null | undefined): Promise<PlaceVerification> {
@@ -57,8 +68,8 @@ export async function verifyPlaceStatus(placeId: string | null | undefined): Pro
       return unavailable();
     }
     const body = await response.json() as {
-      businessStatus?: string; rating?: number; userRatingCount?: number; priceLevel?: string;
-      websiteUri?: string; nationalPhoneNumber?: string;
+      businessStatus?: string; rating?: number; userRatingCount?: number;
+      websiteUri?: string; nationalPhoneNumber?: string; regularOpeningHours?: { weekdayDescriptions?: string[] };
     };
     const result: PlaceVerification = {
       available: true,
@@ -66,9 +77,9 @@ export async function verifyPlaceStatus(placeId: string | null | undefined): Pro
       businessStatus: body.businessStatus ?? null,
       rating: typeof body.rating === 'number' ? body.rating : null,
       userRatingCount: typeof body.userRatingCount === 'number' ? body.userRatingCount : null,
-      priceLevel: body.priceLevel ?? null,
       websiteUri: body.websiteUri ?? null,
       nationalPhoneNumber: body.nationalPhoneNumber ?? null,
+      openingHours: readHours(body.regularOpeningHours?.weekdayDescriptions),
       source: 'places_api',
       observedAt: new Date().toISOString(),
     };
@@ -81,4 +92,23 @@ export async function verifyPlaceStatus(placeId: string | null | undefined): Pro
   } finally {
     providerBudget.settleReservation(reservation, 1);
   }
+}
+
+const STATUSES: readonly string[] = ['OPERATIONAL', 'CLOSED_TEMPORARILY', 'CLOSED_PERMANENTLY'];
+
+/**
+ * Writes Google's own facts onto the lead before anything else is read. Its
+ * status and review figures replace the ones that discovery found, because they
+ * are newer. A website, phone or opening hours are only filled in when missing.
+ */
+export async function applyPlaceFacts(raw: RawLeadData): Promise<PlaceVerification> {
+  const place = await verifyPlaceStatus(raw.placeId);
+  if (!place.available) return place;
+  if (STATUSES.includes(place.businessStatus || '')) raw.businessStatus = place.businessStatus as RawLeadData['businessStatus'];
+  if (place.rating !== null) raw.rating = place.rating;
+  if (place.userRatingCount !== null) raw.userRatingsTotal = place.userRatingCount;
+  raw.website ||= place.websiteUri;
+  raw.phone ||= place.nationalPhoneNumber || '';
+  if (!raw.openingHours?.length && place.openingHours) raw.openingHours = place.openingHours;
+  return place;
 }

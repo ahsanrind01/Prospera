@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { db } from '../../db/database';
 import { logger } from '../../../lib/core/logger';
-import { normalizeE164Phone } from '../../../lib/leadEngine/dedupe';
+import { normalizeE164Phone } from '../../../lib/leadEngine/phone';
+import type { LeadRecord } from '../../../src/types';
 
 export const DEFAULT_COOLDOWN_DAYS = 30;
 export const DEFAULT_STALENESS_DAYS = 90;
@@ -57,7 +58,7 @@ export function clearSuppressionStoreForTesting(): void {
 }
 
 function normalizeKey(val: string): string {
-  return val.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/+$/, '');
+  return val.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
 }
 
 function extractEntityKeys(params: { leadId?: string | null; phone?: string | null; email?: string | null; website?: string | null }): string[] {
@@ -184,12 +185,19 @@ export async function markDoNotContact(params: {
     MEMORY_SUPPRESSIONS.set(k, record);
     try {
       await db.suppressOutreachContact(k, 'all', params.reason);
-    } catch {
-      // ignore
+    } catch (error: any) {
+      logger.error({ err: error?.message, key: k }, '[SuppressionStore] The do-not-contact entry is only in memory. It is lost at the next restart.');
     }
   }
 
   logger.info({ keys, reason: params.reason }, '[SuppressionStore] Flagged entity as do_not_contact');
+}
+
+/** The business said no. Blocks its email address, phone and website, so a later search cannot bring it back either. */
+export async function suppressLead(lead: Pick<LeadRecord, 'id' | 'raw' | 'enrichment'>, reason: string): Promise<void> {
+  await markDoNotContact({
+    leadId: lead.id, phone: lead.raw.phone, email: lead.enrichment?.detectedEmail || lead.raw.email, website: lead.raw.website, reason,
+  });
 }
 
 /**

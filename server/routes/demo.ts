@@ -4,7 +4,7 @@ import { buildDemoAgent } from '../services/proof/demoAgentBuilder';
 import { recordDemoEngagement } from '../services/proof/demoEngagementSignals';
 import { LLMClient } from '../../lib/core/llmClient';
 import { retrieveRelevantKnowledge } from '../services/knowledge/retriever';
-import { safePromptData } from '../../agents/enrichment';
+import { safePromptData } from '../../agents/enrichment/lib/untrustedContent';
 import { logger } from '../../lib/core/logger';
 
 export const demoRouter = Router();
@@ -323,13 +323,13 @@ demoRouter.post('/api/demo/:slug/message', async (req: Request, res: Response) =
     // LLM grounded response generation with strict price constraint
     const systemPrompt = `You are a polite, professional AI customer assistant for "${demoClient.businessName}".
 Operating rules:
-1. Answer customer queries politely and concisely in the same language they used (Urdu, English, or Roman Urdu).
-2. Answer based only on the provided knowledge context.
+1. Answer politely and briefly, in the language that the customer uses.
+2. Say only what the knowledge context below says. When it does not hold the answer, say that the team will answer, and ask for a name and a phone number.
 3. PRICE CONSTRAINT: You MUST NEVER quote arbitrary service prices or exact rates. If asked about pricing, politely state that custom pricing and package quotes are provided directly by our management upon consultation or inquiry.
 4. If the customer wants an appointment or consultation, confirm that their interest is noted and ask for their preferred day and time.
 
 Knowledge Context:
-${safePromptData('Knowledge Context', kbContext || 'We provide professional services and appointments.')}`;
+${safePromptData('Knowledge Context', kbContext || 'No facts are known.')}`;
 
     const reply = await LLMClient.generateRawText(
       'demo_agent',

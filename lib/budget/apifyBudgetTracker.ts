@@ -86,7 +86,8 @@ export function getBucketMonthlyCap(bucket: ApifyBudgetBucket): number {
   const defaultCaps: Record<ApifyBudgetBucket, number> = {
     maps_discovery: 20,
     meta_ads: 10,
-    review_monitoring: 5,
+    // Re-checks of old leads must not use up what new searches need.
+    review_monitoring: 1,
     experiment_sampling: 5,
   };
   const override = Number(process.env[envMap[bucket]]);
@@ -445,7 +446,7 @@ export function estimateActorCost(actorType: 'maps' | 'meta_ads' | 'reviews', co
       return Number((Number.isFinite(reservation) && reservation > 0 ? reservation : 0.05).toFixed(4));
     }
     case 'reviews':
-      return Number(Math.max(0.001, safeCount * 0.0003).toFixed(6));
+      return Number((safeCount * 0.0006).toFixed(6));
     default:
       return Number((safeCount * 0.005).toFixed(4));
   }

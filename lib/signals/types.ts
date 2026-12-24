@@ -43,18 +43,3 @@ export interface AdvertiserCandidate {
   actualCostUsd?: number | null;
   observedAt?: string;
 }
-
-/** Authoritative Google Places (New) verification, replacing Apify estimates. */
-export interface PlaceVerification {
-  available: boolean;
-  placeId: string | null;
-  /** OPERATIONAL | CLOSED_TEMPORARILY | CLOSED_PERMANENTLY | null */
-  businessStatus: string | null;
-  rating: number | null;
-  userRatingCount: number | null;
-  priceLevel: string | null;
-  websiteUri: string | null;
-  nationalPhoneNumber: string | null;
-  source: 'places_api';
-  observedAt: string;
-}

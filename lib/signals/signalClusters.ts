@@ -21,7 +21,6 @@ export const PAIN_CAUSE_LABEL: Record<PainCause, string> = {
   reputation_decline: 'Reviews are poor or getting worse',
   broken_path: 'A link or form does not work',
   ad_leak: 'Paid visitors are lost',
-  low_demand_footprint: 'Few customers know it',
 };
 
 /**
@@ -91,4 +90,22 @@ export function clusterPainSignals(
 
   breakdown.sort((a, b) => b.contribution - a.contribution);
   return { total: Math.min(100, Math.round(total)), breakdown };
+}
+
+/** The money, pain and change totals (0-100 each). A signal that was found twice counts once. */
+export function scoreSignals(
+  signals: HarvestedSignal[],
+  weightOverrides?: Record<string, number>
+): { moneyScore: number; painScore: number; changeScore: number; painClusters: PainClusterBreakdown[] } {
+  const strongest = new Map<string, HarvestedSignal>();
+  for (const signal of signals) {
+    const known = strongest.get(signal.type);
+    if (!known || signal.weight > known.weight) strongest.set(signal.type, signal);
+  }
+  const unique = [...strongest.values()];
+  const total = (kind: HarvestedSignal['kind'], decays: boolean) => Math.min(100, Math.round(unique
+    .filter((signal) => signal.kind === kind)
+    .reduce((sum, signal) => sum + (weightOverrides?.[signal.type] ?? signal.weight) * (decays ? signal.freshness ?? 1 : 1), 0)));
+  const pain = clusterPainSignals(unique, weightOverrides);
+  return { moneyScore: total('money', false), painScore: pain.total, changeScore: total('change', true), painClusters: pain.breakdown };
 }

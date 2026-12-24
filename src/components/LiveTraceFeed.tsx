@@ -2,18 +2,15 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   ChevronDown,
   ChevronRight,
-  Scale,
   Search,
   Code2,
   Sparkles,
-  Compass,
   Route,
   Clock,
   ShieldAlert,
   Send,
   Radio,
   Activity,
-  Mail,
 } from 'lucide-react';
 import { TraceEvent, AgentRole } from '../types';
 import { stepLabel } from '../lib/labels';
@@ -41,10 +38,10 @@ const AGENT_CONFIG: Record<
     badge: 'bg-[#E9EEF2] text-[#5C7690]',
     icon: Code2,
   },
-  buyer_intelligence: {
-    text: 'text-[#3B7A8C]',
-    badge: 'bg-[#E6F3F7] text-[#3B7A8C]',
-    icon: Compass,
+  signal_harvest: {
+    text: 'text-[#3f7a6b]',
+    badge: 'bg-[#E9F0E9] text-[#4B6B53]',
+    icon: Radio,
   },
   contact_strategy: {
     text: 'text-[#6b7280]',
@@ -56,11 +53,6 @@ const AGENT_CONFIG: Record<
     badge: 'bg-[#F6ECDC] text-[#A8763F]',
     icon: Sparkles,
   },
-  arbiter: {
-    text: 'text-[#7a6683]',
-    badge: 'bg-[#EFE9F0] text-[#7A6683]',
-    icon: Scale,
-  },
   drafting: {
     text: 'text-[#5b7f63]',
     badge: 'bg-[#E9F0E9] text-[#5B7F63]',
@@ -70,21 +62,6 @@ const AGENT_CONFIG: Record<
     text: 'text-[#a85f4f]',
     badge: 'bg-[#F5E9E5] text-[#A85F4F]',
     icon: ShieldAlert,
-  },
-  signal_harvest: {
-    text: 'text-[#3f7a6b]',
-    badge: 'bg-[#E9F0E9] text-[#4B6B53]',
-    icon: Radio,
-  },
-  offer_strategy: {
-    text: 'text-[#8c6a3b]',
-    badge: 'bg-[#F6ECDC] text-[#8a6431]',
-    icon: Activity,
-  },
-  email_search: {
-    text: 'text-[#5b6f8b]',
-    badge: 'bg-[#E9EEF2] text-[#5C7690]',
-    icon: Mail,
   },
 };
 
@@ -224,7 +201,6 @@ export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, activeRunI
           filteredEvents.map((evt) => {
             const agentCfg = AGENT_CONFIG[evt.agent] || AGENT_CONFIG.finder;
             const Icon = agentCfg.icon;
-            const isDisagreement = evt.data?.disagreement === true || evt.message.includes('OVERTURNED');
             const isRateLimited = evt.status === 'rate_limited';
             const isRetrying = evt.status === 'retrying';
             const isFailed = evt.status === 'failed';
@@ -235,9 +211,7 @@ export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, activeRunI
                 key={evt.id}
                 id={`trace-evt-${evt.id}`}
                 className={`p-4 rounded-2xl border transition-colors space-y-2 ${
-                  isDisagreement
-                    ? 'bg-[#EFE9F0] border-[#D9CADD]'
-                    : isFailed
+                  isFailed
                     ? 'bg-[#F5E9E5] border-[#E3C6BC]'
                     : isRateLimited
                     ? 'bg-[#FEF3C7]/60 border-[#FDE68A]'
@@ -319,15 +293,7 @@ export const LiveTraceFeed: React.FC<LiveTraceFeedProps> = ({ events, activeRunI
 
                 {/* Message Content */}
                 <div className="text-[#2C2924] text-[13px] leading-relaxed">
-                  {isDisagreement ? (
-                    <div className="flex items-start gap-2.5 bg-white p-3 rounded-xl border border-[#D9CADD] text-[#58524A]">
-                      <Scale className="h-4 w-4 text-[#7A6683] mt-0.5 shrink-0" strokeWidth={1.75} />
-                      <div>
-                        <strong className="text-[#7A6683] font-medium">Score changed on the second check: </strong>
-                        {evt.message}
-                      </div>
-                    </div>
-                  ) : isRateLimited ? (
+                  {isRateLimited ? (
                     <div className="flex items-start gap-2.5 bg-white p-3 rounded-xl border border-[#FDE68A] text-[#92400E]">
                       <Clock className="h-4 w-4 text-[#B45309] mt-0.5 shrink-0" strokeWidth={1.75} />
                       <div>

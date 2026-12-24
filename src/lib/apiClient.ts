@@ -331,11 +331,6 @@ export const configStatusSchema = z.object({
   services: z.record(z.string(), z.any()).optional(),
   qualityPolicy: z.object({
     outreachCooldownDays: z.number().optional(),
-    routeStalenessDays: z.number().optional(),
-    visualAuditEnabled: z.boolean().optional(),
-    visualAuditMaxPerRun: z.number().optional(),
-    initialReviewEnabled: z.boolean().optional(),
-    productionSendingEnabled: z.boolean().optional(),
   }).passthrough().optional(),
 }).passthrough();
 
@@ -363,10 +358,19 @@ export const outcomeCalibrationSchema = z.object({
 }).passthrough();
 
 export const temporalMonitorStatusSchema = z.object({
-  running: z.boolean().optional(),
-  lastRunAt: z.string().nullable().optional(),
-  result: z.any().optional(),
-}).passthrough();
+  running: z.boolean(),
+  startedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
+  result: z.object({
+    checked: z.number(),
+    stillDue: z.number(),
+    newReviews: z.number(),
+    changes: z.number(),
+    errors: z.array(z.string()),
+    leads: z.array(z.object({ leadId: z.string(), name: z.string() })),
+  }).nullable(),
+  error: z.string().nullable(),
+});
 
 export const salesMetricsSchema = z.object({
   totalLeads: z.number(),
@@ -412,24 +416,6 @@ export const humanReviewRecordSchema = z.object({
   completedAt: z.string().nullable().optional(),
   action: z.string().optional(),
   status: z.string().optional(),
-}).passthrough();
-
-export const visualScreenshotMetaSchema = z.object({
-  leadId: z.string(),
-  viewport: z.enum(['desktop', 'mobile']),
-  screenshotId: z.string().optional(),
-  pageUrl: z.string().optional(),
-  filePath: z.string().optional(),
-  screenshotPath: z.string().optional(),
-  capturedAt: z.string().optional(),
-  sha256Hash: z.string().optional(),
-  fileSizeBytes: z.number().optional(),
-  dimensions: z.object({
-    width: z.number(),
-    height: z.number(),
-  }).optional(),
-  storageBackend: z.string().optional(),
-  visualAuditVersion: z.string().optional(),
 }).passthrough();
 
 export const outreachControlSchema = z.object({

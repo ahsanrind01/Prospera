@@ -2,7 +2,6 @@ import React, { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRe
 import { Header } from './components/Header';
 import { SearchForm } from './components/SearchForm';
 import { LiveTraceFeed } from './components/LiveTraceFeed';
-import { DisagreementShowcase } from './components/DisagreementShowcase';
 import { LeadBoard } from './components/LeadBoard';
 import { BulkPreflightDialog, BulkResultReportDialog, BulkResultItem } from './components/BulkActionModals';
 const LeadDetailModal = lazy(() => import('./components/LeadDetailModal').then((module) => ({ default: module.LeadDetailModal })));
@@ -12,7 +11,7 @@ const BudgetDashboardModal = lazy(() => import('./components/BudgetDashboardModa
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })));
 const OperatorWorkspace = lazy(() => import('./components/console/OperatorWorkspace').then((module) => ({ default: module.OperatorWorkspace })));
 import { LeadRecord, LeadStatus, RunRecord, TraceEvent, SalesOutcomeStatus } from './types';
-import { ShieldAlert, Search, Scale, Activity, X, Square, Headset, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { ShieldAlert, Search, Activity, X, Square, Headset, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { z } from 'zod';
 import {
   apiClient,
@@ -30,6 +29,10 @@ import {
 import { useDocumentVisibility } from './lib/useDocumentVisibility';
 import { useEscapeKey } from './lib/useEscapeKey';
 import { approvalBlocker, statusLabel } from './lib/labels';
+import { emailRoute } from '../lib/leadEngine/contactRoutes';
+
+/** Reading a website, the reviews and an address takes longer than a normal request. */
+const LEAD_WORK_TIMEOUT_MS = 180_000;
 
 export default function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -87,9 +90,7 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
-  // Left sidebar tab selection: 'find' | 'second_opinion' | 'operator_console'
-  const [sidebarTab, setSidebarTab] = useState<'find' | 'second_opinion' | 'operator_console'>('find');
-  const [operatorConsoleInitialView, setOperatorConsoleInitialView] = useState<'replies' | 'prospects'>('replies');
+  const [sidebarTab, setSidebarTab] = useState<'find' | 'operator_console'>('find');
   const [searchFormKey, setSearchFormKey] = useState(0);
 
   // Agent Activity right slide-over drawer state
@@ -401,8 +402,7 @@ export default function App() {
           if (
             traceEvt.status === 'completed' ||
             traceEvt.status === 'failed' ||
-            traceEvt.agent === 'human_gate' ||
-            traceEvt.runId === 'temporal-monitor'
+            traceEvt.agent === 'human_gate'
           ) {
             scheduleDebouncedRefresh(traceEvt.runId);
           }
@@ -549,7 +549,7 @@ export default function App() {
     try {
       const body = await apiClient.post<{ accepted: boolean; message?: string }>(
         '/api/monitor/temporal',
-        { limit: 100 }
+        { limit: 25 }
       );
       setUiError(null);
       return body;
@@ -612,20 +612,44 @@ export default function App() {
     return updated;
   };
 
-  const handleQueueLeadForReview = async (leadId: string) => {
+  const putLead = (updated: LeadRecord) => {
+    const replace = (list: LeadRecord[]) => list.map((lead) => (lead.id === updated.id ? updated : lead));
+    setLeads(replace);
+    setBoardLeads(replace);
+  };
+
+  /** The user answered the open question, or wants this lead anyway. Says what came out of it. */
+  const handleGoOnWithLead = async (leadId: string): Promise<string> => {
     const updated = await apiClient.post<LeadRecord>(
       `/api/leads/${leadId}/queue-review`,
       undefined,
-      { headers: { 'Idempotency-Key': `queue-review:${leadId}` } },
+      { timeoutMs: LEAD_WORK_TIMEOUT_MS },
       leadSchema as unknown as z.ZodType<LeadRecord>
     );
-    setLeads((prev) => prev.map((lead) => lead.id === leadId ? updated : lead));
-    setBoardLeads((prev) => prev.map((lead) => lead.id === leadId ? updated : lead));
-    setOperatorConsoleInitialView('prospects');
-    setSidebarTab('operator_console');
-    setIsDetailOpen(false);
-    setSelectedLeadId(null);
-    return updated;
+    putLead(updated);
+    if (updated.status === 'awaiting_approval') return 'The email is ready. Read it, then approve it.';
+    if (updated.status === 'qualified_no_contact') return 'The text is ready. Contact them by hand.';
+    return `${statusLabel(updated.status)}. ${updated.scoring?.reasoning || ''}`.trim();
+  };
+
+  /** Reads the website, the reviews and the address again. Says what is new. */
+  const handleCheckAgain = async (leadId: string): Promise<string> => {
+    const { lead, changes, newReviews, errors } = await apiClient.post<{ lead: LeadRecord; changes: number; newReviews: number; errors: string[] }>(
+      `/api/leads/${leadId}/check-again`,
+      undefined,
+      { timeoutMs: LEAD_WORK_TIMEOUT_MS }
+    );
+    const before = leads.find((item) => item.id === leadId)?.status;
+    putLead(lead);
+    const news = [
+      changes > 0 && `${changes} ${changes === 1 ? 'change' : 'changes'}`,
+      newReviews > 0 && `${newReviews} new ${newReviews === 1 ? 'review' : 'reviews'}`,
+    ].filter(Boolean).join(' and ');
+    return [
+      `${lead.raw.name}: ${news || 'nothing new'}.`,
+      before !== lead.status && `Now under “${statusLabel(lead.status)}”.`,
+      errors[0],
+    ].filter(Boolean).join(' ');
   };
 
   const handleOverrideScore = async (leadId: string, score: number, reviewId?: string, reason?: string) => {
@@ -655,17 +679,6 @@ export default function App() {
     setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
     notify(`Marked ${updated.raw?.name || 'lead'} as sent. Prospera did not deliver the message itself.`);
     return updated;
-  };
-
-  const handleReconcileLead = async (leadId: string) => {
-    const result = await apiClient.post<{ changed: boolean }>(`/api/leads/${leadId}/reconcile`, {});
-    if (!result.changed) {
-      notify('Checked again. The stage is already right.');
-      return;
-    }
-    const updated = await apiClient.get<LeadRecord>(`/api/leads/${encodeURIComponent(leadId)}`, undefined, leadSchema as unknown as z.ZodType<LeadRecord>);
-    setLeads((prev) => prev.map((lead) => (lead.id === leadId ? updated : lead)));
-    notify(`${updated.raw?.name || 'The lead'} moved to: ${statusLabel(updated.status)}.`);
   };
 
   // Card buttons on the board have no place of their own to show an error, so
@@ -741,8 +754,6 @@ export default function App() {
     leadIds.forEach((id) => {
       const lead = leads.find((l) => l.id === id);
       if (!lead) return;
-      const channel = lead.draft?.channel;
-      const verification = lead.raw?.contactVerification as any;
       const suppressed = Boolean((lead.raw as any)?.suppressionState?.isSuppressed || lead.contactStrategy?.suppressionState?.isSuppressed);
 
       if (lead.isSynthetic || lead.raw?.isSynthetic) {
@@ -753,13 +764,8 @@ export default function App() {
         blocked.push({ lead, reason: `Not approved yet (${statusLabel(lead.status)})` });
       } else if (!lead.draft?.message) {
         blocked.push({ lead, reason: 'Has no message draft' });
-      } else if (
-        !(
-          (channel === 'email' && ['provider_verified', 'operator_verified'].includes(verification?.email)) ||
-          (channel === 'whatsapp' && ['provider_verified', 'operator_verified'].includes(verification?.whatsapp))
-        )
-      ) {
-        blocked.push({ lead, reason: channel ? `The ${channel === 'email' ? 'email address' : 'contact'} is not verified yet` : 'No contact channel chosen' });
+      } else if (lead.draft.channel === 'email' && !emailRoute(lead.raw, lead.enrichment)) {
+        blocked.push({ lead, reason: 'Has no email address that works' });
       } else {
         eligible.push({ lead });
       }
@@ -932,8 +938,6 @@ export default function App() {
     window.requestAnimationFrame(() => document.getElementById('leads-board-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   };
 
-  const disagreedLeadsCount = leads.filter((l) => l.arbiter && !l.arbiter.agrees).length;
-
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#2C2924] flex flex-col font-sans relative" id="prospera-app-root">
       {/* Top Header */}
@@ -1006,25 +1010,6 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setSidebarTab('second_opinion')}
-              aria-pressed={sidebarTab === 'second_opinion'}
-              className={`flex-auto min-w-0 py-2 px-1.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                sidebarTab === 'second_opinion'
-                  ? 'bg-white dark:bg-[#30363d] text-[#2C2924] dark:text-[#f0f6fc] shadow-xs font-semibold'
-                  : 'text-[#736B60] dark:text-[#8b949e] hover:text-[#58524A] dark:hover:text-[#c9d1d9]'
-              }`}
-              title="Leads whose score changed when it was double-checked"
-            >
-              <span className="truncate">Re-scored</span>
-              {disagreedLeadsCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full text-[11px] bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)] text-[#7A6683] dark:text-[#d2a8ff] font-semibold shrink-0">
-                  {disagreedLeadsCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
               onClick={() => setSidebarTab('operator_console')}
               aria-pressed={sidebarTab === 'operator_console'}
               className={`flex-auto min-w-0 py-2 px-1.5 rounded-xl text-[12px] font-medium flex items-center justify-center gap-1 transition-all cursor-pointer ${
@@ -1049,28 +1034,6 @@ export default function App() {
                 progressMessage={activeRunProgress}
                 compact={true}
               />
-            ) : sidebarTab === 'second_opinion' ? (
-              <div className="bg-white dark:bg-[#161b22] border border-[#D9CADD] dark:border-[#30363d] rounded-2xl p-4.5 space-y-3 shadow-xs">
-                <div className="flex items-center gap-2.5 text-[#7A6683] dark:text-[#d2a8ff]">
-                  <Scale className="h-4.5 w-4.5" strokeWidth={1.75} />
-                  <h4 className="text-[14px] font-serif font-medium text-[#2C2924] dark:text-[#f0f6fc]">
-                    Re-scored leads
-                  </h4>
-                </div>
-                <p className="text-[12.5px] text-[#736B60] dark:text-[#8b949e] leading-relaxed">
-                  Every score is checked a second time against the evidence. These are the leads where that check changed the score, so look at them before you decide.
-                </p>
-                <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] flex items-center justify-between text-[12px]">
-                  <span className="text-[#736B60] dark:text-[#8b949e]">Scores changed</span>
-                  <span className="font-semibold text-[#7A6683] dark:text-[#d2a8ff] px-2 py-0.5 rounded-full bg-[#EFE9F0] dark:bg-[rgba(187,128,247,0.18)]">
-                    {disagreedLeadsCount} {disagreedLeadsCount === 1 ? 'lead' : 'leads'}
-                  </span>
-                </div>
-                <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] grid grid-cols-2 gap-2 text-[12px]">
-                  <div><span className="text-[#736B60] dark:text-[#8b949e] block">Searches run</span><strong className="text-[#2C2924] dark:text-[#f0f6fc]">{runs.length}</strong></div>
-                  <div><span className="text-[#736B60] dark:text-[#8b949e] block">Businesses found</span><strong className="text-[#2C2924] dark:text-[#f0f6fc]">{runs.reduce((total, run) => total + (run.rawCandidatesDiscovered || run.totalLeadsFound || 0), 0) || leads.length}</strong></div>
-                </div>
-              </div>
             ) : (
               <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-4.5 space-y-3 shadow-xs">
                 <div className="flex items-center gap-2.5 text-[#5B7F63] dark:text-[#7ee787]">
@@ -1091,9 +1054,9 @@ export default function App() {
         <section className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-6">
           {sidebarTab === 'operator_console' ? (
             /* 1. Operator Console Workspace */
-            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading…</div>}><OperatorWorkspace initialView={operatorConsoleInitialView} onOpenLead={handleSelectLead} /></Suspense>
-          ) : sidebarTab === 'find' ? (
-            /* 2. Sales Intelligence Cockpit Board */
+            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading…</div>}><OperatorWorkspace onOpenLead={handleSelectLead} /></Suspense>
+          ) : (
+            /* 2. The board with all leads */
             <LeadBoard
               leads={boardLeads}
               runs={runs}
@@ -1105,7 +1068,10 @@ export default function App() {
               onApproveLead={(leadId) => runCardAction(handleApproveLead(leadId))}
               onRejectLead={(leadId) => runCardAction(handleRejectLead(leadId))}
               onSendLead={(leadId) => runCardAction(handleSendLead(leadId))}
-              onReconcileLead={(leadId) => runCardAction(handleReconcileLead(leadId))}
+              onCheckAgain={(leadId) => {
+                notify('Checking again. This can take a minute.');
+                runCardAction(handleCheckAgain(leadId).then((note) => notify(note)));
+              }}
               bulkDoneId={bulkDoneId}
               onBulkApprove={handleBulkApprove}
               onBulkReject={handleBulkReject}
@@ -1116,9 +1082,6 @@ export default function App() {
               onSelectedRunIdChange={setWorkspaceRunId}
               onOpenLogs={handleOpenLogs}
             />
-          ) : (
-            /* 3. Leads with score changes */
-            <DisagreementShowcase leads={leads} onSelectLead={handleSelectLead} />
           )}
         </section>
       </main>
@@ -1229,7 +1192,8 @@ export default function App() {
             onClose={handleCloseLeadDetail}
             onApprove={handleApproveLead}
             onRejectLead={handleRejectLead}
-            onQueueForReview={handleQueueLeadForReview}
+            onQueueForReview={handleGoOnWithLead}
+            onCheckAgain={handleCheckAgain}
             onOverrideScore={handleOverrideScore}
             onSaveDraft={handleSaveDraft}
             onSend={handleSendLead}
@@ -1273,7 +1237,6 @@ export default function App() {
           onOpenBudgets={() => setIsBudgetDashboardOpen(true)}
           onOpenAnalytics={() => setIsDashboardOpen(true)}
           onOpenReviewQueue={() => showBoardStage('awaiting_approval')}
-          onOpenScoreChanges={() => { setSidebarTab('second_opinion'); window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'smooth' })); }}
         />
       </Suspense>
 

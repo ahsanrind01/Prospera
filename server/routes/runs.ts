@@ -2,23 +2,14 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { db } from '../db/database';
 import { logger } from '../../lib/core/logger';
-import { runOrchestration, orchestratorEvents, emitTrace } from '../../orchestrator/runOrchestrator';
-import { LEAD_GEN_MODES, DEFAULT_MODE } from '../../lib/leadEngine/leadGenModes';
+import { runOrchestration } from '../../orchestrator/pipeline';
+import { orchestratorEvents, emitTrace } from '../../orchestrator/telemetryEvents';
 import { cancelApifyRuns } from '../../lib/budget/apifyClient';
 import { normalizeName } from '../../lib/leadEngine/dedupe';
 import { requireAdminAuth, runLimiter } from '../middleware/auth';
-import { LeadStatus } from '../../src/types';
-import { sortLeadsByPriorityAndFreshness } from '../../lib/signals/changeSignals';
+import { bestLeadsFirst } from '../../lib/leadEngine/leadOrder';
 
 export const runsRouter = Router();
-
-function sortLeadsForSalesValue<T extends { raw: any; finalScore?: number; status: LeadStatus }>(leads: T[]): T[] {
-  return [...leads].sort((a, b) => {
-    const aScore = a.raw?.salesValueScore ?? a.finalScore ?? a.raw?.prequalificationScore ?? 0;
-    const bScore = b.raw?.salesValueScore ?? b.finalScore ?? b.raw?.prequalificationScore ?? 0;
-    return bScore - aScore;
-  });
-}
 
 const maxRunLimit = Math.max(1, Math.min(100, Number(process.env.MAX_RUN_LIMIT || 60)));
 const runRequestSchema = z.object({
@@ -27,7 +18,6 @@ const runRequestSchema = z.object({
   country: z.string().trim().min(2).max(80),
   limit: z.coerce.number().int().min(1).max(maxRunLimit).optional(),
   minQualifyingScore: z.coerce.number().min(0).max(100).optional(),
-  mode: z.enum(['website', 'ai_agent', 'instagram', 'facebook', 'reviews']).default(DEFAULT_MODE),
 }).strict().superRefine((value, ctx) => {
   const country = value.country.trim().toLowerCase();
   const allowedMarkets = new Set(['us', 'usa', 'united states', 'uk', 'gb', 'united kingdom', 'england', 'scotland', 'wales', 'northern ireland']);
@@ -81,7 +71,7 @@ runsRouter.post('/runs', runLimiter, requireAdminAuth, async (req: Request, res:
     logger.info({ requestId, body: req.body }, '[API] Start search request received');
     const parsed = runRequestSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid run request', code: 'VALIDATION_ERROR', fields: parsed.error.flatten().fieldErrors });
-    const { category, city, country, limit, minQualifyingScore, mode } = parsed.data;
+    const { category, city, country, limit, minQualifyingScore } = parsed.data;
 
     const run = await runOrchestration({
       category: String(category).trim(),
@@ -89,7 +79,6 @@ runsRouter.post('/runs', runLimiter, requireAdminAuth, async (req: Request, res:
       country: String(country).trim(),
       limit: limit || 4,
       minQualifyingScore,
-      mode,
       idempotencyKey: String(req.header('Idempotency-Key') || '').trim() || undefined,
     });
 
@@ -100,10 +89,6 @@ runsRouter.post('/runs', runLimiter, requireAdminAuth, async (req: Request, res:
     logger.error({ requestId, err: message, stack: err?.stack }, 'Failed to start orchestration run');
     res.status(500).json({ error: message, requestId });
   }
-});
-
-runsRouter.get('/modes', requireAdminAuth, (_req: Request, res: Response) => {
-  res.json(LEAD_GEN_MODES);
 });
 
 runsRouter.get('/discovery/cells', requireAdminAuth, async (_req: Request, res: Response) => {
@@ -133,7 +118,7 @@ runsRouter.get('/runs', async (req: Request, res: Response) => {
 runsRouter.get('/runs/:id', async (req: Request, res: Response) => {
   const run = await db.getRun(req.params.id);
   if (!run) return res.status(404).json({ error: 'Run not found' });
-  const leads = sortLeadsByPriorityAndFreshness(await db.listLeads(run.id));
+  const leads = bestLeadsFirst(await db.listLeads(run.id));
   // Live clients poll this endpoint while a run is active. Keep that payload
   // bounded; the full history remains available through /trace-events when
   // the Logs view is opened.

@@ -34,9 +34,8 @@ import {
   caseStudySnippets,
   inboundReplies,
   discoveryCells,
-  reviewCache,
 } from './schema';
-import { leadFromRow, leadValues } from './leadRow';
+import { factsFromRaw, leadFromRow, leadValues } from './leadRow';
 import {
   AgentTelemetryRecord,
   CostLedgerEntry,
@@ -47,9 +46,7 @@ import {
   LeadStatus,
   LeadIdentity,
   LeadTruthClaim,
-  TemporalSnapshot,
   TemporalTrigger,
-  ReviewCacheRecord,
   LeadGenMode,
   SignalHarvestOutput,
   OfferAssessment,
@@ -104,6 +101,11 @@ const persistedLeadEnvelope = z.object({
   status: z.string(),
   raw: z.record(z.string(), z.any()),
 }).passthrough();
+
+/** The row has the same fields as a run. Only the texts that stand for a choice need their type. */
+function runFromRow(row: typeof runs.$inferSelect): RunRecord {
+  return { ...row, mode: row.mode, status: row.status as RunRecord['status'] };
+}
 
 function validatePersistedLead(row: any): any {
   const result = persistedLeadEnvelope.safeParse({ id: row.id, runId: row.runId, status: row.status, raw: row.raw });
@@ -175,9 +177,7 @@ class DatabaseService {
     leadStageClaims: {} as Record<string, { owner: string; expiresAt: number }>,
     humanReviews: [] as HumanReviewRecord[],
     truthClaims: {} as Record<string, LeadTruthClaim>,
-    temporalSnapshots: [] as TemporalSnapshot[],
     temporalTriggers: [] as TemporalTrigger[],
-    reviewCache: {} as Record<string, ReviewCacheRecord>,
     leadSignals: {} as Record<string, HarvestedSignal[]>,
     offerAssessments: {} as Record<string, OfferAssessment>,
     inboundReplies: [] as InboundReply[],
@@ -263,6 +263,7 @@ class DatabaseService {
             city TEXT NOT NULL,
             country TEXT NOT NULL DEFAULT '',
             "limit" INTEGER NOT NULL DEFAULT 4,
+            min_qualifying_score INTEGER,
             status TEXT NOT NULL DEFAULT 'running',
             total_leads_found INTEGER NOT NULL DEFAULT 0,
             leads_processed INTEGER NOT NULL DEFAULT 0,
@@ -290,6 +291,7 @@ class DatabaseService {
           ALTER TABLE runs ADD COLUMN IF NOT EXISTS avoided_count INTEGER NOT NULL DEFAULT 0;
           ALTER TABLE runs ADD COLUMN IF NOT EXISTS failed_count INTEGER NOT NULL DEFAULT 0;
           ALTER TABLE runs ADD COLUMN IF NOT EXISTS provider_failure_count INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE runs ADD COLUMN IF NOT EXISTS min_qualifying_score INTEGER;
 
           CREATE TABLE IF NOT EXISTS run_requests (
             idempotency_key TEXT PRIMARY KEY,
@@ -1138,6 +1140,7 @@ class DatabaseService {
         country: run.country,
         mode: run.mode || 'website',
         limit: run.limit,
+        minQualifyingScore: run.minQualifyingScore ?? null,
         status: run.status,
         totalLeadsFound: run.totalLeadsFound,
         leadsProcessed: run.leadsProcessed,
@@ -1355,35 +1358,8 @@ class DatabaseService {
     }
 
     try {
-      const results = await this.db.select().from(runs).where(eq(runs.id, runId)).limit(1);
-      if (results.length === 0) return null;
-      const r = results[0];
-      return {
-        id: r.id,
-        category: r.category,
-        city: r.city,
-        country: r.country || '',
-        mode: (r.mode as LeadGenMode) || 'website',
-        limit: r.limit,
-        status: r.status as any,
-        totalLeadsFound: r.totalLeadsFound,
-        leadsProcessed: r.leadsProcessed,
-        disagreementsCount: r.disagreementsCount,
-        rawCandidatesDiscovered: r.rawCandidatesDiscovered,
-        duplicatesSkipped: r.duplicatesSkipped,
-        uncertainDuplicates: r.uncertainDuplicates,
-        contactReadyCount: r.contactReadyCount,
-        manualReadyCount: r.manualReadyCount,
-        researchOnlyCount: r.researchOnlyCount,
-        heldCount: r.heldCount,
-        avoidedCount: r.avoidedCount,
-        failedCount: r.failedCount,
-        providerFailureCount: r.providerFailureCount,
-        isDemoMode: r.isDemoMode,
-        startedAt: r.startedAt,
-        completedAt: r.completedAt,
-        error: r.error,
-      };
+      const [row] = await this.db.select().from(runs).where(eq(runs.id, runId)).limit(1);
+      return row ? runFromRow(row) : null;
     } catch (err: any) {
       logger.error({ err: err.message, runId }, 'Error getting run from PostgreSQL');
       return this.memoryFallback.runs[runId] || null;
@@ -1446,32 +1422,7 @@ class DatabaseService {
 
     try {
       const results = await this.db.select().from(runs).orderBy(desc(runs.startedAt));
-      return results.map((r) => ({
-        id: r.id,
-        category: r.category,
-        city: r.city,
-        country: r.country || '',
-        mode: (r.mode as LeadGenMode) || 'website',
-        limit: r.limit,
-        status: r.status as any,
-        totalLeadsFound: r.totalLeadsFound,
-        leadsProcessed: r.leadsProcessed,
-        disagreementsCount: r.disagreementsCount,
-        rawCandidatesDiscovered: r.rawCandidatesDiscovered,
-        duplicatesSkipped: r.duplicatesSkipped,
-        uncertainDuplicates: r.uncertainDuplicates,
-        contactReadyCount: r.contactReadyCount,
-        manualReadyCount: r.manualReadyCount,
-        researchOnlyCount: r.researchOnlyCount,
-        heldCount: r.heldCount,
-        avoidedCount: r.avoidedCount,
-        failedCount: r.failedCount,
-        providerFailureCount: r.providerFailureCount,
-        isDemoMode: r.isDemoMode,
-        startedAt: r.startedAt,
-        completedAt: r.completedAt,
-        error: r.error,
-      }));
+      return results.map(runFromRow);
     } catch (err: any) {
       logger.error({ err: err.message }, 'Error listing runs from PostgreSQL');
       return Object.values(this.memoryFallback.runs).sort(
@@ -1576,8 +1527,8 @@ class DatabaseService {
     );
 
     if (this.useMemoryFallback || !this.db) {
-      this.memoryFallback.leads[lead.id] = { ...lead, placeId, tier, possibleDuplicateUnresolved };
-      return { ...lead, placeId, tier, possibleDuplicateUnresolved };
+      this.memoryFallback.leads[lead.id] = { ...lead, ...factsFromRaw(lead.raw), placeId, tier, possibleDuplicateUnresolved };
+      return this.memoryFallback.leads[lead.id];
     }
 
     try {
@@ -2176,12 +2127,6 @@ class DatabaseService {
     return match ? match.identity : null;
   }
 
-  async setSuppression(entityKey: string, doNotContact = true, reason?: string): Promise<void> {
-    if (doNotContact) {
-      await this.suppressOutreachContact(entityKey, 'all', reason || 'Suppressed by policy');
-    }
-  }
-
   async getLead(leadId: string): Promise<LeadRecord | null> {
     await this.init();
     if (this.useMemoryFallback || !this.db) {
@@ -2211,7 +2156,7 @@ class DatabaseService {
     if (this.useMemoryFallback || !this.db) {
       const existing = this.memoryFallback.leads[leadId];
       if (!existing) return null;
-      const updated = { ...existing, ...updates, updatedAt: new Date().toISOString() };
+      const updated = { ...existing, ...updates, ...factsFromRaw(updates.raw || existing.raw), updatedAt: new Date().toISOString() };
       this.memoryFallback.leads[leadId] = updated;
       return updated;
     }
@@ -2246,7 +2191,7 @@ class DatabaseService {
       const existing = this.memoryFallback.leads[leadId];
       if (!existing || (expected !== undefined && existing.status !== expected)) return { updated: existing || null, transitioned: false };
       assertLeadTransition(existing.status, next);
-      const updated = { ...existing, ...extra, status: next, updatedAt: new Date().toISOString() };
+      const updated = { ...existing, ...extra, ...factsFromRaw(extra?.raw || existing.raw), status: next, updatedAt: new Date().toISOString() };
       this.memoryFallback.leads[leadId] = updated;
       if (existing.status !== next) {
         this.memoryFallback.statusTransitions.push({
@@ -2746,111 +2691,6 @@ class DatabaseService {
     }
   }
 
-  async saveTemporalSnapshot(snapshot: TemporalSnapshot): Promise<TemporalSnapshot> {
-    await this.init();
-    let identityId = snapshot.identityId || null;
-    if (!identityId) {
-      // Attempt to resolve identityId from placeId or lead
-      try {
-        const lead = await this.getLead(snapshot.leadId);
-        if (lead?.placeId) {
-          const identity = await this.getLeadIdentityByPlaceId(lead.placeId);
-          if (identity) identityId = identity.id;
-        }
-      } catch {}
-    }
-    const populated = { ...snapshot, identityId };
-    if (this.useMemoryFallback || !this.pool) {
-      this.memoryFallback.temporalSnapshots.push(populated);
-      return populated;
-    }
-    await this.pool.query(
-      `INSERT INTO temporal_snapshots (id, lead_id, identity_id, captured_at, source, facts)
-       VALUES ($1,$2,$3,$4,$5,$6)
-       ON CONFLICT (id) DO UPDATE SET identity_id = EXCLUDED.identity_id`,
-      [populated.id, populated.leadId, populated.identityId, populated.capturedAt, populated.source, populated.facts]
-    );
-    return populated;
-  }
-
-  async getReviewCache(cacheKey: string): Promise<ReviewCacheRecord | null> {
-    await this.init();
-    if (this.useMemoryFallback || !this.pool) return this.memoryFallback.reviewCache[cacheKey] || null;
-    const result = await this.pool.query(
-      `SELECT cache_key AS "cacheKey", place_id AS "placeId", place_url AS "placeUrl",
-              reviews, rating, review_count AS "reviewCount", latest_review_at AS "latestReviewAt",
-              fetched_at AS "fetchedAt", expires_at AS "expiresAt", last_run_id AS "lastRunId", provider
-       FROM review_cache WHERE cache_key = $1`, [cacheKey]
-    );
-    return (result.rows[0] as ReviewCacheRecord | undefined) || null;
-  }
-
-  async upsertReviewCache(record: ReviewCacheRecord): Promise<ReviewCacheRecord> {
-    await this.init();
-    if (this.useMemoryFallback || !this.pool) {
-      this.memoryFallback.reviewCache[record.cacheKey] = { ...record };
-      return record;
-    }
-    await this.pool.query(
-      `INSERT INTO review_cache
-        (cache_key, place_id, place_url, reviews, rating, review_count, latest_review_at, fetched_at, expires_at, last_run_id, provider)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-       ON CONFLICT (cache_key) DO UPDATE SET
-         place_id=EXCLUDED.place_id, place_url=EXCLUDED.place_url, reviews=EXCLUDED.reviews,
-         rating=EXCLUDED.rating, review_count=EXCLUDED.review_count, latest_review_at=EXCLUDED.latest_review_at,
-         fetched_at=EXCLUDED.fetched_at, expires_at=EXCLUDED.expires_at, last_run_id=EXCLUDED.last_run_id,
-         provider=EXCLUDED.provider`,
-      [record.cacheKey, record.placeId || null, record.placeUrl, JSON.stringify(record.reviews), record.rating ?? null,
-        record.reviewCount ?? null, record.latestReviewAt || null, record.fetchedAt, record.expiresAt, record.lastRunId || null, record.provider]
-    );
-    return record;
-  }
-
-  async getLatestTemporalSnapshot(leadId: string, identityId?: string): Promise<TemporalSnapshot | null> {
-    await this.init();
-    if (this.useMemoryFallback || !this.pool) {
-      return this.memoryFallback.temporalSnapshots
-        .filter((snapshot) => (identityId && snapshot.identityId === identityId) || snapshot.leadId === leadId)
-        .sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt))[0] || null;
-    }
-    const query = identityId
-      ? `SELECT id, lead_id AS "leadId", identity_id AS "identityId", captured_at AS "capturedAt", source, facts
-         FROM temporal_snapshots WHERE identity_id = $1 OR lead_id = $2 ORDER BY captured_at DESC LIMIT 1`
-      : `SELECT id, lead_id AS "leadId", identity_id AS "identityId", captured_at AS "capturedAt", source, facts
-         FROM temporal_snapshots WHERE lead_id = $1 ORDER BY captured_at DESC LIMIT 1`;
-    const params = identityId ? [identityId, leadId] : [leadId];
-    const result = await this.pool.query(query, params);
-    return result.rows[0] || null;
-  }
-
-  async getTemporalReviewCounts(leadId: string, limit = 12, identityId?: string): Promise<number[]> {
-    await this.init();
-    const safeLimit = Math.max(2, Math.min(limit, 50));
-    if (this.useMemoryFallback || !this.pool) {
-      return this.memoryFallback.temporalSnapshots
-        .filter((snapshot) => (identityId && snapshot.identityId === identityId) || snapshot.leadId === leadId)
-        .sort((a, b) => Date.parse(a.capturedAt) - Date.parse(b.capturedAt))
-        .slice(-safeLimit)
-        .map((snapshot) => Number((snapshot.facts as Record<string, unknown>).reviewCount))
-        .filter((count) => Number.isFinite(count));
-    }
-    const query = identityId
-      ? `SELECT facts->>'reviewCount' AS review_count
-         FROM temporal_snapshots
-         WHERE (identity_id = $1 OR lead_id = $2) AND facts ? 'reviewCount'
-         ORDER BY captured_at DESC LIMIT $3`
-      : `SELECT facts->>'reviewCount' AS review_count
-         FROM temporal_snapshots
-         WHERE lead_id = $1 AND facts ? 'reviewCount'
-         ORDER BY captured_at DESC LIMIT $2`;
-    const params = identityId ? [identityId, leadId, safeLimit] : [leadId, safeLimit];
-    const result = await this.pool.query(query, params);
-    return result.rows
-      .reverse()
-      .map((row) => Number(row.review_count))
-      .filter((count) => Number.isFinite(count));
-  }
-
   async createTemporalTrigger(trigger: TemporalTrigger): Promise<TemporalTrigger> {
     await this.init();
     let identityId = trigger.identityId || null;
@@ -2872,7 +2712,7 @@ class DatabaseService {
       `INSERT INTO temporal_triggers (id, lead_id, identity_id, type, previous_value, current_value, confidence, detected_at, expires_at, evidence, status)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        ON CONFLICT (id) DO UPDATE SET identity_id = EXCLUDED.identity_id`,
-      [populated.id, populated.leadId, populated.identityId, populated.type, populated.previousValue, populated.currentValue, populated.confidence, populated.detectedAt, populated.expiresAt, populated.evidence, populated.status]
+      [populated.id, populated.leadId, populated.identityId, populated.type, JSON.stringify(populated.previousValue ?? null), JSON.stringify(populated.currentValue ?? null), populated.confidence, populated.detectedAt, populated.expiresAt, JSON.stringify(populated.evidence), populated.status]
     );
     return populated;
   }
@@ -2918,29 +2758,6 @@ class DatabaseService {
     }
     const result = await this.pool!.query(`UPDATE temporal_triggers SET status = 'expired' WHERE status = 'active' AND expires_at < $1`, [now]);
     return Number(result.rowCount || 0);
-  }
-
-  async backfillTemporalIdentities(): Promise<{ snapshotsUpdated: number; triggersUpdated: number }> {
-    await this.init();
-    if (this.useMemoryFallback || !this.pool) return { snapshotsUpdated: 0, triggersUpdated: 0 };
-    const updateSnapshots = await this.pool.query(`
-      UPDATE temporal_snapshots ts
-      SET identity_id = li.id
-      FROM leads l
-      JOIN lead_identities li ON l.place_id = li.first_seen_place_id OR li.all_known_place_ids ? l.place_id
-      WHERE ts.lead_id = l.id AND ts.identity_id IS NULL AND l.place_id IS NOT NULL
-    `);
-    const updateTriggers = await this.pool.query(`
-      UPDATE temporal_triggers tt
-      SET identity_id = li.id
-      FROM leads l
-      JOIN lead_identities li ON l.place_id = li.first_seen_place_id OR li.all_known_place_ids ? l.place_id
-      WHERE tt.lead_id = l.id AND tt.identity_id IS NULL AND l.place_id IS NOT NULL
-    `);
-    return {
-      snapshotsUpdated: updateSnapshots.rowCount || 0,
-      triggersUpdated: updateTriggers.rowCount || 0,
-    };
   }
 
   async saveInboundReply(reply: InboundReply): Promise<InboundReply> {
@@ -3162,41 +2979,6 @@ class DatabaseService {
     return result.rows as DiscoveryCell[];
   }
 
-  async listLeadsDueForTemporalMonitoring(limit = 25): Promise<LeadRecord[]> {
-    const leads = await this.listLeads();
-    const now = Date.now();
-    const due: LeadRecord[] = [];
-    const excludedStatuses = new Set<LeadStatus>(['found', 'enriching', 'failed', 'rejected', 'scoring', 'arbitrating', 'drafting']);
-    const p1Days = Math.max(1, Number(process.env.TEMPORAL_MONITOR_P1_INTERVAL_DAYS || 7));
-    const p2Days = Math.max(p1Days, Number(process.env.TEMPORAL_MONITOR_P2_INTERVAL_DAYS || 14));
-    const warmDays = Math.max(p2Days, Number(process.env.TEMPORAL_MONITOR_WARM_INTERVAL_DAYS || 30));
-    const nurtureDays = Math.max(warmDays, Number(process.env.TEMPORAL_MONITOR_NURTURE_INTERVAL_DAYS || process.env.TEMPORAL_MONITOR_DEFAULT_INTERVAL_DAYS || 90));
-    const dispositionRank: Record<string, number> = { hot: 0, warm: 1, nurture: 2, reject: 3 };
-    const candidates: Array<{ lead: LeadRecord; capturedAt: number; intervalDays: number }> = [];
-    for (const lead of leads) {
-      // Every real, sufficiently processed lead with at least one refreshable
-      // public source belongs to the monitoring population. Priority controls
-      // frequency; it no longer decides whether a Nurture lead is invisible.
-      const hasRefreshableSource = Boolean(lead.raw.googleMapsUrl || lead.raw.website || lead.raw.socialProfile || lead.raw.socialDiscovery);
-      if (lead.isSynthetic || excludedStatuses.has(lead.status) || !hasRefreshableSource) continue;
-      const disposition = String(lead.disposition || 'nurture').toLowerCase();
-      const intervalDays = disposition === 'hot' || lead.priority === 'P1'
-        ? p1Days
-        : disposition === 'warm' || lead.priority === 'P2'
-        ? p2Days
-        : disposition === 'nurture' && lead.priority === 'P3'
-        ? warmDays
-        : nurtureDays;
-      const identity = lead.placeId ? await this.getLeadIdentityByPlaceId(lead.placeId) : null;
-      const latest = await this.getLatestTemporalSnapshot(lead.id, identity?.id || undefined);
-      const capturedAt = latest ? Date.parse(latest.capturedAt) : 0;
-      if (!latest || now - capturedAt >= intervalDays * 86400000) candidates.push({ lead, capturedAt, intervalDays });
-    }
-    candidates.sort((a, b) => (dispositionRank[String(a.lead.disposition || 'nurture')] ?? 2) - (dispositionRank[String(b.lead.disposition || 'nurture')] ?? 2) || a.capturedAt - b.capturedAt);
-    due.push(...candidates.slice(0, Math.max(1, Math.min(limit, 100))).map((candidate) => candidate.lead));
-    return due;
-  }
-
   // --- Trace Events ---
   async addTraceEvent(event: TraceEvent): Promise<TraceEvent> {
     await this.init();
@@ -3268,6 +3050,11 @@ class DatabaseService {
       }));
       await this.db.insert(traceEvents).values(rows);
     } catch (err: any) {
+      if (eventList.length > 1) {
+        // One message about an unknown lead or search must not take the others with it.
+        for (const event of eventList) await this.addTraceEventsBatch([event]).catch(() => undefined);
+        return;
+      }
       logger.error({ err: err.message, count: eventList.length }, 'Error batch adding trace events to PostgreSQL');
       if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Trace events batch persistence', err);
       this.memoryFallback.events.push(...eventList);
@@ -5911,11 +5698,11 @@ class DatabaseService {
     await this.init();
     if (!leadId) return null;
     if (this.useMemoryFallback || !this.db) {
-      return Object.values(this.memoryFallback.demoAgents).find((a) => a.leadId === leadId) || null;
+      return Object.values(this.memoryFallback.demoAgents).filter((a) => a.leadId === leadId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null;
     }
 
     try {
-      const rows = await this.db.select().from(demoAgents).where(eq(demoAgents.leadId, leadId)).limit(1);
+      const rows = await this.db.select().from(demoAgents).where(eq(demoAgents.leadId, leadId)).orderBy(desc(demoAgents.createdAt)).limit(1);
       if (rows.length === 0) return null;
       const r = rows[0];
       return {
@@ -5938,7 +5725,7 @@ class DatabaseService {
       };
     } catch (err: any) {
       logger.error({ err: err.message, leadId }, 'Error getting demo agent by leadId from PostgreSQL');
-      return Object.values(this.memoryFallback.demoAgents).find((a) => a.leadId === leadId) || null;
+      return Object.values(this.memoryFallback.demoAgents).filter((a) => a.leadId === leadId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null;
     }
   }
 
@@ -6978,9 +6765,7 @@ class DatabaseService {
       leadStageClaims: {},
       humanReviews: [],
       truthClaims: {},
-      temporalSnapshots: [],
       temporalTriggers: [],
-      reviewCache: {},
       leadSignals: {},
       offerAssessments: {},
       clients: {},

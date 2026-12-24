@@ -85,6 +85,7 @@ export function detectStructuralInquiryLoss(enrichment: EnrichmentOutput, raw: R
   const hours = readOpeningHours(raw.openingHours);
   const closedLater = Boolean(hours && (hours.closesEarly || hours.closedWeekend));
   const closedText = [hours?.closesEarly && 'closes before 6 pm on most days', hours?.closedWeekend && 'is closed at the weekend'].filter(Boolean).join(' and ');
+  const closed = { closesEarlyEveryDay: hours?.closesEarly, closedWeekend: hours?.closedWeekend, hours: hours?.example };
   const signals: HarvestedSignal[] = [];
 
   if (trade?.demand === 'appointment' && hasNoOnlineBooking(enrichment)) {
@@ -100,13 +101,13 @@ export function detectStructuralInquiryLoss(enrichment: EnrichmentOutput, raw: R
     signals.push({
       kind: 'pain', type: 'emergency_promise_closed_hours', strength: 'strong', weight: 40,
       detail: `The website offers emergency or 24-hour service, but Google shows that the business ${closedText}.`,
-      value: { hours: hours!.example }, source: 'apify_maps', sourceUrl: listing, observedAt, corroborated: true,
+      value: closed, source: 'apify_maps', sourceUrl: listing, observedAt, corroborated: true,
     });
   } else if (closedLater && (trade?.demand === 'urgent' || trade?.demand === 'evening')) {
     signals.push({
       kind: 'pain', type: 'closed_evenings_evening_demand', strength: 'medium', weight: 30,
       detail: `The business ${closedText}, but customers of this trade also call in the evening and at weekends.`,
-      value: { trade: trade.name, closesEarlyEveryDay: hours!.closesEarly, closedWeekend: hours!.closedWeekend, hours: hours!.example },
+      value: { trade: trade.name, ...closed },
       source: 'apify_maps', sourceUrl: listing, observedAt, corroborated: false,
     });
   }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   TrendingUp,
@@ -24,8 +24,9 @@ import {
   Filter,
   Radio,
 } from 'lucide-react';
+import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { LeadRecord } from '../types';
-import { humanize, priorityLabel } from '../lib/labels';
+import { contactGrade, dispositionLabel, humanize, priorityLabel, statusLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 import {
   apiClient,
@@ -98,29 +99,23 @@ interface MetricsData {
     humanReviewTimeMs?: { average?: number | null; median?: number | null; p95?: number | null };
     runsPerHour?: number | null;
     runsInWindow?: number;
+    qualifiedLeadsPerRun?: number | null;
     agentSuccessRate?: number | null;
     llmCostUsd?: number;
     channelOutcomes?: Array<{ channel: string; attempts: number; simulatedAttempts: number; measuredAttempts: number; replies: number; meetings: number; won: number; replyRate: number | null; meetingRate: number | null; winRate: number | null; note?: string }>;
     channelSelections?: Array<{ channel: string; selected: number; positiveOutcomes: number }>;
-  };
-  arbiterMetrics?: {
-    evaluated: number;
-    disagreements: number;
-    disagreementRate: number | null;
   };
   verification?: {
     totalPhoneVerified: number;
     totalEmailVerified: number;
     totalWhatsAppVerified: number;
   };
-  evidenceCoverage?: { buyerHighImpactClaims?: { total: number; linked: number; coverageRate: number | null }; outreachDrafts?: { total: number; linked: number; coverageRate: number | null }; scoringDimensions?: { total: number; linked: number; coverageRate: number | null } };
-  dataCoverage?: { reviewText?: { coverageRate: number | null }; matchedSocialProfile?: { coverageRate: number | null }; verifiedEmail?: { coverageRate: number | null }; ownerResponseSignal?: { amongReviewSamples: number | null } };
+  evidenceCoverage?: { outreachDrafts?: { total: number; linked: number; coverageRate: number | null }; scoringDimensions?: { total: number; linked: number; coverageRate: number | null } };
+  dataCoverage?: { reviewText?: { coverageRate: number | null }; verifiedEmail?: { coverageRate: number | null }; ownerResponseSignal?: { amongReviewSamples: number | null } };
   humanGateMetrics?: { verificationRequired: number; rate: number | null; reasons: Record<string, { count: number; rate: number | null }> };
   providerReliability?: Record<string, { attempts: number; successRate: number | null; failureRate: number | null; timeoutRate: number | null }>;
-  promptPolicyContract?: { ok: boolean };
   securityPosture?: { controls: Array<{ control: string; status: string }> };
   verticalCalibration?: Array<Record<string, any>> | Record<string, any>;
-  arbiterTrend?: Array<{ runId: string; startedAt: string; evaluated: number; disagreements: number; disagreementRate: number | null }>;
 }
 
 interface AgentMetric { agent: string; executions: number; successRate: number | null; averageLatencyMs: number | null; p95LatencyMs: number | null; averageCostUsd: number | null; costCoverage: number; }
@@ -143,6 +138,31 @@ const formatMinutes = (milliseconds?: number | null) =>
   milliseconds == null ? '—' : milliseconds < 60000 ? 'Under 1 min' : `${Math.round(milliseconds / 60000)} min`;
 
 const leadCount = (count: number) => `${count} ${count === 1 ? 'lead' : 'leads'}`;
+
+/** One cell of the table. A spreadsheet runs text that starts with these signs as a formula, and names come from the web. */
+const csvCell = (value: unknown) => {
+  const text = String(value ?? '').replace(/\s+/g, ' ');
+  const safe = /^[=+\-@]/.test(text) && !/^[+-]?[\d\s().-]+$/.test(text) ? `'${text}` : text;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
+
+const CONTACTED = ['sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'];
+const ANSWERED = ['replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won'];
+
+/** How the leads did for each reason to write. This is the question that the first emails have to answer. */
+function resultsByReason(leads: LeadRecord[]) {
+  const rows = new Map<string, { reason: string; leads: number; contacted: number; answered: number }>();
+  for (const lead of leads) {
+    const reason = lead.decisionSummary?.door;
+    if (!reason || lead.disposition === 'reject') continue;
+    const row = rows.get(reason) || { reason, leads: 0, contacted: 0, answered: 0 };
+    row.leads++;
+    if (CONTACTED.includes(lead.status)) row.contacted++;
+    if (ANSWERED.includes(lead.status)) row.answered++;
+    rows.set(reason, row);
+  }
+  return [...rows.values()].sort((a, b) => b.contacted - a.contacted || b.leads - a.leads);
+}
 
 export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen, onClose, leads }) => {
   const [metrics, setMetrics] = useState<MetricsData | null>(null);
@@ -222,22 +242,14 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   };
 
   const exportAsCsv = () => {
-    const headers = ['Lead ID', 'Name', 'Category', 'City', 'Score', 'Priority', 'Yield Band', 'Eligibility', 'Status', 'Channel', 'Verified Route', 'Revenue'];
+    const headers = ['Name', 'Category', 'City', 'Phone', 'Email', 'Contact', 'Website', 'Owner', 'Score', 'Priority', 'Decision', 'Reason to write', 'What a customer wrote or we saw', 'Status', 'Revenue', 'Lead ID'];
     const rows = leads.map((l) => [
-      l.id,
-      `"${(l.raw.name || '').replace(/"/g, '""')}"`,
-      `"${(l.raw.category || '').replace(/"/g, '""')}"`,
-      `"${(l.raw.city || l.raw.address || '').replace(/"/g, '""')}"`,
-      l.finalScore ?? l.scoring?.score ?? '',
-      l.priority || '',
-      l.raw.yieldAssessment?.yieldBand || '',
-      l.raw.eligibilityDecision || l.raw.commercialEligibility || '',
-      l.status,
-      l.draft?.channel || '',
-      l.raw.contactVerification?.hasActuallyVerifiedPath ? 'true' : 'false',
-      l.salesOutcome?.revenueAmount || ''
+      l.raw.name, l.raw.category, l.raw.city || l.raw.address, l.raw.phone, emailRoute(l.raw, l.enrichment),
+      contactGrade(l.contactability || l.contactabilityGrade).label, l.raw.website, l.enrichment?.ownerName || l.raw.decisionMakerResearch?.name,
+      l.finalScore ?? l.scoring?.score, priorityLabel(l.priority), dispositionLabel(l.disposition),
+      l.decisionSummary?.door, l.decisionSummary?.doorQuote, statusLabel(l.status), l.salesOutcome?.revenueAmount, l.id,
     ]);
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const csvContent = [headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -248,6 +260,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   };
 
   useEscapeKey(isOpen, onClose);
+  const reasons = useMemo(() => (isOpen ? resultsByReason(leads) : []), [isOpen, leads]);
 
   if (!isOpen) return null;
 
@@ -415,7 +428,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                         <span>{metrics.qualifiedLeads} worth contacting ({metrics.totalLeads > 0 ? Math.round((metrics.qualifiedLeads / metrics.totalLeads) * 100) : 0}%)</span>
                       </div>
                       <p className="text-[11px] text-[#736B60] dark:text-[#8b949e] leading-snug">
-                        Score of 60 or more, and not rejected or waiting for a check.
+                        A clear problem, and nothing that rules them out.
                       </p>
                     </div>
 
@@ -578,8 +591,8 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                       {metrics.verticalCalibration ? <div className="space-y-1.5 text-[12px]">{Object.entries(metrics.verticalCalibration).slice(0, 8).map(([name, value]: [string, any]) => <div key={name} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2"><span className="capitalize truncate">{name.replace(/_/g, ' ')}</span><span className="text-[#5C7690] dark:text-[#79c0ff]">{typeof value === 'object' ? leadCount(value?.sampleSize ?? 0) : String(value)}</span></div>)}</div> : <p className="text-[12px] text-[#736B60]">No results yet.</p>}
                     </div>
                     <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 space-y-3">
-                      <div className="flex items-center justify-between"><span className="font-semibold text-[12px] ">How often the second check changed a score</span><span className="text-[11px] text-[#736B60]">Per search</span></div>
-                      {(metrics.arbiterTrend || []).length > 0 ? <div className="space-y-1.5 text-[12px]">{metrics.arbiterTrend?.slice(-8).reverse().map((row) => <div key={row.runId} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2"><span className="truncate">{new Date(row.startedAt).toLocaleDateString()}</span><span>{row.evaluated} reviewed · <strong className={row.disagreements ? 'text-[#A85F4F]' : 'text-[#5B7F63]'}>{row.disagreementRate == null ? '—' : `${row.disagreementRate}%`}</strong> changed</span></div>)}</div> : <p className="text-[12px] text-[#736B60]">No arbiter history yet.</p>}
+                      <div className="flex items-center justify-between"><span className="font-semibold text-[12px] ">Which reason to write gets answers?</span></div>
+                      {reasons.length > 0 ? <div className="space-y-1.5 text-[12px]">{reasons.slice(0, 8).map((row) => <div key={row.reason} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2"><span className="truncate" title={row.reason}>{row.reason}</span><span className="shrink-0 text-[#5C7690] dark:text-[#79c0ff]">{leadCount(row.leads)} · {row.contacted} contacted · {row.answered} answered</span></div>)}</div> : <p className="text-[12px] text-[#736B60]">No results yet.</p>}
                     </div>
                   </div>
                   {/* Benchmarks & Velocity */}
@@ -622,15 +635,15 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                       <span className="text-[12px] text-[#736B60] dark:text-[#8b949e]">From saved records</span>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
-                      <div><span className="text-[#736B60] dark:text-[#8b949e] block">Second checks</span><strong>{metrics.arbiterMetrics?.evaluated ?? 0}</strong></div>
-                      <div><span className="text-[#736B60] dark:text-[#8b949e] block">Score changes</span><strong>{metrics.arbiterMetrics?.scoreCorrections ?? 0}</strong></div>
+                      <div><span className="text-[#736B60] dark:text-[#8b949e] block">Searches in this period</span><strong>{metrics.operationalMetrics?.runsInWindow ?? 0}</strong></div>
+                      <div><span className="text-[#736B60] dark:text-[#8b949e] block">Good leads per search</span><strong>{metrics.operationalMetrics?.qualifiedLeadsPerRun == null ? '—' : metrics.operationalMetrics.qualifiedLeadsPerRun.toFixed(1)}</strong></div>
                       <div><span className="text-[#736B60] dark:text-[#8b949e] block">Steps that worked</span><strong>{metrics.operationalMetrics?.agentSuccessRate == null ? '—' : `${Math.round(metrics.operationalMetrics.agentSuccessRate * 100)}%`}</strong></div>
                       <div><span className="text-[#736B60] dark:text-[#8b949e] block">AI cost</span><strong>{metrics.operationalMetrics?.llmCostUsd == null ? '—' : `$${metrics.operationalMetrics.llmCostUsd.toFixed(4)}`}</strong></div>
                     </div>
                   </div>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Backed up by evidence</span><div className="grid grid-cols-2 gap-2 text-[12px]"><div><span className="text-[#736B60] block">Score points</span><strong>{metrics.evidenceCoverage?.scoringDimensions?.coverageRate == null ? '—' : `${metrics.evidenceCoverage.scoringDimensions.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Facts about the buyer</span><strong>{metrics.evidenceCoverage?.buyerHighImpactClaims?.coverageRate == null ? '—' : `${metrics.evidenceCoverage.buyerHighImpactClaims.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Draft evidence</span><strong>{metrics.evidenceCoverage?.outreachDrafts?.coverageRate == null ? '—' : `${metrics.evidenceCoverage.outreachDrafts.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Review text</span><strong>{metrics.dataCoverage?.reviewText?.coverageRate == null ? '—' : `${metrics.dataCoverage.reviewText.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Matched social</span><strong>{metrics.dataCoverage?.matchedSocialProfile?.coverageRate == null ? '—' : `${metrics.dataCoverage.matchedSocialProfile.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Verified email</span><strong>{metrics.dataCoverage?.verifiedEmail?.coverageRate == null ? '—' : `${metrics.dataCoverage.verifiedEmail.coverageRate}%`}</strong></div></div></div>
-                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Safety checks</span><div className="grid grid-cols-2 gap-2 text-[12px]"><div><span className="text-[#736B60] block">Held for a check</span><strong>{metrics.humanGateMetrics?.rate == null ? '—' : `${metrics.humanGateMetrics.rate}%`}</strong></div><div><span className="text-[#736B60] block">Rules in place</span><strong className={metrics.promptPolicyContract?.ok === false ? 'text-[#A85F4F]' : 'text-[#5B7F63]'}>{metrics.promptPolicyContract?.ok === false ? 'Needs attention' : 'OK'}</strong></div><div><span className="text-[#736B60] block">Review response sample</span><strong>{metrics.dataCoverage?.ownerResponseSignal?.amongReviewSamples == null ? '—' : `${metrics.dataCoverage.ownerResponseSignal.amongReviewSamples}%`}</strong></div><div><span className="text-[#736B60] block">Security controls</span><strong>{metrics.securityPosture?.controls?.filter((control) => control.status === 'implemented').length ?? 0} implemented</strong></div></div>{metrics.humanGateMetrics?.reasons && <div className="flex flex-wrap gap-1.5">{Object.entries(metrics.humanGateMetrics.reasons).slice(0, 6).map(([reason, value]) => <span key={reason} className="rounded-full bg-[#FAF8F4] dark:bg-[#21262d] px-2 py-1 text-[11px]">{reason.replace(/_/g, ' ')} · {(value as { count: number }).count}</span>)}</div>}</div>
+                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Backed up by evidence</span><div className="grid grid-cols-2 gap-2 text-[12px]"><div><span className="text-[#736B60] block">Score points</span><strong>{metrics.evidenceCoverage?.scoringDimensions?.coverageRate == null ? '—' : `${metrics.evidenceCoverage.scoringDimensions.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Emails</span><strong>{metrics.evidenceCoverage?.outreachDrafts?.coverageRate == null ? '—' : `${metrics.evidenceCoverage.outreachDrafts.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Review text</span><strong>{metrics.dataCoverage?.reviewText?.coverageRate == null ? '—' : `${metrics.dataCoverage.reviewText.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Checked email address</span><strong>{metrics.dataCoverage?.verifiedEmail?.coverageRate == null ? '—' : `${metrics.dataCoverage.verifiedEmail.coverageRate}%`}</strong></div></div></div>
+                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Safety checks</span><div className="grid grid-cols-2 gap-2 text-[12px]"><div><span className="text-[#736B60] block">Held for a check</span><strong>{metrics.humanGateMetrics?.rate == null ? '—' : `${metrics.humanGateMetrics.rate}%`}</strong></div><div><span className="text-[#736B60] block">Owner replies to reviews</span><strong>{metrics.dataCoverage?.ownerResponseSignal?.amongReviewSamples == null ? '—' : `${metrics.dataCoverage.ownerResponseSignal.amongReviewSamples}%`}</strong></div><div><span className="text-[#736B60] block">Security controls</span><strong>{metrics.securityPosture?.controls?.filter((control) => control.status === 'implemented').length ?? 0} implemented</strong></div></div>{metrics.humanGateMetrics?.reasons && <div className="flex flex-wrap gap-1.5">{Object.entries(metrics.humanGateMetrics.reasons).slice(0, 6).map(([reason, value]) => <span key={reason} className="rounded-full bg-[#FAF8F4] dark:bg-[#21262d] px-2 py-1 text-[11px]">{reason.replace(/_/g, ' ')} · {(value as { count: number }).count}</span>)}</div>}</div>
                   </div>
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs">
