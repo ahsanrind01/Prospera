@@ -8,6 +8,7 @@ import { getApifyAccountTokens, getBudgetSnapshot as getApifyBudgetSnapshot } fr
 import { getProviderBudgetSnapshot } from '../../lib/budget/providerBudgetTracker';
 import { requireAdminAuth } from '../middleware/auth';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
+import { DEFAULT_COOLDOWN_DAYS } from '../services/outreach/suppressionAndOutcomeStore';
 import { recheckState, startRecheck } from '../workers/recheckLeads';
 
 export const systemRouter = Router();
@@ -49,7 +50,7 @@ systemRouter.get('/config-status', async (req: Request, res: Response) => {
     awaitingApprovalCount: leads.filter((l) => l.status === 'awaiting_approval').length,
     approvedCount: leads.filter((l) => l.status === 'approved' || l.status === 'sent').length,
     qualityPolicy: {
-      outreachCooldownDays: Number(process.env.OUTREACH_COOLDOWN_DAYS || 30),
+      outreachCooldownDays: DEFAULT_COOLDOWN_DAYS,
     },
   });
 });

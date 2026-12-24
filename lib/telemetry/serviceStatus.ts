@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { chromium } from 'playwright';
-import { getApifyAccountTokens, getBucketBudgetSnapshot, getBudgetSnapshot as getApifyMoney } from '../budget/apifyBudgetTracker';
+import { getApifyAccountTokens, getBucketBudgetSnapshot, getBudgetSnapshot as getApifyMoney, getMonthlyBudgetCap } from '../budget/apifyBudgetTracker';
 import { getProviderBudgetSnapshot, isProviderConfigured, MeteredProvider } from '../budget/providerBudgetTracker';
 import { getProviderCircuitSnapshot, GuardedProvider } from '../budget/providerCircuitBreaker';
 import { limitsForModel, modelQuota } from '../core/modelQuota';
@@ -96,6 +96,15 @@ export function getServiceStatus(): { services: ServiceGroup[]; warnings: string
   const volumeRpm = limitsForModel(getModelChain('CHEAP')[0].model).rpm;
   if (rpmCeiling > 0 && rpmCeiling <= volumeRpm) {
     warnings.push(`GEMINI_RPM_LIMIT=${rpmCeiling} slows every model down. Each model now has its own limit, so this line can be removed from .env.`);
+  }
+  // Both stood in an older .env.example with a value that now does harm.
+  const atOnce = Number(process.env.PIPELINE_LEAD_CONCURRENCY);
+  if (atOnce > 0 && atOnce < 4) {
+    warnings.push(`PIPELINE_LEAD_CONCURRENCY=${atOnce} makes every search slow. Remove this line from .env, and 8 businesses are researched at the same time.`);
+  }
+  const findingLimit = Number(process.env.APIFY_MAPS_DISCOVERY_MONTHLY_BUDGET_USD);
+  if (getApifyAccountTokens().length && findingLimit >= getMonthlyBudgetCap()) {
+    warnings.push(`APIFY_MAPS_DISCOVERY_MONTHLY_BUDGET_USD=${findingLimit} lets the search for businesses use up your whole Apify credit, and then no reviews can be read. Remove this line from .env.`);
   }
   return { services, warnings };
 }

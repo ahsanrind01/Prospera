@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { modelQuota } from '../lib/core/modelQuota';
 import { pauseProvider, resetProviderCircuits } from '../lib/budget/providerCircuitBreaker';
 import { getServiceStatus } from '../lib/telemetry/serviceStatus';
@@ -32,6 +33,11 @@ export async function testServiceStatus() {
     process.env.PUBLIC_BASE_URL = 'https://leads.example.com';
     assert.match(warnings(), /This app has no login/);
     delete process.env.PUBLIC_BASE_URL;
+    // Values from the old .env.example that still do harm in an existing .env.
+    Object.assign(process.env, { PIPELINE_LEAD_CONCURRENCY: '1', APIFY_MAPS_DISCOVERY_MONTHLY_BUDGET_USD: '20' });
+    assert.match(warnings(), /PIPELINE_LEAD_CONCURRENCY=1 makes every search slow[\s\S]*use up your whole Apify credit/);
+    delete process.env.PIPELINE_LEAD_CONCURRENCY;
+    delete process.env.APIFY_MAPS_DISCOVERY_MONTHLY_BUDGET_USD;
 
     // Best first, and the free credit of Apify is shown in money.
     assert.deepEqual(steps('Finding businesses').map((step) => [step.name, step.state]), [['SerpAPI (Google Maps)', 'ready'], ['Apify Google Maps', 'ready']]);
@@ -59,6 +65,14 @@ export async function testServiceStatus() {
     assert.equal(measured?.performanceScore, 71);
     assert.equal(measured?.accessibilityScore, 90);
     assert.equal(requested!.searchParams.getAll('category').length, 4);
+
+    // The settings file lists only what the app reads, so nobody fills in a line that does nothing.
+    const code = ['server.ts', 'agents', 'lib', 'orchestrator', 'server'].flatMap((place) => fs.statSync(place).isFile() ? [place]
+      : fs.readdirSync(place, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts')).map((name) => `${place}/${name}`))
+      .map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+    const settings = [...fs.readFileSync('.env.example', 'utf8').matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map(([, name]) => name);
+    assert.deepEqual(settings.filter((name) => !name.endsWith('_MONTHLY_CREDIT_CAP') && !new RegExp(`\\b${name}\\b`).test(code)), []);
+    assert.equal(new Set(settings).size, settings.length, 'a setting must stand in the file only once');
     console.log('✅ Service status and its warnings verified.');
   } finally {
     globalThis.fetch = originalFetch;
