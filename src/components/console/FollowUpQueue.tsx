@@ -37,7 +37,7 @@ export const FollowUpQueue: React.FC<{ onOpenLead?: (leadId: string) => void; on
     catch { setError('The text could not be copied. Select it and copy it by hand.'); }
   };
   return <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-sm">
-    <div className="flex items-center gap-2"><CalendarClock className="w-4 h-4 text-indigo-500" /><div><h2 className="text-base font-bold text-slate-900 dark:text-white">Follow-ups</h2><p className="text-xs text-slate-500 mt-0.5">Second, third and fourth messages. You send them yourself, then mark them here. Look in your mailbox first: who answered gets no more of them.</p></div></div>
+    <div className="flex items-center gap-2"><CalendarClock className="w-4 h-4 shrink-0 text-indigo-500" /><div><h2 className="text-base font-bold text-slate-900 dark:text-white">Follow-ups</h2><p className="text-xs text-slate-500 mt-0.5">Second, third and fourth messages. You send them yourself, then mark them here. Look in your mailbox first: who answered gets no more of them.</p></div></div>
     {error && <div className="rounded-xl bg-rose-50 dark:bg-rose-950/30 p-3 text-xs text-rose-700 dark:text-rose-300 flex gap-2"><AlertTriangle className="w-4 h-4" />{error}</div>}
     {loading && items.length === 0 ? <div className="py-8 text-center text-xs text-slate-500"><Loader2 className="w-4 h-4 animate-spin inline mr-2" />Loading…</div> : items.length === 0 ? error ? null : <div className="py-8 text-center text-xs text-slate-500"><CheckCircle2 className="w-7 h-7 mx-auto mb-2 text-emerald-500" />No follow-ups planned.</div> : <div className="space-y-2">{items.map((item) => <div key={`${item.leadId}:${item.touch}`} className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -47,7 +47,7 @@ export const FollowUpQueue: React.FC<{ onOpenLead?: (leadId: string) => void; on
         </div>
         <div className="text-right">
           <span className={`text-[12px] font-semibold ${item.status === 'due' ? 'text-rose-600' : 'text-indigo-600'}`}>{item.status === 'due' ? 'Due now' : 'Planned'}</span>
-          <p className="text-[12px] text-slate-500">{new Date(item.scheduledAt).toLocaleString()}</p>
+          <p className="text-[12px] text-slate-500">{new Date(item.scheduledAt).toLocaleDateString()}</p>
           {item.status !== 'due' && <button type="button" onClick={() => onAnswered(item.leadId)} className="mt-1 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300 hover:underline">They answered</button>}
         </div>
       </div>

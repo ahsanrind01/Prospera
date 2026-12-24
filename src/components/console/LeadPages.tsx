@@ -64,7 +64,7 @@ export const LeadPages: React.FC<{ onOpenLead?: (leadId: string) => void }> = ({
           <FileText className="mx-auto mb-2 h-8 w-8 text-slate-400" />
           <p className="font-semibold">No pages yet</p>
           <p className="mx-auto mt-1 max-w-lg text-slate-500">
-            The app makes them for hot leads when other people can open them. For that it needs a public address, which goes into the settings file as PUBLIC_BASE_URL. Protect the rest of the app with a password first.
+            The app makes them for hot leads when other people can open them. For that it needs a public address, which goes into the settings file as PUBLIC_BASE_URL. Set a password for the app first: APP_PASSWORD in the same file.
           </p>
         </div>
       ) : (

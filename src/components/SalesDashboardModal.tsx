@@ -122,6 +122,11 @@ const ShortResults: React.FC<{ rows: Results[] }> = ({ rows }) => rows.length ==
   </div>
 );
 
+const SIGNAL_SOURCES: Record<string, string> = {
+  local_html: 'Website', psi_api: 'Speed test', places_api: 'Google Maps', apify_maps: 'Google Maps', google_search: 'Google search',
+  operator: 'You', temporal_change: 'Compared with the last check',
+};
+
 export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen, onClose, leads }) => {
   const [metrics, setMetrics] = useState<MetricsData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -817,7 +822,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                               return true;
                             })
                             .map((em) => {
-                              const sourcesList = Object.entries(em.sources || {}).map(([s, c]) => `${humanize(s)}: ${c}`).join(', ');
+                              const sourcesList = Object.entries(em.sources || {}).map(([s, c]) => `${SIGNAL_SOURCES[s] || humanize(s)}: ${c}`).join(', ');
                               return (
                                 <tr
                                   key={em.type}
@@ -852,7 +857,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                                     </div>
                                   </td>
                                   <td className="py-2.5 px-3 text-right font-medium text-[#2C2924] dark:text-[#f0f6fc]">
-                                    +{em.avgWeight}
+                                    +{Math.round(em.avgWeight)}
                                   </td>
                                   <td className="py-2.5 px-3 text-[12px] text-[#736B60] dark:text-[#8b949e] truncate max-w-[200px]" title={sourcesList || 'None'}>
                                     {sourcesList || '—'}

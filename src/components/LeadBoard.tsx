@@ -790,16 +790,18 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         <div className="rounded-2xl border border-dashed border-[#D9D1C3] bg-[#FAF8F4] px-6 py-14 text-center">
           <Filter className="mx-auto h-7 w-7 text-[#857C70]" />
           <h4 className="mt-3 text-[15px] font-serif text-[#2C2924]">
-            {activeFilterCount > 0 ? 'No leads match these filters' : selectedRunId === 'all' ? 'No leads yet' : 'This search has no leads yet'}
+            {activeFilterCount > 0 ? 'No leads match these filters' : selectedRunId === 'all' ? 'No leads yet' : selectedRun?.status === 'running' ? 'This search has no leads yet' : 'This search brought no leads'}
           </h4>
           <p className="mt-1 text-[12.5px] text-[#736B60]">
             {activeFilterCount > 0
               ? 'Clear the filters to see everything again.'
               : selectedRunId === 'all'
               ? 'Choose an industry and a city, then press “Find leads”.'
-              : selectedRun && selectedRun.status !== 'running'
-              ? 'It is finished. The places you searched, with what still waits there, are in the reports.'
-              : 'If it is still running, leads appear here one by one.'}
+              : selectedRun?.status === 'running'
+              ? 'Leads appear here one by one.'
+              : selectedRun?.status === 'failed'
+              ? 'The reason is written above. When it is solved, press “Find leads” again.'
+              : 'The places you searched, with what still waits there, are in the reports.'}
           </p>
           {activeFilterCount > 0 ? (
             <button type="button" onClick={resetFilters} className="mt-4 rounded-full bg-[#5B7F63] px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-[#4B6B53] cursor-pointer">Clear filters</button>

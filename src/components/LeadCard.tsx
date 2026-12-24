@@ -115,6 +115,10 @@ export const LeadCard: React.FC<LeadCardProps> = ({
   const source = emailSource(lead);
   const owner = lead.raw.decisionMakerResearch;
   const reason = detailed ? whyHere(lead) : null;
+  const problem = detailed || lead.decisionSummary?.door === 'No clear problem found' ? null : lead.decisionSummary?.door;
+  // On the narrow board only a weak website is worth the room.
+  const quality = lead.enrichment?.websiteQuality;
+  const showWebsite = quality && (detailed || quality === 'none' || quality === 'poor');
   const nextCheck = reason ? nextCheckAt(lead) : null;
   const blocker = lead.status === 'awaiting_approval' ? approvalBlocker(lead) : null;
   const stop = (action?: () => void) => (event: React.MouseEvent) => {
@@ -170,6 +174,8 @@ export const LeadCard: React.FC<LeadCardProps> = ({
           </div>
         )}
 
+        {problem && <p className="text-[12.5px] leading-snug text-[#2C2924]" title="The strongest reason to write to this business">{problem}</p>}
+
         <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
           {isLeadSuppressed(lead) && <Chip tone={PROBLEM} title="On the do-not-contact list">Do not contact</Chip>}
           {showStatus && <Chip tone={INFO}>{lead.status === 'verification_required' && needsManualCheck(lead) ? 'Needs your check' : statusLabel(lead.status)}</Chip>}
@@ -177,7 +183,7 @@ export const LeadCard: React.FC<LeadCardProps> = ({
           {hasOpenedPage(lead) && <Chip tone={GOOD} title="Somebody opened the page or the demo that you sent. Write or call now.">Opened your page</Chip>}
           {lead.currentTrigger && <Chip tone="bg-[#EFE9F0] text-[#7A6683]" title={lead.currentTrigger}><Sparkles className="h-3 w-3" /> Something new</Chip>}
           {!step && leadScore(lead) === null && <Chip tone={NOTICE}>No score</Chip>}
-          {lead.enrichment?.websiteQuality && <Chip>{websiteLabel(lead.enrichment.websiteQuality)}</Chip>}
+          {showWebsite && <Chip>{websiteLabel(quality)}</Chip>}
           {channel && (
             <Chip tone={INFO} title={lead.draft?.channel ? 'A message draft is ready for this channel' : lead.contactStrategy?.approach}>
               {channel === 'whatsapp' ? <MessageSquare className="h-3 w-3" /> : channel === 'email' ? <Mail className="h-3 w-3" /> : null}
