@@ -25,7 +25,7 @@ import {
   Radio,
 } from 'lucide-react';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
-import { LeadRecord } from '../types';
+import { LeadRecord, SearchedPlace } from '../types';
 import { contactGrade, dispositionLabel, humanize, priorityLabel, statusLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 import {
@@ -82,19 +82,6 @@ interface MetricsData {
   lostReasons: Record<string, number>;
   priorityCohorts: Record<string, CohortStats>;
   scoreBands: Record<string, CohortStats>;
-  sourceBreakdown: Record<string, { total: number; verifiedGeography: number; categoryMatched: number; multiSource: number }>;
-  discoveryQueries: Record<string, number>;
-  duplicateMetrics: {
-    discoveredCandidates: number;
-    duplicatesSkipped: number;
-    uncertainDuplicates: number;
-    duplicateRate: number | null;
-    resolvedDuplicateCases: number;
-    resolvedDistinctCases: number;
-    falseMergeRate: number | null;
-    adjudicatedDistinctRate: number | null;
-    note: string;
-  };
   operationalMetrics?: {
     humanReviewTimeMs?: { average?: number | null; median?: number | null; p95?: number | null };
     runsPerHour?: number | null;
@@ -187,14 +174,14 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
       sources: Record<string, number>;
     }>;
   } | null>(null);
-  const [discoveryCells, setDiscoveryCells] = useState<Array<any>>([]);
+  const [searchedPlaces, setSearchedPlaces] = useState<SearchedPlace[]>([]);
   const [emissionKindFilter, setEmissionKindFilter] = useState<string>('all');
 
   const fetchMetricsData = async () => {
     setLoading(true);
     setError(null);
     try {
-      const [data, telemetry, feedback, emissions, cells] = await Promise.all([
+      const [data, telemetry, feedback, emissions, places] = await Promise.all([
         apiClient.get<any>(
           `/api/sales/metrics?windowHours=${windowHours}`,
           undefined,
@@ -209,13 +196,13 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
         apiClient
           .get<any>('/api/signal-emissions?days=30')
           .catch(() => null),
-        apiClient.get<any[]>('/api/discovery/cells').catch(() => []),
+        apiClient.get<SearchedPlace[]>('/api/discovery/cells').catch(() => []),
       ]);
       setMetrics(data);
       setAgentMetrics(telemetry?.agents || []);
       setRejectionFeedback(feedback?.feedback || null);
       setSignalEmissionsData(emissions || null);
-      setDiscoveryCells(Array.isArray(cells) ? cells : []);
+      setSearchedPlaces(Array.isArray(places) ? places : []);
     } catch (err: any) {
       console.error('Error fetching sales metrics:', err);
       setError(err?.message || 'Sales metrics could not be loaded.');
@@ -549,7 +536,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                           ))
                         )}
                         <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">Won customers: {metrics.revenue.wonCustomers} · With an amount recorded: {metrics.revenue.wonCustomersWithRevenue}</p>
-                        <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">{metrics.revenue.note}</p>
+                        {metrics.revenue.note && <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">{metrics.revenue.note}</p>}
                       </div>
                     </div>
 
@@ -650,7 +637,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                       <div className="flex items-center justify-between mb-3"><span className="font-semibold text-[13px]">How each step performs</span><span className="text-[12px] text-[#736B60]">Speed and cost</span></div>
                       {agentMetrics.length === 0 ? <p className="text-[12px] text-[#736B60]">Nothing recorded yet.</p> : <div className="space-y-2">{agentMetrics.map((agent) => <div key={agent.agent} className="grid grid-cols-[1fr_auto_auto_auto] gap-2 text-[12px] border-b border-[#F0EBE0] dark:border-[#30363d] pb-2"><span className="capitalize">{agent.agent.replace(/_/g, ' ')}</span><span>{agent.averageLatencyMs == null ? '—' : `${Math.round(agent.averageLatencyMs)}ms`}</span><span>{agent.successRate == null ? '—' : `${Math.round(agent.successRate * 100)}% ok`}</span><span>{agent.averageCostUsd == null ? '—' : `$${agent.averageCostUsd.toFixed(4)}`}</span></div>)}</div>}
                     </div>
-                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Cost</span><div className="grid grid-cols-2 gap-2 text-[12px]"><div><span className="text-[#736B60] block">Per good lead</span><strong>{metrics.unitEconomics?.costPerQualifiedLead == null ? '—' : `$${metrics.unitEconomics.costPerQualifiedLead}`}</strong></div><div><span className="text-[#736B60] block">Per meeting</span><strong>{metrics.unitEconomics?.costPerMeeting == null ? '—' : `$${metrics.unitEconomics.costPerMeeting}`}</strong></div><div><span className="text-[#736B60] block">Per customer</span><strong>{metrics.unitEconomics?.costPerCustomer == null ? '—' : `$${metrics.unitEconomics.costPerCustomer}`}</strong></div><div><span className="text-[#736B60] block">Recorded total</span><strong>{metrics.unitEconomics ? `$${metrics.unitEconomics.knownCostUsd}` : '—'}</strong></div></div><p className="text-[12px] text-[#736B60]">{metrics.unitEconomics?.note || 'Cost coverage unavailable.'}</p></div>
+                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Cost</span><div className="grid grid-cols-2 gap-2 text-[12px]"><div><span className="text-[#736B60] block">Per good lead</span><strong>{metrics.unitEconomics?.costPerQualifiedLead == null ? '—' : `$${metrics.unitEconomics.costPerQualifiedLead}`}</strong></div><div><span className="text-[#736B60] block">Per meeting</span><strong>{metrics.unitEconomics?.costPerMeeting == null ? '—' : `$${metrics.unitEconomics.costPerMeeting}`}</strong></div><div><span className="text-[#736B60] block">Per customer</span><strong>{metrics.unitEconomics?.costPerCustomer == null ? '—' : `$${metrics.unitEconomics.costPerCustomer}`}</strong></div><div><span className="text-[#736B60] block">Recorded total</span><strong>{metrics.unitEconomics ? `$${metrics.unitEconomics.knownCostUsd}` : '—'}</strong></div></div><p className="text-[12px] text-[#736B60]">{metrics.unitEconomics?.note || 'No costs were recorded.'}</p></div>
                   </div>
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs"><div className="flex justify-between"><span className="font-semibold text-[13px]">Why you rejected leads</span><span className="text-[12px] text-[#736B60]">{rejectionFeedback?.total ?? 0} rejected</span></div><p className="text-[12px] text-[#736B60] mt-1">For your information only. They do not change the scoring.</p>{rejectionFeedback?.reasons?.length ? <div className="flex flex-wrap gap-2 mt-3">{rejectionFeedback.reasons.slice(0, 8).map((item) => <span key={item.reason} className="rounded-full bg-[#F5E9E5] dark:bg-[rgba(248,81,73,0.15)] px-2.5 py-1 text-[12px] text-[#A85F4F] dark:text-[#ff7b72]">{item.reason} · {item.count}</span>)}</div> : <p className="text-[12px] text-[#736B60] mt-3">No written rejection reasons yet.</p>}</div>
 
@@ -770,55 +757,23 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                     </div>
                   </div>
 
-                  {/* Discovery Source Breakdown */}
+                  {/* Places that were searched */}
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
-                    <div className="flex items-center gap-2 text-[#2C2924] dark:text-[#f0f6fc] font-semibold text-[13px]">
-                      <Sparkles className="h-4 w-4 text-[#5C7690] dark:text-[#79c0ff]" />
-                        <span>Where leads were found</span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                      {(Object.entries(metrics.sourceBreakdown) as [string, { total: number; verifiedGeography: number; categoryMatched: number; multiSource: number }][]).map(([source, data]) => (
-                        <div key={source} className="p-3 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d] text-[12px] space-y-1">
-                          <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] block capitalize">{source.replace(/_/g, ' ')}</span>
-                          <span className="text-[#736B60] dark:text-[#8b949e] block">{data.total} found · {data.verifiedGeography} with a confirmed location</span>
-                          <span className="text-[#5B7F63] dark:text-[#7ee787] font-medium block">{data.multiSource} also found somewhere else</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Deduplication & Entity Resolution Health */}
-                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
-                    <div className="flex items-center gap-2 text-[#2C2924] dark:text-[#f0f6fc] font-semibold text-[13px]"><Layers className="h-4 w-4 text-[#A8763F]" /><span>When you can search again</span></div>
-                    <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">After a search, the same business type in the same city pauses for a while so you do not pay for the same results.</p>
-                    {discoveryCells.length === 0 ? <p className="text-[12px] text-[#736B60] italic">No searches yet.</p> : <div className="space-y-2">{discoveryCells.slice(0, 8).map((cell) => <div key={cell.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] p-2.5 text-[12px]"><span className="font-semibold">{cell.category} · {cell.city} {cell.country && `(${cell.country})`}</span><span className={cell.exhausted ? 'text-rose-600' : cell.nextEligibleAt && Date.parse(cell.nextEligibleAt) > Date.now() ? 'text-amber-600' : 'text-emerald-600'}>{cell.exhausted ? 'Exhausted' : cell.nextEligibleAt && Date.parse(cell.nextEligibleAt) > Date.now() ? `Cooldown until ${new Date(cell.nextEligibleAt).toLocaleDateString()}` : 'Eligible'} · {cell.outreach90d ?? cell.totalContacted ?? 0}/{cell.marketCap90d ?? 75} outreach</span></div>)}</div>}
-                  </div>
-
-                  {/* Deduplication & Entity Resolution Health */}
-                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
-                    <div className="flex items-center gap-2 text-[#2C2924] dark:text-[#f0f6fc] font-semibold text-[13px]">
-                      <ShieldCheck className="h-4 w-4 text-[#5B7F63] dark:text-[#7ee787]" />
-                      <span>Duplicates</span>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
-                      <div className="p-3 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d]">
-                        <span className="text-[#736B60] dark:text-[#8b949e] block">Found before cleaning</span>
-                        <strong className="text-[16px] text-[#2C2924] dark:text-[#f0f6fc] block mt-0.5">{metrics.duplicateMetrics.discoveredCandidates}</strong>
-                      </div>
-                      <div className="p-3 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d]">
-                        <span className="text-[#736B60] dark:text-[#8b949e] block">Duplicates removed</span>
-                        <strong className="text-[16px] text-[#5B7F63] dark:text-[#7ee787] block mt-0.5">{metrics.duplicateMetrics.duplicatesSkipped}</strong>
-                      </div>
-                      <div className="p-3 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d]">
-                        <span className="text-[#736B60] dark:text-[#8b949e] block">Share removed</span>
-                        <strong className="text-[16px] text-[#2C2924] dark:text-[#f0f6fc] block mt-0.5">{metrics.duplicateMetrics.duplicateRate === null ? '—' : `${metrics.duplicateMetrics.duplicateRate}%`}</strong>
-                      </div>
-                      <div className="p-3 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d]">
-                        <span className="text-[#736B60] dark:text-[#8b949e] block">Not sure</span>
-                        <strong className="text-[16px] text-[#A8763F] dark:text-[#f0883e] block mt-0.5">{metrics.duplicateMetrics.uncertainDuplicates}</strong>
-                      </div>
-                    </div>
-                    <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">{metrics.duplicateMetrics.note}</p>
+                    <div className="flex items-center gap-2 text-[#2C2924] dark:text-[#f0f6fc] font-semibold text-[13px]"><Layers className="h-4 w-4 text-[#A8763F]" /><span>Places you searched</span></div>
+                    <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">Every business that a search finds is kept. The next search for the same trade and city starts with the ones that wait, and costs nothing until they are used up.</p>
+                    {searchedPlaces.length === 0 ? <p className="text-[12px] text-[#736B60] dark:text-[#8b949e] italic">No searches yet.</p> : (
+                      <ul className="space-y-2">
+                        {searchedPlaces.slice(0, 12).map((item) => (
+                          <li key={`${item.category}|${item.place}`} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] p-2.5 text-[12px]">
+                            <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{humanize(item.category)} · {item.place}</span>
+                            <span className="text-[#736B60] dark:text-[#8b949e]">
+                              <strong className={item.waiting ? 'text-[#5B7F63] dark:text-[#7ee787]' : ''}>{item.waiting} waiting</strong> · {item.checked} checked · last search {new Date(item.lastSearchAt).toLocaleDateString()}
+                              {item.searchAgainAt ? ` · Google is asked the same again from ${new Date(item.searchAgainAt).toLocaleDateString()}` : ''}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 </div>
               )}

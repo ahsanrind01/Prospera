@@ -9,6 +9,8 @@ export function marketOf(place: Place): 'US' | 'GB' | 'other' | null {
   if (/^(?:us|usa|united states(?: of america)?)$/i.test(named)) return 'US';
   if (/\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i.test(named)) return 'GB';
   if (/\b[A-Z]{2}\s+\d{5}(?:-\d{4})?$/.test(named)) return 'US';
+  // A Canadian postcode, or one of the neighbours by name.
+  if (/\b[A-Z]\d[A-Z]\s*\d[A-Z]\d$|^(?:canada|ireland|mexico)$/i.test(named)) return 'other';
   return place.country ? 'other' : null;
 }
 

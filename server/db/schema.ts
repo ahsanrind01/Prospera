@@ -18,6 +18,7 @@ import {
   TraceEventStatus,
   LeadTruthClaim,
   VisualAuditOutput,
+  DiscoveryCell,
   YieldBand,
   LeadGenMode,
   SignalHarvestOutput,
@@ -399,11 +400,26 @@ export const discoveryCells = pgTable('discovery_cells', {
   marketCap90d: integer('market_cap_90d').notNull().default(250),
   walkCount: integer('walk_count').notNull().default(0),
   outreach90d: integer('outreach_90d').notNull().default(0),
+  // The columns between country and this one belong to an older version. Only these are read now.
+  searches: jsonb('searches').$type<DiscoveryCell['searches']>(),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => [
   uniqueIndex('discovery_cells_cat_city_country_idx').on(table.category, table.city, table.country),
   index('discovery_cells_next_eligible_idx').on(table.nextEligibleAt),
+]);
+
+/** Every business that a search found, until somebody worked on it. */
+export const discoveredBusinesses = pgTable('discovered_businesses', {
+  id: text('id').primaryKey(),
+  cellId: text('cell_id').notNull(),
+  raw: jsonb('raw').$type<RawLeadData>().notNull(),
+  score: integer('score').notNull().default(0),
+  status: text('status').notNull().default('waiting'),
+  foundAt: text('found_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => [
+  index('discovered_businesses_cell_idx').on(table.cellId, table.status, table.score),
 ]);
 
 // ============================================================================

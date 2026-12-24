@@ -2,26 +2,23 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { db } from '../db/database';
 import { logger } from '../../lib/core/logger';
-import { runOrchestration } from '../../orchestrator/pipeline';
+import { countryOf } from '../../lib/leadEngine/place';
+import { searchedPlaces } from '../../orchestrator/foundBusinesses';
+import { MOST_LEADS, runOrchestration } from '../../orchestrator/pipeline';
 import { orchestratorEvents, emitTrace } from '../../orchestrator/telemetryEvents';
-import { cancelApifyRuns } from '../../lib/budget/apifyClient';
-import { normalizeName } from '../../lib/leadEngine/dedupe';
 import { requireAdminAuth, runLimiter } from '../middleware/auth';
 import { bestLeadsFirst } from '../../lib/leadEngine/leadOrder';
 
 export const runsRouter = Router();
 
-const maxRunLimit = Math.max(1, Math.min(100, Number(process.env.MAX_RUN_LIMIT || 60)));
 const runRequestSchema = z.object({
   category: z.string().trim().min(2).max(120),
   city: z.string().trim().min(2).max(120),
   country: z.string().trim().min(2).max(80),
-  limit: z.coerce.number().int().min(1).max(maxRunLimit).optional(),
+  limit: z.coerce.number().int().min(1).max(MOST_LEADS).optional(),
   minQualifyingScore: z.coerce.number().min(0).max(100).optional(),
 }).strict().superRefine((value, ctx) => {
-  const country = value.country.trim().toLowerCase();
-  const allowedMarkets = new Set(['us', 'usa', 'united states', 'uk', 'gb', 'united kingdom', 'england', 'scotland', 'wales', 'northern ireland']);
-  if (!allowedMarkets.has(country)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['country'], message: 'Prospera acquisition runs are locked to the USA and UK market.' });
+  if (!countryOf(value.country)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['country'], message: 'Prospera searches in the USA and in the UK only.' });
 });
 
 runsRouter.get('/orchestrator/stream', (req: Request, res: Response) => {
@@ -77,7 +74,7 @@ runsRouter.post('/runs', runLimiter, requireAdminAuth, async (req: Request, res:
       category: String(category).trim(),
       city: String(city).trim(),
       country: String(country).trim(),
-      limit: limit || 4,
+      limit,
       minQualifyingScore,
       idempotencyKey: String(req.header('Idempotency-Key') || '').trim() || undefined,
     });
@@ -91,12 +88,13 @@ runsRouter.post('/runs', runLimiter, requireAdminAuth, async (req: Request, res:
   }
 });
 
+/** Every trade and place that was searched: what is kept there, and when a new search makes sense. */
 runsRouter.get('/discovery/cells', requireAdminAuth, async (_req: Request, res: Response) => {
   try {
-    res.json(await db.listDiscoveryCells());
+    res.json(await searchedPlaces());
   } catch (err: any) {
-    logger.error({ err: err?.message }, 'Failed to list discovery cells');
-    res.status(503).json({ error: 'Discovery cells are temporarily unavailable' });
+    logger.error({ err: err?.message }, 'Failed to list the searched places');
+    res.status(503).json({ error: 'The searched places are temporarily unavailable' });
   }
 });
 
@@ -130,38 +128,8 @@ runsRouter.get('/runs/:id', async (req: Request, res: Response) => {
 runsRouter.post('/runs/:id/cancel', requireAdminAuth, async (req: Request, res: Response) => {
   const run = await db.cancelRun(req.params.id);
   if (!run) return res.status(404).json({ error: 'Run not found' });
-  const apifyRunsAborted = run.status === 'cancelled' ? await cancelApifyRuns(run.id) : 0;
-  emitTrace({ runId: run.id, agent: 'human_gate', status: 'info', message: 'Run cancellation requested by operator.' });
-  emitTrace({ runId: run.id, agent: 'finder', status: 'info', message: apifyRunsAborted > 0 ? `Stopped ${apifyRunsAborted} Apify search run${apifyRunsAborted === 1 ? '' : 's'}.` : 'No active Apify search run was found; the pipeline will stop at its next checkpoint.', data: { apifyRunsAborted } });
-  res.json({ ...run, apifyRunsAborted });
-});
-
-runsRouter.post('/discovery/benchmark', requireAdminAuth, async (req: Request, res: Response) => {
-  const { runId, referenceBusinesses } = req.body || {};
-  if (typeof runId !== 'string' || runId.length > 200 || !Array.isArray(referenceBusinesses) || referenceBusinesses.length > 500) {
-    return res.status(400).json({ error: 'runId and referenceBusinesses[] are required' });
-  }
-  const leads = await db.listLeads(String(runId));
-  const reference = referenceBusinesses
-    .map((item: any) => ({ name: String(item?.name || item || '').trim(), city: String(item?.city || '').trim().toLowerCase() }))
-    .filter((item: { name: string; city: string }) => item.name.length > 1 && item.name.length <= 200 && item.city.length <= 120);
-  const found = reference.filter((item: { name: string; city: string }) =>
-    leads.some((lead) => normalizeName(lead.raw.name) === normalizeName(item.name) && (!item.city || (lead.raw.city || '').toLowerCase().includes(item.city)))
-  );
-  const referenceNames = new Set(reference.map((item: { name: string }) => normalizeName(item.name)));
-  const relevantFound = leads.filter((lead) => referenceNames.has(normalizeName(lead.raw.name)));
-  const precisionDenominator = leads.filter((lead) => !['rejected', 'failed'].includes(lead.status));
-  res.json({
-    runId,
-    referenceCount: reference.length,
-    foundCount: found.length,
-    missedBusinesses: reference.filter((item: { name: string; city: string }) => !found.some((match: { name: string }) => normalizeName(match.name) === normalizeName(item.name))).map((item: { name: string }) => item.name),
-    recall: reference.length > 0 ? Math.round((found.length / reference.length) * 100) : null,
-    relevantFoundCount: relevantFound.length,
-    discoveredCount: precisionDenominator.length,
-    precisionAgainstReference: precisionDenominator.length > 0 ? Math.round((relevantFound.length / precisionDenominator.length) * 100) : null,
-    note: 'Recall is only meaningful when referenceBusinesses is an independent, sufficiently complete market list.',
-  });
+  if (run.status === 'cancelled') emitTrace({ runId: run.id, agent: 'human_gate', status: 'info', message: 'You asked to stop this search. It stops after the step that runs now.' });
+  res.json(run);
 });
 
 runsRouter.get('/trace-events', async (req: Request, res: Response) => {

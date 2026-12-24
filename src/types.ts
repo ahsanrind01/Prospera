@@ -279,15 +279,6 @@ export interface OutreachContactControl {
 
 export type SearchProviderName = 'tavily' | 'duckduckgo' | 'serpapi' | 'firecrawl';
 
-export type SearchProviderOutcomeStatus =
-  | 'success'
-  | 'empty'
-  | 'blocked'
-  | 'timeout'
-  | 'parser_failed'
-  | 'provider_error'
-  | 'budget_exhausted';
-
 export interface FieldProvenanceRef {
   value: string;
   resultId?: string;
@@ -309,41 +300,8 @@ export type EntityType =
 
 export type CommercialEligibility = 'eligible' | 'excluded' | 'needs_review';
 
-export type EligibilityDecision = 'pursue' | 'review' | 'suppress' | 'wait' | 'recheck';
 export type OperatingStatus = 'operational' | 'temporarily_closed' | 'permanently_closed' | 'unknown';
 export type ProcurementModel = 'local_owner' | 'manager' | 'franchise' | 'centralized' | 'formal_tender' | 'unknown';
-
-export interface EligibilityEvidenceRef {
-  id?: string;
-  claim: string;
-  claimType: 'observed_fact' | 'inference' | 'policy';
-  sourceKind?: 'directory' | 'website' | 'social' | 'search' | 'operator' | 'provider' | 'unknown' | string;
-  sourceUrl?: string | null;
-  sourceField?: string | null;
-  observedAt?: string;
-  provider?: string | null;
-  confidence?: 'low' | 'medium' | 'high' | number;
-}
-
-export interface EligibilityAssessment {
-  entityType: EntityType;
-  commercialEligibility: CommercialEligibility;
-  confidence: number;
-  reasons: string[];
-  evidence: string[];
-  sourceKind?: string;
-  operatingStatus?: OperatingStatus;
-  procurementModel?: ProcurementModel;
-  decision?: EligibilityDecision;
-  reasonCodes?: string[];
-  structuredEvidence?: EligibilityEvidenceRef[];
-  missingEvidence?: string[];
-  conflicts?: string[];
-  assessedAt?: string;
-  policyVersion?: string;
-  confidenceSemantics?: 'uncalibrated_evidence_score' | 'calibrated_probability';
-  recheckAfter?: string | null;
-}
 
 export type WebsiteExistenceStatus =
   | 'exists'
@@ -374,22 +332,13 @@ export type LeadTruthStatus = 'active' | 'superseded' | 'retracted';
 
 export interface LeadSourceObservation {
   sourceKind: 'google_maps' | 'website' | 'instagram' | 'facebook' | 'linkedin' | 'tiktok' | 'youtube' | 'x' | 'search' | 'directory' | 'operator';
-  provider?: 'apify' | 'instaloader_local' | 'lobstr' | 'browser' | 'search_provider' | 'operator' | null;
+  provider?: 'apify' | 'serpapi' | 'browser' | 'search_provider' | 'operator' | null;
   actorId?: string | null;
   runId?: string | null;
   datasetId?: string | null;
   datasetItemId?: string | null;
   sourceUrl?: string | null;
   observedAt: string;
-}
-
-export interface IdentityReconciliation {
-  status: 'matched' | 'likely_match' | 'needs_review' | 'distinct';
-  confidence: number;
-  supportingSignals: string[];
-  conflicts: string[];
-  comparedSources: string[];
-  reconciledAt: string;
 }
 
 /** Canonical, source-bound observation shared by all downstream agents. */
@@ -528,32 +477,21 @@ export interface RawLeadData {
   phone: string;
   email?: string | null;
   website: string | null;
-  /** Estimated popularity from directory ranking metadata (0-100 scale), NOT a verified Google review count */
-  estimatedPopularity?: number | null;
-  /** Estimated directory confidence score (0-1 scale) */
-  estimatedConfidence?: number | null;
   lat?: number;
   lon?: number;
-  /** @deprecated Use estimatedPopularity instead of fabricated ratings */
+  /** Google rating, and the number of reviews behind it. */
   rating?: number;
-  /** @deprecated Use estimatedConfidence instead of fabricated review counts */
   userRatingsTotal?: number;
   types?: string[];
   city?: string;
   /** Search context is not an observed street address. */
   searchCityContext?: string;
-  /** Campaign scope used when interpreting an out-of-area discovery result. */
-  geographyScope?: 'local' | 'national';
   /** Requested search term; only promote category after entity-level matching. */
   requestedCategory?: string;
-  candidateState?: 'discovered' | 'identity_pending' | 'manual_review' | 'verified' | 'rejected';
   category?: string;
   isSynthetic?: boolean;
-  isEstimatedFromHeuristic?: boolean;
   possibleDuplicateUnresolved?: boolean;
   categoryUnverified?: boolean;
-  categoryConfidence?: number;
-  categoryMatchedTerms?: string[];
   verificationStatus?: 'observed' | 'unverified' | 'directory_verified' | 'web_unverified' | 'social_unverified' | 'needs_review' | 'operator_verified';
   verificationReasons?: string[];
   entityType?: EntityType;
@@ -561,14 +499,8 @@ export interface RawLeadData {
   eligibilityConfidence?: number;
   eligibilityReasons?: string[];
   eligibilityEvidence?: string[];
-  eligibilityDecision?: EligibilityDecision;
   operatingStatus?: OperatingStatus;
   procurementModel?: ProcurementModel;
-  eligibilityReasonCodes?: string[];
-  eligibilityStructuredEvidence?: EligibilityEvidenceRef[];
-  eligibilityMissingEvidence?: string[];
-  eligibilityConflicts?: string[];
-  eligibilityRecheckAfter?: string | null;
   socialDiscovery?: {
     platform?: 'instagram' | 'facebook';
     instagramHandle?: string | null;
@@ -589,62 +521,32 @@ export interface RawLeadData {
   };
   openingHours?: { day: string; hours: string }[];
   businessStatus?: 'OPERATIONAL' | 'CLOSED_TEMPORARILY' | 'CLOSED_PERMANENTLY';
-  priceLevel?: string;
-  popularTimesAvailable?: boolean;
   googleMapsUrl?: string;
   thumbnailUrl?: string;
+  /** Online booking that Google shows for the business. Its own site may not mention it. */
+  bookingLink?: string | null;
+  /** A page of links (Linktree and the like) that Google lists in place of a website. */
+  linkPage?: string | null;
+  /** Proof that the business pays Google to be seen. */
+  googleAds?: { detail: string; sourceUrl: string | null; observedAt: string } | null;
   discoverySource?: 'apify_google_maps' | 'social_first' | 'web_search' | 'google_maps' | 'directory' | string;
   discoverySources?: Array<'apify_google_maps' | 'social_first' | 'web_search' | 'google_maps' | 'directory' | string>;
   discoveryQuery?: string;
-  discoveryEvidence?: string[];
-  businessStatusSignal?: 'possibly_closed_or_moved' | null;
-  sharedSocialHandle?: boolean;
-  apifyRunId?: string | null;
-  apifyDatasetId?: string | null;
   country?: string;
-  fieldAvailability?: {
-    phone: 'observed' | 'empty' | 'unknown';
-    website: 'observed' | 'empty' | 'unknown';
-    /**
-     * Whether the discovery provider itself returned a usable business email.
-     * 'observed' means the directory published one (highest-trust source);
-     * 'unknown' means the provider did not expose the field at all, which is
-     * NOT the same as the business having no email.
-     */
-    email?: 'observed' | 'empty' | 'unknown';
-  };
-  geographyStatus?: 'verified' | 'probable' | 'uncertain' | 'outside_area' | 'outside_requested_area' | 'unverified';
-  sourceOverlapCount?: number;
   socialLinks?: Array<{
     platform: 'facebook' | 'instagram' | 'tiktok' | 'youtube' | 'x' | 'linkedin';
     url: string;
     source: 'directory' | 'website' | 'search';
   }>;
-  businessFreshness?: {
-    status: 'recently_opened' | 'established' | 'unknown';
-    score: number | null;
-    evidence: string[];
-    observedAt: string;
-    source: 'apify_google_maps' | 'inferred_review_history' | 'unknown';
-  };
   sourceObservations?: LeadSourceObservation[];
-  identityReconciliation?: IdentityReconciliation;
   /** Questions about this business that the user has answered with "go on". They are not asked again. */
   answeredQuestions?: string[];
-  prequalificationScore?: number;
-  prequalificationReasons?: string[];
-  prequalificationStatus?: 'accepted' | 'rejected';
-  categoryMatchStatus?: 'matched' | 'unverified' | 'mismatched';
-  salesValueScore?: number;
-  salesValueRank?: number;
   socialProfile?: SocialProfile;
   socialProfiles?: SocialProfile[];
-  socialProfileCandidates?: SocialProfile[];
   contactDiscovery?: EnrichmentOutput['contactDiscovery'];
   contactVerification?: ContactVerification;
   publicReviewSnippets?: PublicReviewSnippet[];
   reviewMonitoring?: ReviewMonitoringState;
-  competitiveContext?: CompetitiveContext;
   decisionMakerResearch?: {
     name: string;
     role: string;
@@ -655,7 +557,6 @@ export interface RawLeadData {
   };
   serviceOfferings?: string[];
   jsonLdData?: JsonLdBusinessData;
-  linkHubWebsite?: string | null;
   bookingProvider?: string | null;
   fieldProvenance?: {
     name?: FieldProvenanceRef;
@@ -664,20 +565,6 @@ export interface RawLeadData {
     website?: FieldProvenanceRef;
   };
   visualAudit?: VisualAuditOutput;
-  yieldAssessment?: CandidateYieldAssessment;
-}
-
-export interface CompetitiveContext {
-  cohortLabel: string;
-  cohortSize: number;
-  websitePresenceRate: number | null;
-  phonePresenceRate: number | null;
-  reputationRate: number | null;
-  leadWebsitePresence: boolean;
-  leadPhonePresence: boolean;
-  leadHasMeaningfulReputation: boolean;
-  comparisonEvidence: string[];
-  observedAt: string;
 }
 
 export type SiteToolKind = 'text_back' | 'call_tracking' | 'field_service' | 'lead_marketplace' | 'chat' | 'booking' | 'form' | 'payments';
@@ -1109,19 +996,6 @@ export interface VisualAuditOutput {
 
 export type YieldBand = 'high' | 'medium' | 'near_miss' | 'unviable';
 
-export interface CandidateYieldAssessment {
-  yieldScore: number; // 0 to 100
-  yieldBand: YieldBand;
-  reasons: string[];
-  hasConfirmedGeography: boolean;
-  hasConfirmedCategory: boolean;
-  hasConfirmedIdentity: boolean;
-  availableRoutes: Array<'website' | 'phone' | 'email' | 'whatsapp' | 'social'>;
-  expectedContactReadiness: number; // 0.0 to 1.0 probability
-  priorityRank: number; // Higher number = process earlier
-  disqualificationReason?: string;
-}
-
 export type SalesPriority = 'P1' | 'P2' | 'P3' | 'P4' | 'REJECT';
 export type EvidenceTier = 'verified' | 'supported' | 'thin' | 'unknown';
 
@@ -1248,8 +1122,6 @@ export interface LeadRecord {
   buyerIntelligence?: BuyerIntelligenceOutput;
   contactStrategy?: ContactStrategyOutput;
   scoring?: ScoringOutput;
-  yieldScore?: number;
-  yieldBand?: YieldBand;
   finalScore?: number;
   tier?: ConversionTier | null;
   priority?: SalesPriority;
@@ -1267,15 +1139,6 @@ export interface LeadRecord {
   updatedAt: string;
 }
 
-export interface TemporalSnapshot {
-  id: string;
-  leadId: string;
-  identityId?: string | null;
-  capturedAt: string;
-  source: 'website_monitor' | 'social_monitor' | 'directory_monitor' | 'combined_monitor';
-  facts: Record<string, unknown>;
-}
-
 export interface TemporalTrigger {
   id: string;
   leadId: string;
@@ -1288,27 +1151,6 @@ export interface TemporalTrigger {
   expiresAt: string;
   evidence: string[];
   status: 'active' | 'resolved' | 'expired';
-}
-
-export interface LeadIdentity {
-  id: string;
-  normalizedName: string;
-  city: string;
-  lat: number | null;
-  lon: number | null;
-  category: string | null;
-  firstSeenPlaceId: string;
-  allKnownPlaceIds: string[];
-  knownWebsites?: string[];
-  knownPhones?: string[];
-  knownSocialHandles?: string[];
-  knownAddresses?: string[];
-  possibleDuplicateUnresolved?: boolean;
-  duplicateResolution?: 'unresolved' | 'confirmed_duplicate' | 'confirmed_distinct';
-  duplicateResolutionReason?: string | null;
-  duplicateResolvedAt?: string | null;
-  createdAt: string;
-  updatedAt: string;
 }
 
 export type TraceEventStatus = 'started' | 'completed' | 'failed' | 'retrying' | 'rate_limited' | 'info';
@@ -1369,23 +1211,25 @@ export interface InboundReply {
   createdAt: string;
 }
 
+/** One trade in one place, and the searches that Google Maps was asked for it. */
 export interface DiscoveryCell {
   id: string;
   category: string;
+  /** The way the user reads it: "Austin, TX". */
   city: string;
   country: string;
-  estimatedSupply: number;
-  exhausted: boolean;
-  lastRunAt?: string | null;
-  nextEligibleAt?: string | null;
-  totalLeadsDiscovered: number;
-  totalContacted: number;
-  walkCount?: number;
-  outreach90d?: number;
-  cooldownDays: number;
-  marketCap90d: number;
-  createdAt: string;
-  updatedAt: string;
+  searches: Array<{ term: string; at: string; found: number; added: number }>;
+}
+
+/** What the user sees about a place that was searched. */
+export interface SearchedPlace {
+  category: string;
+  place: string;
+  waiting: number;
+  checked: number;
+  lastSearchAt: string;
+  /** From when a new search can find something new. Null when it can now. */
+  searchAgainAt: string | null;
 }
 
 export interface RunRecord {
@@ -1397,15 +1241,13 @@ export interface RunRecord {
   limit: number;
   /** The lowest score that the user asked for. Later checks of the same leads keep to it. */
   minQualifyingScore?: number | null;
-  /** A limit of 10 is the UI's "all usable leads" discovery mode. */
-  processAll?: boolean;
   status: 'idle' | 'running' | 'completed' | 'completed_degraded' | 'failed' | 'cancelled';
   totalLeadsFound: number;
   leadsProcessed: number;
   disagreementsCount: number;
   rawCandidatesDiscovered?: number;
+  /** Businesses that the search found again: kept from an earlier search, or a lead already. */
   duplicatesSkipped?: number;
-  uncertainDuplicates?: number;
   contactReadyCount?: number;
   manualReadyCount?: number;
   researchOnlyCount?: number;
@@ -1530,34 +1372,6 @@ export interface OfferAssessment {
   reasoning: string;
   evidenceUsed: string[];
   assessedAt: string;
-}
-
-export interface CohortBenchmark {
-  available: boolean;
-  category: string;
-  city: string;
-  cohortSize: number;
-  medianRating: number | null;
-  medianReviewCount: number | null;
-  topThreeMedianRating: number | null;
-  topThreeMedianReviewCount: number | null;
-}
-
-export interface ReputationScorecard {
-  rating: number | null;
-  reviewCount: number;
-  benchmark: CohortBenchmark;
-  ratingGapToCohort: number | null;
-  reviewCountGapToCohort: number | null;
-  reviewsNeededFor40: number | null;
-  reviewsNeededFor45: number | null;
-  reviewsNeededToMatchCohort: number | null;
-  unansweredNegativeCount: number;
-  ownerResponseCoverage: number | null;
-  daysSinceLastReview: number | null;
-  recentTrendDelta: number | null;   // avg(last 5) − overall avg
-  crisisFlag: boolean;
-  generatedAt: string;
 }
 
 // ============================================================================

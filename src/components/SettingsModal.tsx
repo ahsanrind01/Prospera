@@ -1,12 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { X, Bot, Database, Check, AlertCircle, Cpu, Layers, ShieldCheck, MapPin, RefreshCw, Moon, Sun, Activity, Terminal, Coins, TrendingUp, Inbox } from 'lucide-react';
-import { RunRecord } from '../types';
 import {
   apiClient,
   outcomeCalibrationSchema,
   providerHealthSchema,
   temporalMonitorStatusSchema,
-  benchmarkResultSchema,
 } from '../lib/apiClient';
 import { useDocumentVisibility } from '../lib/useDocumentVisibility';
 import { useEscapeKey } from '../lib/useEscapeKey';
@@ -20,7 +18,6 @@ interface SettingsModalProps {
   onRefresh?: () => Promise<void>;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
-  runs?: RunRecord[];
   onOpenConsole?: () => void;
   onOpenActivity?: () => void;
   onOpenLogs?: () => void;
@@ -37,7 +34,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRefresh,
   theme = 'light',
   onToggleTheme,
-  runs = [],
   onOpenConsole, onOpenActivity, onOpenLogs, onOpenBudgets, onOpenAnalytics, onOpenReviewQueue,
 }) => {
   const [calibration, setCalibration] = useState<any>(null);
@@ -45,10 +41,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isMonitoring, setIsMonitoring] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [monitorState, setMonitorState] = useState<any>(null);
-  const [benchmarkRunId, setBenchmarkRunId] = useState('');
-  const [benchmarkReference, setBenchmarkReference] = useState('');
-  const [benchmarkResult, setBenchmarkResult] = useState<any>(null);
-  const [isBenchmarking, setIsBenchmarking] = useState(false);
   const [providerHealth, setProviderHealth] = useState<any>(null);
   const isVisible = useDocumentVisibility();
 
@@ -121,23 +113,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setFeedback(error instanceof Error ? error.message : 'The check could not be started.');
     } finally {
       setIsMonitoring(false);
-    }
-  };
-
-  const runBenchmark = async () => {
-    const names = benchmarkReference.split('\n').map((name) => name.trim()).filter(Boolean);
-    if (!benchmarkRunId || names.length === 0 || isBenchmarking) return;
-    setIsBenchmarking(true);
-    setBenchmarkResult(null);
-    setFeedback('Comparing…');
-    try {
-      const body = await apiClient.post<any>('/api/discovery/benchmark', { runId: benchmarkRunId, referenceBusinesses: names.map((name) => ({ name })) }, undefined, benchmarkResultSchema);
-      setBenchmarkResult(body);
-      setFeedback('Comparison finished.');
-    } catch (error) {
-      setFeedback(error instanceof Error ? error.message : 'The comparison failed.');
-    } finally {
-      setIsBenchmarking(false);
     }
   };
 
@@ -247,20 +222,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* Discovery providers */}
               <div className="p-3.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] space-y-1.5">
-                <span className="text-[11px] text-[#857C70] block">Places search</span>
+                <span className="text-[11px] text-[#857C70] block">Google Maps search</span>
                 <div className="flex items-center gap-1.5">
-                  {configStatus?.hasApifyKey || configStatus?.hasPlacesKey ? (
+                  {configStatus?.hasSerpApiKey || configStatus?.hasApifyKey ? (
                     <span className="text-[#5B7F63] font-medium flex items-center gap-1">
                       <Check className="h-3.5 w-3.5" /> Connected
                     </span>
                   ) : (
                     <span className="text-[#A8763F] font-medium flex items-center gap-1">
-                      <MapPin className="h-3.5 w-3.5" /> Demo data
+                      <MapPin className="h-3.5 w-3.5" /> Not set
                     </span>
                   )}
                 </div>
                 <span className="text-[12px] text-[#736B60] block">
-                  {configStatus?.hasApifyKey ? `Apify Google Maps · ${configStatus?.apifyAccountCount || 1} account${(configStatus?.apifyAccountCount || 1) === 1 ? '' : 's'}` : configStatus?.placesProvider || 'Web search'}
+                  {[configStatus?.hasSerpApiKey && 'SerpAPI', configStatus?.hasApifyKey && 'Apify'].filter(Boolean).join(', then ') || 'Needs a free key'}
                 </span>
               </div>
 
@@ -276,11 +251,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div className="p-3.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] space-y-1.5">
-                <span className="text-[11px] text-[#857C70] block">Social pages</span>
-                <span className={`${configStatus?.instaloaderEnabled || configStatus?.apifySocialEnrichmentEnabled ? 'text-[#5B7F63]' : 'text-[#A8763F]'} font-medium flex items-center gap-1`}>
-                  {configStatus?.instaloaderEnabled || configStatus?.apifySocialEnrichmentEnabled ? <><Check className="h-3.5 w-3.5" /> On</> : <><AlertCircle className="h-3.5 w-3.5" /> Off</>}
+                <span className="text-[11px] text-[#857C70] block">Google reviews</span>
+                <span className={`${configStatus?.hasApifyKey ? 'text-[#5B7F63]' : 'text-[#A8763F]'} font-medium flex items-center gap-1`}>
+                  {configStatus?.hasApifyKey ? <><Check className="h-3.5 w-3.5" /> Connected</> : <><AlertCircle className="h-3.5 w-3.5" /> Not set</>}
                 </span>
-                <span className="text-[12px] text-[#736B60] block">Optional</span>
+                <span className="text-[12px] text-[#736B60] block">{configStatus?.hasApifyKey ? 'Apify' : 'Needs a free key'}</span>
               </div>
             </div>
 
@@ -323,7 +298,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px]">
               <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0]">
                 <strong className="text-[#5C7690] font-medium">Finds leads — </strong>
-                <span className="text-[#58524A]">searches Google Maps and the web</span>
+                <span className="text-[#58524A]">searches Google Maps and keeps every business for later searches</span>
               </div>
               <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0]">
                 <strong className="text-[#5C7690] font-medium">Checks websites — </strong>
@@ -370,19 +345,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <p className="text-[12px] text-[#58524A]">{calibration ? `You recorded a result for ${calibration.labeledOutcomes} of ${calibration.sampleSize} leads.` : 'This could not be loaded.'}</p>
             {calibration?.recommendedThreshold != null && <p className="text-[12px] text-[#5B7F63]">So far, leads scoring {calibration.recommendedThreshold} or more did better. Treat this as a hint, not a rule.</p>}
             {calibration && calibration.labeledOutcomes < 5 && <p className="text-[12px] text-[#A8763F]">Record more replies, meetings and sales to see whether high scores really lead to customers.</p>}
-          </div>
-
-          <div className="bg-white dark:bg-[#161b22] p-5 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div><span className="font-medium text-[#2C2924] dark:text-[#f0f6fc] block">Did a search miss businesses?</span><p className="text-[12px] text-[#736B60] dark:text-[#8b949e] mt-1">Paste businesses you know, one per line, and compare them with a saved search.</p></div>
-            </div>
-            <select aria-label="Saved search" value={benchmarkRunId} onChange={(e) => setBenchmarkRunId(e.target.value)} className="w-full rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] px-3 py-2 text-[12px] text-[#58524A] dark:text-[#c9d1d9]">
-              <option value="">Choose a saved search</option>
-              {runs.map((run) => <option key={run.id} value={run.id}>{run.category} · {run.city} · {new Date(run.startedAt).toLocaleString()}</option>)}
-            </select>
-            <textarea aria-label="Business names, one per line" value={benchmarkReference} onChange={(e) => setBenchmarkReference(e.target.value)} rows={4} placeholder={'Example Business\nAnother Business'} className="w-full rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] px-3 py-2 text-[12px] text-[#2C2924] dark:text-[#f0f6fc] placeholder-[#857C70] outline-none resize-y" />
-            <button type="button" onClick={() => void runBenchmark()} disabled={!benchmarkRunId || !benchmarkReference.trim() || isBenchmarking} className="rounded-full bg-[#5C7690] px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-50">{isBenchmarking ? 'Comparing…' : 'Compare'}</button>
-            {benchmarkResult && <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-3 text-[12px]"><div><span className="text-[#736B60] block">Found from your list</span><strong>{benchmarkResult.recall == null ? '—' : `${benchmarkResult.recall}%`}</strong></div><div><span className="text-[#736B60] block">Also on your list</span><strong>{benchmarkResult.precisionAgainstReference == null ? '—' : `${benchmarkResult.precisionAgainstReference}%`}</strong></div><div><span className="text-[#736B60] block">Missed</span><strong>{benchmarkResult.missedBusinesses?.length ?? 0}</strong></div></div>}
           </div>
         </div>
 

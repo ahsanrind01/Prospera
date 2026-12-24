@@ -1,17 +1,14 @@
-import { isOwnedBusinessWebsite } from '../../enrichment/lib/websiteUrl';
-import { searchWeb } from '../../webSearchFinder';
-import { DIRECTORY_DOMAINS } from '../../webSearchFinder/classifier';
-import type { SearchResultItem } from '../../webSearchFinder/types';
+import { isOwnedBusinessWebsite, websiteHost } from '../../enrichment/lib/websiteUrl';
 import { domainCarriesName, isMailboxProvider, isOnBusinessDomain, isPlausibleBusinessEmail, nameWords } from '../../../lib/leadEngine/emailSanity';
+import { searchWeb, type WebResult } from '../../../lib/search/webSearch';
 import type { RawLeadData, SearchProviderName } from '../../../src/types';
 
 export interface WebPresence {
   /** A site that carries the business's own name. Still a candidate: its phone or address must match the listing. */
   website: string | null;
   emails: Array<{ value: string; url: string }>;
+  /** Null when no search service answered, and then "nothing found" proves nothing. */
   provider: SearchProviderName | null;
-  /** False when no search service answered, so "nothing found" proves nothing. */
-  answered: boolean;
 }
 
 const lastDigits = (value: string | null | undefined) => (value || '').replace(/\D/g, '').slice(-9);
@@ -23,11 +20,11 @@ export async function findWebPresence(lead: RawLeadData): Promise<WebPresence> {
   const phone = lastDigits(lead.phone);
   const words = nameWords(lead.name);
 
-  const found = await searchWeb(`"${lead.name}" ${lead.city || lead.address || ''} contact email`.trim(), { purpose: 'lookup' });
-  const presence: WebPresence = { website: null, emails: [], provider: found.provider, answered: found.answered };
+  const found = await searchWeb(`"${lead.name}" ${lead.city || lead.address || ''} contact email`.trim());
+  const presence: WebPresence = { website: null, emails: [], provider: found.provider };
 
-  const mentionsPhone = (result: SearchResultItem) => phone.length === 9 && `${result.title} ${result.snippet}`.replace(/\D/g, '').includes(phone);
-  const isAbout = (result: SearchResultItem) => {
+  const mentionsPhone = (result: WebResult) => phone.length === 9 && `${result.title} ${result.snippet}`.replace(/\D/g, '').includes(phone);
+  const isAbout = (result: WebResult) => {
     const text = `${result.title} ${result.snippet}`.toLowerCase().replace(/['\u2019]/g, '');
     const named = words.length > 0 && words.every((word) => new RegExp(`\\b${word}\\b`).test(text));
     return named && (mentionsPhone(result) || (Boolean(town) && text.includes(town)));
@@ -35,10 +32,7 @@ export async function findWebPresence(lead: RawLeadData): Promise<WebPresence> {
 
   for (const result of found.results) {
     const about = isAbout(result);
-    let host = '';
-    try { host = new URL(result.url).hostname.toLowerCase().replace(/^www\./, ''); } catch { continue; }
-    const listed = DIRECTORY_DOMAINS.some((directory) => host === directory || host.endsWith(`.${directory}`));
-    if (!website && !presence.website && about && !listed && isOwnedBusinessWebsite(result.url) && domainCarriesName(host, lead.name)) {
+    if (!website && !presence.website && about && isOwnedBusinessWebsite(result.url) && domainCarriesName(websiteHost(result.url), lead.name)) {
       presence.website = new URL(result.url).origin;
     }
 

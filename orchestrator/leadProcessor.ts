@@ -148,7 +148,6 @@ export async function processLead(raw: RawLeadData, context: ProcessContext, exi
       const now = new Date().toISOString();
       const created = await db.createLead({
         id: leadId, runId, mode: DEFAULT_MODE, placeId: raw.placeId, status: 'found', raw,
-        yieldScore: raw.yieldAssessment?.yieldScore, yieldBand: raw.yieldAssessment?.yieldBand,
         isSynthetic: Boolean(raw.isSynthetic), createdAt: now, updatedAt: now,
       });
       if (!created) throw new Error('The lead could not be saved.');
@@ -182,7 +181,6 @@ export async function continueLead(lead: LeadRecord): Promise<LeadResult> {
   raw.possibleDuplicateUnresolved = false;
   raw.verificationStatus = 'operator_verified';
   raw.verificationReasons = [];
-  if (raw.identityReconciliation) raw.identityReconciliation = { ...raw.identityReconciliation, status: 'matched' };
   return processLead(raw, { runId: lead.runId, goOn: true }, lead);
 }
 

@@ -511,12 +511,12 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                   </div>
                   {expandedStageSections.selection && <div className="p-4 bg-white dark:bg-slate-950 space-y-3 border-t border-slate-200 dark:border-slate-800 text-xs">
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
-                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Is it the right business?</span><strong>{humanize(activeLead.raw.verificationStatus || 'unverified')}</strong></div>
-                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Right type of business</span><strong>{humanize(activeLead.raw.categoryMatchStatus || 'unknown')}</strong></div>
-                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Can be a customer</span><strong>{humanize(activeLead.raw.commercialEligibility || 'unknown')}</strong></div>
+                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Listed as</span><strong>{activeLead.raw.category || 'Not known'}</strong></div>
+                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Open or closed</span><strong>{humanize(activeLead.raw.businessStatus || 'not known')}</strong></div>
+                      <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Pays for Google ads</span><strong>{activeLead.raw.googleAds ? 'Yes' : 'Not seen'}</strong></div>
                       <div className="p-2.5 bg-slate-50 dark:bg-slate-900 rounded-lg"><span className="text-slate-400 block font-semibold">Decision</span><strong>{dispositionLabel(activeLead.disposition)}</strong></div>
                     </div>
-                    <div className="p-3 bg-slate-900 dark:bg-slate-950 rounded-xl text-slate-200 font-mono text-[12px] overflow-x-auto max-h-56 custom-scrollbar"><pre>{JSON.stringify({ verificationStatus: activeLead.raw.verificationStatus, verificationReasons: activeLead.raw.verificationReasons, categoryMatchStatus: activeLead.raw.categoryMatchStatus, commercialEligibility: activeLead.raw.commercialEligibility, eligibilityReasons: activeLead.raw.eligibilityReasons, sourceObservations: activeLead.raw.sourceObservations }, null, 2)}</pre></div>
+                    <div className="p-3 bg-slate-900 dark:bg-slate-950 rounded-xl text-slate-200 font-mono text-[12px] overflow-x-auto max-h-56 custom-scrollbar"><pre>{JSON.stringify({ decision: activeLead.disposition, why: activeLead.scoring?.reasoning, pointsAddedOrTakenOff: activeLead.scoring?.adjustments, openQuestion: activeLead.status === 'verification_required' ? activeLead.errorMessage : undefined, stoppedBecause: activeLead.status === 'rejected' ? activeLead.errorMessage : undefined, sources: activeLead.raw.sourceObservations }, null, 2)}</pre></div>
                   </div>}
                 </div>
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { TRADES, TRADE_GROUPS, type Trade } from '../../lib/leadEngine/trades';
 import {
   Building2,
   Globe2,
@@ -21,69 +22,14 @@ interface SearchFormProps {
   compact?: boolean;
 }
 
-// Research-backed high-converting B2B niches ranked by cold email reply rates & deal size
-const HIGH_CONVERTING_INDUSTRIES = [
-  {
-    group: 'Local businesses',
-    items: [
-      { name: 'Clinics', tag: 'Healthcare', avgDeal: 'Local service' },
-      { name: 'Dentists', tag: 'Healthcare', avgDeal: 'High LTV' },
-      { name: 'Cafes & Restaurants', tag: 'Hospitality', avgDeal: 'Direct ordering' },
-      { name: 'Gyms & Fitness Centers', tag: 'Wellness', avgDeal: 'Membership funnel' },
-      { name: 'Photographers', tag: 'Creative services', avgDeal: 'Portfolio driven' },
-      { name: 'Tutoring Centers', tag: 'Education', avgDeal: 'Local demand' },
-      { name: 'Auto Repair Shops', tag: 'Automotive', avgDeal: 'Local service' },
-      { name: 'Salons & Spas', tag: 'Beauty', avgDeal: 'Booking dependent' },
-      { name: 'Real Estate Agencies', tag: 'Professional services', avgDeal: 'Lead capture' },
-      { name: 'Plumbers', tag: 'Home services', avgDeal: 'High urgency' },
-    ],
-  },
-  {
-    group: 'Staffing & Recruiting Agencies',
-    items: [
-      { name: 'Staffing & Recruiting Agencies', tag: 'High Volume · 15-22% Reply Rate', avgDeal: '$5k-$25k' },
-      { name: 'Healthcare Staffing Agencies', tag: 'High Margin · 18-24% Reply Rate', avgDeal: '$10k-$40k' },
-      { name: 'IT Staffing & Tech Recruiters', tag: 'High Ticket · 14-20% Reply Rate', avgDeal: '$15k-$50k' },
-      { name: 'Construction & Trade Labor Staffing', tag: 'B2B Placement · 16-21% Reply Rate', avgDeal: '$8k-$30k' },
-      { name: 'Executive Search Firms', tag: 'Retained C-Suite · 12-18% Reply Rate', avgDeal: '$20k-$60k' },
-    ],
-  },
-  {
-    group: 'Non-Medical Home Care Agencies',
-    items: [
-      { name: 'Non-Medical Home Care Agencies', tag: 'Private Duty · 17-23% Reply Rate', avgDeal: '$8k-$35k' },
-      { name: 'In-Home Senior & Companion Care', tag: 'Direct Pay · 16-22% Reply Rate', avgDeal: '$6k-$25k' },
-    ],
-  },
-  {
-    group: 'Freight Brokerages & Logistics',
-    items: [
-      { name: 'Freight Brokerages', tag: 'High Volume · 14-19% Reply Rate', avgDeal: '$10k-$50k' },
-      { name: '3PL Logistics Companies', tag: 'Supply Chain · 13-18% Reply Rate', avgDeal: '$15k-$60k' },
-    ],
-  },
-  {
-    group: 'Property Management Companies',
-    items: [
-      { name: 'Property Management Companies', tag: 'Long Retainers · 16-22% Reply Rate', avgDeal: '$12k-$45k' },
-    ],
-  },
-  {
-    group: 'Niche Law Practices',
-    items: [
-      { name: 'Immigration Attorneys', tag: 'High Demand · 15-20% Reply Rate', avgDeal: '$5k-$25k' },
-      { name: 'Workers\' Compensation Attorneys', tag: 'High Case Value · 14-19% Reply Rate', avgDeal: '$8k-$40k' },
-      { name: 'Probate & Estate Planning Lawyers', tag: 'High Ticket · 13-18% Reply Rate', avgDeal: '$6k-$30k' },
-    ],
-  },
-  {
-    group: 'Mortgage & Commercial Storage',
-    items: [
-      { name: 'Mortgage Brokers', tag: 'High Commission · 12-17% Reply Rate', avgDeal: '$5k-$20k' },
-      { name: 'Self-Storage Facilities', tag: 'Unit Occupancy · 11-16% Reply Rate', avgDeal: '$4k-$15k' },
-    ],
-  },
+/** Owners who get sales emails every day stand in a group of their own, at the end. */
+const INDUSTRIES: Array<{ group: string; trades: readonly Trade[] }> = [
+  ...TRADE_GROUPS.map(([group, trades]) => ({ group, trades: trades.filter((trade) => !trade.crowded) })),
+  { group: 'Owners here get many sales emails', trades: TRADES.filter((trade) => trade.crowded) },
 ];
+
+/** For "Surprise me": trades where one lost customer costs the owner real money. */
+const GOOD_TRADES = TRADES.filter((trade) => !trade.crowded && ['high', 'very_high'].includes(trade.jobValue));
 
 const COUNTRIES_AND_CITIES: Record<
   string,
@@ -122,9 +68,7 @@ const COUNTRIES_AND_CITIES: Record<
 };
 
 export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun, isLoading, progressMessage, compact }) => {
-  const [selectedIndustry, setSelectedIndustry] = useState(
-    HIGH_CONVERTING_INDUSTRIES[0].items[0].name
-  );
+  const [selectedTrade, setSelectedTrade] = useState<Trade>(INDUSTRIES[0].trades[0]);
   const [customIndustry, setCustomIndustry] = useState('');
   const [isCustomIndustry, setIsCustomIndustry] = useState(false);
 
@@ -135,7 +79,7 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
   const [customCity, setCustomCity] = useState('');
   const [isCustomCity, setIsCustomCity] = useState(false);
 
-  const [limit, setLimit] = useState(4);
+  const [limit, setLimit] = useState(10);
   const [minQualifyingScore, setMinQualifyingScore] = useState(45);
 
   // When country changes, reset city dropdown to the first city of that country
@@ -148,21 +92,19 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
     }
   };
 
-  // Quick feature to rotate / discover high-converting niches
-  const pickRandomNiche = () => {
-    const allItems = HIGH_CONVERTING_INDUSTRIES.flatMap((g) => g.items);
-    const available = allItems.filter((i) => i.name !== selectedIndustry);
-    const random = available[Math.floor(Math.random() * available.length)];
-    if (random) {
-      setIsCustomIndustry(false);
-      setSelectedIndustry(random.name);
-    }
+  /** People in the UK search for a "tree surgeon", not for a "tree service". */
+  const nameOf = (trade: Trade) => (selectedCountry === 'United Kingdom' && trade.ukName) || trade.name;
+
+  const pickRandomTrade = () => {
+    const others = GOOD_TRADES.filter((trade) => trade !== selectedTrade);
+    setIsCustomIndustry(false);
+    setSelectedTrade(others[Math.floor(Math.random() * others.length)]);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    const categoryToSend = isCustomIndustry ? customIndustry.trim() : selectedIndustry;
+    const categoryToSend = isCustomIndustry ? customIndustry.trim() : nameOf(selectedTrade);
     let cityToSend = isCustomCity ? customCity.trim() : selectedCity;
 
     if (!cityToSend.toLowerCase().includes(selectedCountry.toLowerCase())) {
@@ -184,17 +126,17 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
           </h2>
           {!compact && (
             <p className="text-[13px] text-[#736B60] dark:text-[#8b949e] mt-1.5 leading-relaxed max-w-2xl">
-              Choose a business type, a place and how many leads you want. Prospera finds the businesses, checks their websites and writes a draft for you to review.
+              Choose a business type, a place and how many leads you want. Prospera finds the businesses, reads their websites and their worst reviews, and writes a draft for you to review.
             </p>
           )}
         </div>
 
         <button
           type="button"
-          onClick={pickRandomNiche}
+          onClick={pickRandomTrade}
           disabled={isLoading}
           className="px-2.5 py-1 rounded-full border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] hover:bg-[#F4F1EA] dark:hover:bg-[#30363d] text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9] flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
-          title="Pick a random industry for me"
+          title="Pick a trade where one lost customer costs a lot"
         >
           <Sparkles className="h-3 w-3 text-[#5B7F63] dark:text-[#7ee787]" />
           <span>Surprise me</span>
@@ -236,18 +178,14 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
               <div className="relative">
               <select
                 id="search-industry-select"
-                value={selectedIndustry}
-                onChange={(e) => setSelectedIndustry(e.target.value)}
+                value={selectedTrade.name}
+                onChange={(e) => setSelectedTrade(TRADES.find((trade) => trade.name === e.target.value)!)}
                 className="w-full appearance-none bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl pl-3 pr-9 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] transition-all outline-none cursor-pointer truncate"
                 disabled={isLoading}
               >
-                {HIGH_CONVERTING_INDUSTRIES.map((group, gIdx) => (
-                  <optgroup key={gIdx} label={group.group}>
-                    {group.items.map((item, idx) => (
-                      <option key={idx} value={item.name}>
-                        {item.name}
-                      </option>
-                    ))}
+                {INDUSTRIES.map(({ group, trades }) => (
+                  <optgroup key={group} label={group}>
+                    {trades.map((trade) => <option key={trade.name} value={trade.name}>{nameOf(trade)}</option>)}
                   </optgroup>
                 ))}
               </select>
@@ -343,11 +281,10 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
                 className="w-full appearance-none bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] focus:border-[#5B7F63] focus:ring-2 focus:ring-[#5B7F63]/15 rounded-xl pl-3 pr-9 py-2 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] transition-all outline-none cursor-pointer truncate"
                 disabled={isLoading}
               >
-                <option value={2}>2 leads</option>
-                <option value={4}>4 leads</option>
-                <option value={6}>6 leads</option>
-                <option value={8}>8 leads</option>
-                <option value={10}>As many as possible</option>
+                <option value={5}>5 leads</option>
+                <option value={10}>10 leads</option>
+                <option value={15}>15 leads</option>
+                <option value={25}>25 leads</option>
               </select>
               <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#736B60] dark:text-[#8b949e]" />
             </div>
@@ -379,10 +316,10 @@ export const SearchForm: React.FC<SearchFormProps> = ({ onStartRun, onCancelRun,
         {/* What will be searched */}
         <div className="bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] rounded-xl p-2.5 space-y-1.5 text-[12px] text-[#58524A] dark:text-[#c9d1d9] leading-normal">
           <p className="break-words">
-            {isLoading ? 'Searching for' : 'Will search for'} <strong>{isCustomIndustry ? customIndustry.trim() || 'your industry' : selectedIndustry}</strong> in <strong>{isCustomCity ? customCity.trim() || 'your city' : selectedCity}</strong>.
+            {isLoading ? 'Searching for' : 'Will search for'} <strong>{isCustomIndustry ? customIndustry.trim() || 'your industry' : nameOf(selectedTrade)}</strong> in <strong>{isCustomCity ? customCity.trim() || 'your city' : selectedCity}</strong>.
           </p>
           <p className="text-[#736B60] dark:text-[#8b949e]">
-            Businesses already checked in an earlier search may be skipped.
+            Every business that is found is kept. The next search for the same trade and city starts with them and costs nothing.
           </p>
         </div>
         {isLoading && progressMessage && (

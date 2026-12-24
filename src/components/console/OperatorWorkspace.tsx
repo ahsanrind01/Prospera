@@ -144,7 +144,7 @@ export const OperatorWorkspace: React.FC<{ onOpenLead?: (leadId: string) => void
         {currentView === 'prospects' && <ProspectReviewQueue onCountChange={setPendingProspectsCount} onOpenLead={onOpenLead} />}
         {currentView === 'replies' && <ReplySlaQueue onCountChange={setPendingRepliesCount} />}
         {currentView === 'inbox' && <ConversationInbox />}
-        {currentView === 'followups' && <FollowUpQueue />}
+        {currentView === 'followups' && <FollowUpQueue onOpenLead={onOpenLead} />}
         {currentView === 'clients' && (
           <div className="space-y-4">
             <div className="flex items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">

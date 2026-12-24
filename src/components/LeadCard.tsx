@@ -171,7 +171,7 @@ export const LeadCard: React.FC<LeadCardProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
           {isLeadSuppressed(lead) && <Chip tone={PROBLEM} title="On the do-not-contact list">Do not contact</Chip>}
           {showStatus && <Chip tone={INFO}>{lead.status === 'verification_required' && needsManualCheck(lead) ? 'Needs your check' : statusLabel(lead.status)}</Chip>}
-          {isDuplicate && <Chip tone={NOTICE} title="Another lead has the same phone, website or name and city">Possible duplicate</Chip>}
+          {isDuplicate && <Chip tone={NOTICE} title="Another lead has the same Google listing, phone number or website">Possible duplicate</Chip>}
           {lead.currentTrigger && <Chip tone="bg-[#EFE9F0] text-[#7A6683]" title={lead.currentTrigger}><Sparkles className="h-3 w-3" /> Something new</Chip>}
           {!step && leadScore(lead) === null && <Chip tone={NOTICE}>No score</Chip>}
           {lead.enrichment?.websiteQuality && <Chip>{websiteLabel(lead.enrichment.websiteQuality)}</Chip>}

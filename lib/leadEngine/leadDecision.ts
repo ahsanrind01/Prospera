@@ -87,7 +87,6 @@ export function reasonToStop(raw: RawLeadData): string | null {
 /** Something that only a person can settle, or that the next check may settle. */
 function openQuestion(raw: RawLeadData): { question: string; confidence: number } | null {
   if (raw.possibleDuplicateUnresolved) return { question: 'This may be the same business as another lead.', confidence: 55 };
-  if (raw.identityReconciliation?.status === 'needs_review') return { question: 'Two sources disagree about the phone or the address of this business.', confidence: 55 };
   const status = raw.verificationStatus || '';
   if (status === 'needs_review' && raw.verificationReasons?.length) return { question: raw.verificationReasons.at(-1)!, confidence: 55 };
   if (['needs_review', 'unverified', 'web_unverified', 'social_unverified'].includes(status)) {

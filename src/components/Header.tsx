@@ -50,7 +50,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const awaitingCount = leads.filter((l) => l.status === 'awaiting_approval').length;
   const approvedCount = leads.filter((l) => APPROVED_OR_LATER.has(l.status)).length;
-  const discoveredCount = runs.reduce((total, run) => total + (run.rawCandidatesDiscovered || run.totalLeadsFound || 0), 0) || leads.length;
+  const discoveredCount = Math.max(runs.reduce((total, run) => total + (run.rawCandidatesDiscovered || 0), 0), leads.length);
 
   return (
     <header className="sticky top-0 z-40 bg-[#FAF8F4]/90 backdrop-blur-md border-b border-[#E6E0D4]" id="header-root">

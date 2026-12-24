@@ -44,7 +44,6 @@ import {
   RunRecord,
   TraceEvent,
   LeadStatus,
-  LeadIdentity,
   LeadTruthClaim,
   TemporalTrigger,
   LeadGenMode,
@@ -88,7 +87,6 @@ import {
   InboundReply,
   DiscoveryCell,
 } from '../../src/types';
-import { normalizeName, calculateHaversineDistance, isSyntheticPlaceId, normalizePhone, normalizeWebsiteHost, normalizeAddress } from '../../lib/leadEngine/dedupe';
 import { logger } from '../../lib/core/logger';
 import { assertLeadTransition } from '../../lib/leadEngine/leadStateMachine';
 import { z } from 'zod';
@@ -131,6 +129,14 @@ function cosineSimilarityHelper(a: number[], b: number[]): number {
 const connectionString =
   process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/prospera';
 
+/** A business that a search found. "waiting" means that nobody worked on it yet. */
+export interface FoundBusiness {
+  id: string;
+  raw: RawLeadData;
+  score: number;
+  status: 'waiting' | 'done';
+}
+
 class DatabaseService {
   private pool: pg.Pool | null = null;
   private db: ReturnType<typeof drizzle> | null = null;
@@ -142,7 +148,6 @@ class DatabaseService {
     runs: {} as Record<string, RunRecord>,
     leads: {} as Record<string, LeadRecord>,
     events: [] as TraceEvent[],
-    identities: {} as Record<string, LeadIdentity>,
     outreachControls: {} as Record<string, {
       contactKey: string;
       channel: string;
@@ -182,6 +187,7 @@ class DatabaseService {
     offerAssessments: {} as Record<string, OfferAssessment>,
     inboundReplies: [] as InboundReply[],
     discoveryCells: {} as Record<string, DiscoveryCell>,
+    discoveredBusinesses: {} as Record<string, FoundBusiness & { cellId: string }>,
     // Multi-tenant client & conversation in-memory storage
     clients: {} as Record<string, ClientRecord>,
     clientChannels: {} as Record<string, ClientChannelRecord>,
@@ -721,6 +727,18 @@ class DatabaseService {
           );
           CREATE UNIQUE INDEX IF NOT EXISTS discovery_cells_cat_city_country_idx ON discovery_cells (category, city, country);
           CREATE INDEX IF NOT EXISTS discovery_cells_next_eligible_idx ON discovery_cells (next_eligible_at);
+          ALTER TABLE discovery_cells ADD COLUMN IF NOT EXISTS searches JSONB;
+
+          CREATE TABLE IF NOT EXISTS discovered_businesses (
+            id TEXT PRIMARY KEY,
+            cell_id TEXT NOT NULL,
+            raw JSONB NOT NULL,
+            score INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'waiting',
+            found_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS discovered_businesses_cell_idx ON discovered_businesses (cell_id, status, score);
 
           CREATE TABLE IF NOT EXISTS schema_migrations (
             version TEXT PRIMARY KEY,
@@ -1147,7 +1165,6 @@ class DatabaseService {
         disagreementsCount: run.disagreementsCount,
         rawCandidatesDiscovered: run.rawCandidatesDiscovered || 0,
         duplicatesSkipped: run.duplicatesSkipped || 0,
-        uncertainDuplicates: run.uncertainDuplicates || 0,
         contactReadyCount: run.contactReadyCount || 0,
         manualReadyCount: run.manualReadyCount || 0,
         researchOnlyCount: run.researchOnlyCount || 0,
@@ -1335,7 +1352,7 @@ class DatabaseService {
     await this.init();
     if (this.useMemoryFallback || !this.db || !this.pool) {
       const run = this.memoryFallback.runs[runId];
-      if (!run || ['completed', 'failed', 'cancelled'].includes(run.status)) return run || null;
+      if (run?.status !== 'running') return run || null;
       return this.updateRun(runId, { status: 'cancelled', completedAt: new Date().toISOString(), error: 'Cancelled by operator' });
     }
     await this.pool.query(
@@ -1388,7 +1405,6 @@ class DatabaseService {
       if (updates.disagreementsCount !== undefined) updateData.disagreementsCount = updates.disagreementsCount;
       if (updates.rawCandidatesDiscovered !== undefined) updateData.rawCandidatesDiscovered = updates.rawCandidatesDiscovered;
       if (updates.duplicatesSkipped !== undefined) updateData.duplicatesSkipped = updates.duplicatesSkipped;
-      if (updates.uncertainDuplicates !== undefined) updateData.uncertainDuplicates = updates.uncertainDuplicates;
       if (updates.contactReadyCount !== undefined) updateData.contactReadyCount = updates.contactReadyCount;
       if (updates.manualReadyCount !== undefined) updateData.manualReadyCount = updates.manualReadyCount;
       if (updates.researchOnlyCount !== undefined) updateData.researchOnlyCount = updates.researchOnlyCount;
@@ -1432,91 +1448,6 @@ class DatabaseService {
   }
 
   // --- Leads ---
-  async getSeenPlaceIds(): Promise<Set<string>> {
-    await this.init();
-    if (this.useMemoryFallback || !this.db) {
-      const ids = Object.values(this.memoryFallback.leads)
-        .map((l) => l.placeId || l.raw?.placeId)
-        .filter(Boolean) as string[];
-      return new Set(ids);
-    }
-
-    try {
-      const rows = await this.db.select({ placeId: leads.placeId }).from(leads);
-      return new Set(rows.map((r) => r.placeId).filter(Boolean) as string[]);
-    } catch (err: any) {
-      logger.error({ err: err.message }, 'Error fetching seen place IDs from PostgreSQL');
-      const ids = Object.values(this.memoryFallback.leads)
-        .map((l) => l.placeId || l.raw?.placeId)
-        .filter(Boolean) as string[];
-      return new Set(ids);
-    }
-  }
-
-  async getRecentLeadActivity(name: string, city: string, since: string): Promise<{ status: LeadStatus; createdAt: string } | null> {
-    await this.init();
-    const normalizedName = normalizeName(name);
-    const normalizedCity = city.trim().toLowerCase();
-    const isRelevant = (lead: LeadRecord) => {
-      const leadName = normalizeName(lead.raw?.name || '');
-      const leadCity = String(lead.raw?.city || lead.raw?.address || '').toLowerCase();
-      return leadName === normalizedName && leadCity.includes(normalizedCity.split(',')[0].trim()) && new Date(lead.createdAt).getTime() >= new Date(since).getTime();
-    };
-    const suppressStatuses = new Set<LeadStatus>(['approved', 'sent', 'contacted', 'replied', 'interested', 'meeting_booked', 'proposal_sent', 'won', 'rejected', 'not_interested']);
-
-    if (this.useMemoryFallback || !this.db) {
-      const match = Object.values(this.memoryFallback.leads)
-        .filter(isRelevant)
-        .filter((lead) => suppressStatuses.has(lead.status))
-        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
-      return match ? { status: match.status, createdAt: match.createdAt } : null;
-    }
-
-    try {
-      const rows = await this.pool!.query(
-        `SELECT status, created_at AS "createdAt" FROM leads
-         WHERE LOWER(COALESCE(raw->>'name', '')) = $1
-           AND LOWER(COALESCE(raw->>'city', raw->>'address', '')) LIKE $2
-           AND created_at >= $3
-           AND status = ANY($4::text[])
-         ORDER BY created_at DESC LIMIT 1`,
-        [normalizedName, `%${normalizedCity.split(',')[0].trim()}%`, since, Array.from(suppressStatuses)]
-      );
-      return rows.rows[0] ? { status: rows.rows[0].status as LeadStatus, createdAt: rows.rows[0].createdAt } : null;
-    } catch (err: any) {
-      logger.warn({ err: err.message, name, city }, 'Recent lead activity check failed; continuing with identity safeguards');
-      return null;
-    }
-  }
-
-  async countRecentMarketOutreach(city: string, since: string, category?: string): Promise<number | null> {
-    await this.init();
-    const cityToken = city.trim().toLowerCase().split(',')[0].trim();
-    const categoryToken = category?.trim().toLowerCase() || '';
-    const statuses = ['sent', 'contacted', 'replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'];
-    if (this.useMemoryFallback || !this.db) {
-      return Object.values(this.memoryFallback.leads).filter((lead) => {
-        const location = String(lead.raw?.city || '').toLowerCase();
-        const leadCategory = String(lead.raw?.category || '').toLowerCase();
-        return location.includes(cityToken) && (!categoryToken || leadCategory.includes(categoryToken) || categoryToken.includes(leadCategory)) && new Date(lead.updatedAt).getTime() >= new Date(since).getTime() && statuses.includes(lead.status);
-      }).length;
-    }
-    try {
-      const result = await this.pool!.query(
-        `SELECT COUNT(*)::int AS count FROM leads
-         WHERE LOWER(COALESCE(raw->>'city', '')) LIKE $1
-           AND ($4 = '' OR LOWER(COALESCE(raw->>'category', '')) LIKE $4)
-           AND updated_at >= $2
-           AND status = ANY($3::text[])`,
-        [`%${cityToken}%`, since, statuses, `%${categoryToken}%`]
-      );
-      return Number(result.rows[0]?.count || 0);
-    } catch (err: any) {
-      logger.warn({ err: err.message, city, category }, 'Market outreach count failed; continuing without saturation block');
-      return null;
-    }
-  }
-
   async createLead(lead: LeadRecord): Promise<LeadRecord> {
     await this.init();
     const placeId = lead.placeId || lead.raw?.placeId || null;
@@ -1536,8 +1467,6 @@ class DatabaseService {
         ...leadValues(lead),
         isSynthetic: Boolean(lead.isSynthetic ?? lead.raw?.isSynthetic),
         possibleDuplicateUnresolved,
-        yieldScore: lead.yieldScore || lead.raw?.yieldAssessment?.yieldScore || null,
-        yieldBand: lead.yieldBand || lead.raw?.yieldAssessment?.yieldBand || null,
         priority: lead.priority || lead.scoring?.priority || null,
         deliveryStatus: lead.deliveryStatus || 'not_sent',
       } as typeof leads.$inferInsert);
@@ -1730,20 +1659,6 @@ class DatabaseService {
     }
   }
 
-  async getRunCandidatesForCohort(runId: string): Promise<RawLeadData[]> {
-    await this.init();
-    if (this.useMemoryFallback || !this.db || !this.pool) {
-      return Object.values(this.memoryFallback.leads).filter((lead) => lead.runId === runId).map((lead) => lead.raw);
-    }
-    try {
-      const result = await this.pool.query('SELECT raw FROM leads WHERE run_id = $1', [runId]);
-      return result.rows.map((row: any) => row.raw as RawLeadData);
-    } catch (err: any) {
-      logger.error({ err: err.message, runId }, 'Error getting run candidates for cohort');
-      return Object.values(this.memoryFallback.leads).filter((lead) => lead.runId === runId).map((lead) => lead.raw);
-    }
-  }
-
   async getModeMetrics(filters: { since?: string } = {}): Promise<Array<{ mode: LeadGenMode; total: number; qualified: number; contacted: number; replied: number; booked: number; closed: number }>> {
     await this.init();
     const MODES: LeadGenMode[] = ['website', 'ai_agent', 'instagram', 'facebook', 'reviews'];
@@ -1787,344 +1702,6 @@ class DatabaseService {
       logger.error({ err: err.message }, 'Error computing mode metrics');
       return MODES.map((mode) => buckets[mode]);
     }
-  }
-
-  // --- Lead Identity Resolution ---
-  async findExistingLeadIdentity(
-    name: string,
-    city: string,
-    lat?: number | null,
-    lon?: number | null,
-    placeId?: string | null,
-    phone: string = '',
-    website: string | null = null,
-    socialHandles: string[] = [],
-    address: string = ''
-  ): Promise<{ identity: LeadIdentity; matchType: 'confident_place_id' | 'confident_geo' | 'confident_identity' | 'uncertain_name_city' } | null> {
-    await this.init();
-    const normName = normalizeName(name);
-    const normCity = (city || '').trim().toLowerCase();
-    const normalizedPhone = normalizePhone(phone);
-    const normalizedWebsite = normalizeWebsiteHost(website);
-    const normalizedAddress = normalizeAddress(address);
-    const normalizedSocials = socialHandles.map((handle) => handle.toLowerCase().replace(/\s/g, '')).filter(Boolean);
-
-    const checkMatch = (
-      ident: LeadIdentity
-    ): { identity: LeadIdentity; matchType: 'confident_place_id' | 'confident_geo' | 'confident_identity' | 'uncertain_name_city' } | null => {
-      // 1. Stable, non-synthetic placeId match
-      if (placeId && !isSyntheticPlaceId(placeId)) {
-        if (ident.firstSeenPlaceId === placeId || (Array.isArray(ident.allKnownPlaceIds) && ident.allKnownPlaceIds.includes(placeId))) {
-          return { identity: ident, matchType: 'confident_place_id' };
-        }
-      }
-
-      const sharedPhone = Boolean(normalizedPhone && (ident.knownPhones || []).includes(normalizedPhone));
-      const sharedWebsite = Boolean(normalizedWebsite && (ident.knownWebsites || []).includes(normalizedWebsite));
-      const sharedSocial = normalizedSocials.some((handle) => (ident.knownSocialHandles || []).includes(handle));
-      const conflictingPhone = Boolean(normalizedPhone && (ident.knownPhones || []).length > 0 && !(ident.knownPhones || []).includes(normalizedPhone));
-      const conflictingAddress = Boolean(normalizedAddress && (ident.knownAddresses || []).length > 0 && !(ident.knownAddresses || []).includes(normalizedAddress));
-      const nameMatches = ident.normalizedName === normName;
-      if (!nameMatches && !sharedPhone && !sharedWebsite && !sharedSocial) {
-        return null;
-      }
-
-      // A shared handle/name is not enough to merge records when the new
-      // source disagrees with both phone and address. Keep it reviewable.
-      if (conflictingPhone && conflictingAddress) {
-        return { identity: ident, matchType: 'uncertain_name_city' };
-      }
-
-      // 2. Lat/Lon proximity within 150 meters
-      const identLat = typeof ident.lat === 'number' ? ident.lat : ident.lat ? parseFloat(ident.lat as any) : null;
-      const identLon = typeof ident.lon === 'number' ? ident.lon : ident.lon ? parseFloat(ident.lon as any) : null;
-
-      if (typeof lat === 'number' && typeof lon === 'number' && typeof identLat === 'number' && typeof identLon === 'number') {
-        const distance = calculateHaversineDistance(lat, lon, identLat, identLon);
-        if (distance < 150) {
-          return { identity: ident, matchType: 'confident_geo' };
-        }
-        // A same-name business in another city is not a duplicate candidate;
-        // it is a separate entity. Only same-city distant matches need review
-        // for a branch, relocation, or bad coordinates.
-        if (!normCity || ident.city.trim().toLowerCase() !== normCity) return null;
-        return { identity: ident, matchType: 'uncertain_name_city' }; // Branch, moved business, or false identity: human review required
-      }
-
-      if (nameMatches && normalizedAddress && (ident.knownAddresses || []).includes(normalizedAddress)) {
-        return { identity: ident, matchType: 'confident_identity' };
-      }
-      if (nameMatches && (sharedPhone || sharedSocial || (sharedWebsite && normalizedAddress && (ident.knownAddresses || []).includes(normalizedAddress)))) {
-        return { identity: ident, matchType: 'confident_identity' };
-      }
-
-      // Same name and city without corroborating identity remains uncertain.
-      if (normCity && ident.city.trim().toLowerCase() === normCity) {
-        return { identity: ident, matchType: 'uncertain_name_city' };
-      }
-
-      return null;
-    };
-
-    if (this.useMemoryFallback || !this.db) {
-      for (const ident of Object.values(this.memoryFallback.identities)) {
-        const match = checkMatch(ident);
-        if (match) return match;
-      }
-      return null;
-    }
-
-    try {
-      const rows = await this.db.select().from(leadIdentities);
-      for (const r of rows) {
-        const ident: LeadIdentity = {
-          id: r.id,
-          normalizedName: r.normalizedName,
-          city: r.city,
-          lat: r.lat ? parseFloat(r.lat) : null,
-          lon: r.lon ? parseFloat(r.lon) : null,
-          category: r.category,
-          firstSeenPlaceId: r.firstSeenPlaceId,
-          allKnownPlaceIds: (r.allKnownPlaceIds as string[]) || [r.firstSeenPlaceId],
-          knownWebsites: (r.knownWebsites as string[]) || [],
-          knownPhones: (r.knownPhones as string[]) || [],
-          knownSocialHandles: (r.knownSocialHandles as string[]) || [],
-          knownAddresses: (r.knownAddresses as string[]) || [],
-          possibleDuplicateUnresolved: r.possibleDuplicateUnresolved,
-          duplicateResolution: (r.duplicateResolution as LeadIdentity['duplicateResolution']) || 'unresolved',
-          duplicateResolutionReason: r.duplicateResolutionReason,
-          duplicateResolvedAt: r.duplicateResolvedAt,
-          createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
-        };
-        const match = checkMatch(ident);
-        if (match) return match;
-      }
-      return null;
-    } catch (err: any) {
-      logger.error({ err: err.message, name, city }, 'Error finding lead identity in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Lead identity lookup', err);
-      for (const ident of Object.values(this.memoryFallback.identities)) {
-        const match = checkMatch(ident);
-        if (match) return match;
-      }
-      return null;
-    }
-  }
-
-  async upsertLeadIdentity(
-    name: string,
-    city: string,
-    placeId: string,
-    category?: string | null,
-    lat?: number | null,
-    lon?: number | null,
-    isUncertainDuplicate: boolean = false,
-    phone: string = '',
-    website: string | null = null,
-    socialHandles: string[] = [],
-    address: string = ''
-  ): Promise<LeadIdentity> {
-    await this.init();
-    const existing = await this.findExistingLeadIdentity(name, city, lat, lon, placeId, phone, website, socialHandles, address);
-    const now = new Date().toISOString();
-    const normName = normalizeName(name);
-    const normalizedPhone = normalizePhone(phone);
-    const normalizedWebsite = normalizeWebsiteHost(website);
-    const normalizedAddress = normalizeAddress(address);
-    const normalizedSocials = socialHandles.map((handle) => handle.toLowerCase().replace(/\s/g, '')).filter(Boolean);
-
-    if (existing && existing.matchType !== 'uncertain_name_city') {
-      const ident = existing.identity;
-      const allKnown = Array.from(new Set([...(ident.allKnownPlaceIds || []), placeId]));
-      const knownPhones = Array.from(new Set([...(ident.knownPhones || []), normalizedPhone].filter(Boolean)));
-      const knownWebsites = Array.from(new Set([...(ident.knownWebsites || []), normalizedWebsite].filter(Boolean)));
-      const knownSocialHandles = Array.from(new Set([...(ident.knownSocialHandles || []), ...normalizedSocials]));
-      const knownAddresses = Array.from(new Set([...(ident.knownAddresses || []), normalizedAddress].filter(Boolean)));
-      const updatedLat = ident.lat ?? lat ?? null;
-      const updatedLon = ident.lon ?? lon ?? null;
-      const updatedUncertain = isUncertainDuplicate ? true : ident.possibleDuplicateUnresolved;
-
-      const updated: LeadIdentity = {
-        ...ident,
-        allKnownPlaceIds: allKnown,
-        knownPhones,
-        knownWebsites,
-        knownSocialHandles,
-        knownAddresses,
-        lat: updatedLat,
-        lon: updatedLon,
-        possibleDuplicateUnresolved: updatedUncertain,
-        updatedAt: now,
-      };
-
-      if (this.useMemoryFallback || !this.db) {
-        this.memoryFallback.identities[ident.id] = updated;
-        return updated;
-      }
-
-      try {
-        await this.db
-          .update(leadIdentities)
-          .set({
-            allKnownPlaceIds: allKnown,
-            knownPhones,
-            knownWebsites,
-            knownSocialHandles,
-            knownAddresses,
-            lat: updatedLat != null ? String(updatedLat) : null,
-            lon: updatedLon != null ? String(updatedLon) : null,
-            possibleDuplicateUnresolved: updatedUncertain,
-            updatedAt: now,
-          })
-          .where(eq(leadIdentities.id, ident.id));
-        return updated;
-      } catch (err: any) {
-        logger.error({ err: err.message, id: ident.id }, 'Error updating lead identity in PostgreSQL');
-        if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Lead identity update', err);
-        this.memoryFallback.identities[ident.id] = updated;
-        return updated;
-      }
-    }
-
-    const newId = `ident_${Math.random().toString(36).substring(2, 9)}_${Date.now()}`;
-    const newIdentity: LeadIdentity = {
-      id: newId,
-      normalizedName: normName,
-      city,
-      lat: lat ?? null,
-      lon: lon ?? null,
-      category: category ?? null,
-      firstSeenPlaceId: placeId,
-      allKnownPlaceIds: [placeId],
-      knownPhones: normalizedPhone ? [normalizedPhone] : [],
-      knownWebsites: normalizedWebsite ? [normalizedWebsite] : [],
-      knownSocialHandles: normalizedSocials,
-      knownAddresses: normalizedAddress ? [normalizedAddress] : [],
-      possibleDuplicateUnresolved: isUncertainDuplicate,
-      duplicateResolution: isUncertainDuplicate ? 'unresolved' : 'unresolved',
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    if (this.useMemoryFallback || !this.db) {
-      this.memoryFallback.identities[newId] = newIdentity;
-      return newIdentity;
-    }
-
-    try {
-      await this.db.insert(leadIdentities).values({
-        id: newId,
-        normalizedName: normName,
-        city,
-        lat: lat != null ? String(lat) : null,
-        lon: lon != null ? String(lon) : null,
-        category: category ?? null,
-        firstSeenPlaceId: placeId,
-        allKnownPlaceIds: [placeId],
-        knownPhones: normalizedPhone ? [normalizedPhone] : [],
-        knownWebsites: normalizedWebsite ? [normalizedWebsite] : [],
-        knownSocialHandles: normalizedSocials,
-        knownAddresses: normalizedAddress ? [normalizedAddress] : [],
-        possibleDuplicateUnresolved: isUncertainDuplicate,
-        duplicateResolution: 'unresolved',
-        createdAt: now,
-        updatedAt: now,
-      });
-      return newIdentity;
-    } catch (err: any) {
-      logger.error({ err: err.message, name, city }, 'Error creating lead identity in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Lead identity creation', err);
-      this.memoryFallback.identities[newId] = newIdentity;
-      return newIdentity;
-    }
-  }
-
-  async resolveLeadIdentity(
-    identityId: string,
-    resolution: 'confirmed_duplicate' | 'confirmed_distinct',
-    reason?: string
-  ): Promise<LeadIdentity | null> {
-    await this.init();
-    const now = new Date().toISOString();
-    if (this.useMemoryFallback || !this.db) {
-      const identity = this.memoryFallback.identities[identityId];
-      if (!identity) return null;
-      const updated = { ...identity, duplicateResolution: resolution, duplicateResolutionReason: reason || null, duplicateResolvedAt: now, possibleDuplicateUnresolved: false };
-      this.memoryFallback.identities[identityId] = updated;
-      return updated;
-    }
-    try {
-      await this.db.update(leadIdentities).set({
-        duplicateResolution: resolution,
-        duplicateResolutionReason: reason || null,
-        duplicateResolvedAt: now,
-        possibleDuplicateUnresolved: false,
-      }).where(eq(leadIdentities.id, identityId));
-      const rows = await this.db.select().from(leadIdentities).where(eq(leadIdentities.id, identityId)).limit(1);
-      const row = rows[0];
-      return row ? {
-        id: row.id,
-        normalizedName: row.normalizedName,
-        city: row.city,
-        lat: row.lat ? parseFloat(row.lat) : null,
-        lon: row.lon ? parseFloat(row.lon) : null,
-        category: row.category,
-        firstSeenPlaceId: row.firstSeenPlaceId,
-        allKnownPlaceIds: (row.allKnownPlaceIds as string[]) || [],
-        knownPhones: (row.knownPhones as string[]) || [],
-        knownWebsites: (row.knownWebsites as string[]) || [],
-        knownSocialHandles: (row.knownSocialHandles as string[]) || [],
-        knownAddresses: (row.knownAddresses as string[]) || [],
-        possibleDuplicateUnresolved: false,
-        duplicateResolution: resolution,
-        duplicateResolutionReason: reason || null,
-        duplicateResolvedAt: now,
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-      } : null;
-    } catch (err: any) {
-      logger.error({ err: err.message, identityId }, 'Error resolving lead identity');
-      return null;
-    }
-  }
-
-  async listLeadIdentities(): Promise<LeadIdentity[]> {
-    await this.init();
-    if (this.useMemoryFallback || !this.db) return Object.values(this.memoryFallback.identities);
-    try {
-      const rows = await this.db.select().from(leadIdentities);
-      return rows.map((row) => ({
-        id: row.id,
-        normalizedName: row.normalizedName,
-        city: row.city,
-        lat: row.lat ? parseFloat(row.lat) : null,
-        lon: row.lon ? parseFloat(row.lon) : null,
-        category: row.category,
-        firstSeenPlaceId: row.firstSeenPlaceId,
-        allKnownPlaceIds: (row.allKnownPlaceIds as string[]) || [],
-        knownPhones: (row.knownPhones as string[]) || [],
-        knownWebsites: (row.knownWebsites as string[]) || [],
-        knownSocialHandles: (row.knownSocialHandles as string[]) || [],
-        knownAddresses: (row.knownAddresses as string[]) || [],
-        possibleDuplicateUnresolved: row.possibleDuplicateUnresolved,
-        duplicateResolution: (row.duplicateResolution as LeadIdentity['duplicateResolution']) || 'unresolved',
-        duplicateResolutionReason: row.duplicateResolutionReason,
-        duplicateResolvedAt: row.duplicateResolvedAt,
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-      }));
-    } catch (err: any) {
-      logger.error({ err: err.message }, 'Error listing lead identities');
-      return Object.values(this.memoryFallback.identities);
-    }
-  }
-
-  async getLeadIdentityByPlaceId(placeId: string): Promise<LeadIdentity | null> {
-    await this.init();
-    if (!placeId) return null;
-    const match = await this.findExistingLeadIdentity('', '', undefined, undefined, placeId);
-    return match ? match.identity : null;
   }
 
   async getLead(leadId: string): Promise<LeadRecord | null> {
@@ -2693,54 +2270,30 @@ class DatabaseService {
 
   async createTemporalTrigger(trigger: TemporalTrigger): Promise<TemporalTrigger> {
     await this.init();
-    let identityId = trigger.identityId || null;
-    if (!identityId) {
-      try {
-        const lead = await this.getLead(trigger.leadId);
-        if (lead?.placeId) {
-          const identity = await this.getLeadIdentityByPlaceId(lead.placeId);
-          if (identity) identityId = identity.id;
-        }
-      } catch {}
-    }
-    const populated = { ...trigger, identityId };
     if (this.useMemoryFallback || !this.pool) {
-      this.memoryFallback.temporalTriggers.push(populated);
-      return populated;
+      this.memoryFallback.temporalTriggers.push(trigger);
+      return trigger;
     }
     await this.pool.query(
-      `INSERT INTO temporal_triggers (id, lead_id, identity_id, type, previous_value, current_value, confidence, detected_at, expires_at, evidence, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-       ON CONFLICT (id) DO UPDATE SET identity_id = EXCLUDED.identity_id`,
-      [populated.id, populated.leadId, populated.identityId, populated.type, JSON.stringify(populated.previousValue ?? null), JSON.stringify(populated.currentValue ?? null), populated.confidence, populated.detectedAt, populated.expiresAt, JSON.stringify(populated.evidence), populated.status]
+      `INSERT INTO temporal_triggers (id, lead_id, type, previous_value, current_value, confidence, detected_at, expires_at, evidence, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       ON CONFLICT (id) DO NOTHING`,
+      [trigger.id, trigger.leadId, trigger.type, JSON.stringify(trigger.previousValue ?? null), JSON.stringify(trigger.currentValue ?? null), trigger.confidence, trigger.detectedAt, trigger.expiresAt, JSON.stringify(trigger.evidence), trigger.status]
     );
-    return populated;
+    return trigger;
   }
 
-  async listTemporalTriggers(leadId?: string, identityId?: string): Promise<TemporalTrigger[]> {
+  /** The changes that were seen at one lead, newest first. Without a lead, all of them. */
+  async listTemporalTriggers(leadId?: string): Promise<TemporalTrigger[]> {
     await this.init();
     if (this.useMemoryFallback || !this.pool) {
-      return this.memoryFallback.temporalTriggers.filter((trigger) => {
-        if (identityId && trigger.identityId === identityId) return true;
-        if (leadId && trigger.leadId === leadId) return true;
-        return !leadId && !identityId;
-      });
+      return this.memoryFallback.temporalTriggers.filter((trigger) => !leadId || trigger.leadId === leadId);
     }
-    let query = `SELECT id, lead_id AS "leadId", identity_id AS "identityId", type, previous_value AS "previousValue", current_value AS "currentValue", confidence, detected_at AS "detectedAt", expires_at AS "expiresAt", evidence, status FROM temporal_triggers`;
-    const params: unknown[] = [];
-    if (identityId && leadId) {
-      query += ` WHERE identity_id = $1 OR lead_id = $2 ORDER BY detected_at DESC`;
-      params.push(identityId, leadId);
-    } else if (identityId) {
-      query += ` WHERE identity_id = $1 ORDER BY detected_at DESC`;
-      params.push(identityId);
-    } else if (leadId) {
-      query += ` WHERE lead_id = $1 ORDER BY detected_at DESC`;
-      params.push(leadId);
-    } else {
-      query += ` ORDER BY detected_at DESC`;
-    }
-    const result = await this.pool.query(query, params);
+    const result = await this.pool.query(
+      `SELECT id, lead_id AS "leadId", type, previous_value AS "previousValue", current_value AS "currentValue", confidence, detected_at AS "detectedAt", expires_at AS "expiresAt", evidence, status
+       FROM temporal_triggers ${leadId ? 'WHERE lead_id = $1' : ''} ORDER BY detected_at DESC`,
+      leadId ? [leadId] : []
+    );
     return result.rows as TemporalTrigger[];
   }
 
@@ -2875,108 +2428,118 @@ class DatabaseService {
     return await this.saveInboundReply(updated);
   }
 
-  async saveDiscoveryCell(cell: DiscoveryCell): Promise<DiscoveryCell> {
-    await this.init();
-    if (this.useMemoryFallback || !this.pool) {
-      this.memoryFallback.discoveryCells[cell.id] = cell;
-      return cell;
-    }
-    await this.pool.query(
-      `INSERT INTO discovery_cells (
-        id, category, city, country, estimated_supply, exhausted,
-        last_run_at, next_eligible_at, total_leads_discovered, total_contacted,
-        cooldown_days, market_cap_90d, walk_count, outreach_90d, created_at, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-      ON CONFLICT (id) DO UPDATE SET
-        category = EXCLUDED.category,
-        city = EXCLUDED.city,
-        country = EXCLUDED.country,
-        estimated_supply = EXCLUDED.estimated_supply,
-        exhausted = EXCLUDED.exhausted,
-        last_run_at = EXCLUDED.last_run_at,
-        next_eligible_at = EXCLUDED.next_eligible_at,
-        total_leads_discovered = EXCLUDED.total_leads_discovered,
-        total_contacted = EXCLUDED.total_contacted,
-        cooldown_days = EXCLUDED.cooldown_days,
-        market_cap_90d = EXCLUDED.market_cap_90d,
-        walk_count = EXCLUDED.walk_count,
-        outreach_90d = EXCLUDED.outreach_90d,
-        updated_at = EXCLUDED.updated_at`,
-      [
-        cell.id, cell.category, cell.city, cell.country || '', cell.estimatedSupply, cell.exhausted,
-        cell.lastRunAt || null, cell.nextEligibleAt || null, cell.totalLeadsDiscovered, cell.totalContacted,
-        cell.cooldownDays, cell.marketCap90d, cell.walkCount || 0, cell.outreach90d ?? cell.totalContacted, cell.createdAt, cell.updatedAt
-      ]
-    );
-    return cell;
-  }
-
+  // --- Searched places and the businesses found there ---
   async getDiscoveryCell(id: string): Promise<DiscoveryCell | null> {
-    await this.init();
-    if (this.useMemoryFallback || !this.pool) {
-      return this.memoryFallback.discoveryCells[id] || null;
-    }
-    const result = await this.pool.query(
-      `SELECT
-        id, category, city, country,
-        estimated_supply AS "estimatedSupply", exhausted,
-        last_run_at AS "lastRunAt", next_eligible_at AS "nextEligibleAt",
-        total_leads_discovered AS "totalLeadsDiscovered", total_contacted AS "totalContacted",
-        cooldown_days AS "cooldownDays", market_cap_90d AS "marketCap90d",
-        walk_count AS "walkCount", outreach_90d AS "outreach90d",
-        created_at AS "createdAt", updated_at AS "updatedAt"
-       FROM discovery_cells WHERE id = $1`,
-      [id]
-    );
-    return result.rows[0] || null;
-  }
-
-  async getDiscoveryCellByLocation(category: string, city: string, country = ''): Promise<DiscoveryCell | null> {
-    await this.init();
-    const normalizedCat = category.trim().toLowerCase();
-    const normalizedCity = city.trim().toLowerCase();
-    const normalizedCountry = (country || '').trim().toUpperCase();
-    if (this.useMemoryFallback || !this.pool) {
-      return Object.values(this.memoryFallback.discoveryCells).find((c) =>
-        c.category.trim().toLowerCase() === normalizedCat &&
-        c.city.trim().toLowerCase() === normalizedCity &&
-        (c.country || '').trim().toUpperCase() === normalizedCountry
-      ) || null;
-    }
-    const result = await this.pool.query(
-      `SELECT
-        id, category, city, country,
-        estimated_supply AS "estimatedSupply", exhausted,
-        last_run_at AS "lastRunAt", next_eligible_at AS "nextEligibleAt",
-        total_leads_discovered AS "totalLeadsDiscovered", total_contacted AS "totalContacted",
-        cooldown_days AS "cooldownDays", market_cap_90d AS "marketCap90d",
-        walk_count AS "walkCount", outreach_90d AS "outreach90d",
-        created_at AS "createdAt", updated_at AS "updatedAt"
-       FROM discovery_cells
-       WHERE LOWER(TRIM(category)) = $1 AND LOWER(TRIM(city)) = $2 AND UPPER(TRIM(country)) = $3
-       LIMIT 1`,
-      [normalizedCat, normalizedCity, normalizedCountry]
-    );
-    return result.rows[0] || null;
+    return (await this.listDiscoveryCells()).find((cell) => cell.id === id) || null;
   }
 
   async listDiscoveryCells(): Promise<DiscoveryCell[]> {
     await this.init();
+    if (this.useMemoryFallback || !this.pool) return Object.values(this.memoryFallback.discoveryCells);
+    const result = await this.pool.query('SELECT id, category, city, country, searches FROM discovery_cells WHERE searches IS NOT NULL');
+    return result.rows;
+  }
+
+  /** Notes that Google Maps was searched for this trade in this place. */
+  async addDiscoverySearch(cell: Omit<DiscoveryCell, 'searches'>, search: DiscoveryCell['searches'][number]): Promise<void> {
+    await this.init();
     if (this.useMemoryFallback || !this.pool) {
-      return Object.values(this.memoryFallback.discoveryCells);
+      const known = this.memoryFallback.discoveryCells[cell.id];
+      this.memoryFallback.discoveryCells[cell.id] = { ...cell, searches: [...(known?.searches || []), search] };
+      return;
     }
-    const result = await this.pool.query(
-      `SELECT
-        id, category, city, country,
-        estimated_supply AS "estimatedSupply", exhausted,
-        last_run_at AS "lastRunAt", next_eligible_at AS "nextEligibleAt",
-        total_leads_discovered AS "totalLeadsDiscovered", total_contacted AS "totalContacted",
-        cooldown_days AS "cooldownDays", market_cap_90d AS "marketCap90d",
-        walk_count AS "walkCount", outreach_90d AS "outreach90d",
-        created_at AS "createdAt", updated_at AS "updatedAt"
-       FROM discovery_cells ORDER BY category ASC, city ASC`
+    await this.pool.query(
+      `INSERT INTO discovery_cells (id, category, city, country, searches, created_at, updated_at) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$6)
+       ON CONFLICT (id) DO UPDATE SET searches = COALESCE(discovery_cells.searches, '[]'::jsonb) || EXCLUDED.searches, updated_at = EXCLUDED.updated_at`,
+      [cell.id, cell.category, cell.city, cell.country, JSON.stringify([search]), search.at],
     );
-    return result.rows as DiscoveryCell[];
+  }
+
+  /**
+   * Keeps what a search found, and returns how many businesses are new. One that
+   * waits already gets the newer facts and moves to this search. One that was
+   * worked on stays done.
+   */
+  async saveFoundBusinesses(cellId: string, found: Array<Omit<FoundBusiness, 'status'>>): Promise<number> {
+    await this.init();
+    let added = 0;
+    if (this.useMemoryFallback || !this.pool) {
+      for (const business of found) {
+        const known = this.memoryFallback.discoveredBusinesses[business.id];
+        if (known?.status === 'done') continue;
+        if (!known) added++;
+        this.memoryFallback.discoveredBusinesses[business.id] = structuredClone({ ...business, cellId, status: 'waiting' as const });
+      }
+      return added;
+    }
+    const now = new Date().toISOString();
+    for (const { id, raw, score } of found) {
+      const result = await this.pool.query(
+        `INSERT INTO discovered_businesses (id, cell_id, raw, score, status, found_at, updated_at) VALUES ($1,$2,$3::jsonb,$4,'waiting',$5,$5)
+         ON CONFLICT (id) DO UPDATE SET cell_id = EXCLUDED.cell_id, raw = EXCLUDED.raw, score = EXCLUDED.score, updated_at = EXCLUDED.updated_at
+           WHERE discovered_businesses.status = 'waiting'
+         RETURNING (xmax = 0) AS added`,
+        [id, cellId, JSON.stringify(raw), score, now],
+      );
+      if (result.rows[0]?.added) added++;
+    }
+    return added;
+  }
+
+  /** The businesses of one trade in one place, the likeliest clients first. */
+  async listFoundBusinesses(cellId: string): Promise<FoundBusiness[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      return Object.values(this.memoryFallback.discoveredBusinesses)
+        .filter((business) => business.cellId === cellId)
+        .map(({ id, raw, score, status }) => structuredClone({ id, raw, score, status }))
+        .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+    }
+    return (await this.pool.query('SELECT id, raw, score, status FROM discovered_businesses WHERE cell_id = $1 ORDER BY score DESC, id', [cellId])).rows;
+  }
+
+  async countFoundBusinesses(): Promise<Array<{ cellId: string; waiting: number; checked: number }>> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      const cells: Record<string, { cellId: string; waiting: number; checked: number }> = {};
+      for (const { cellId, status } of Object.values(this.memoryFallback.discoveredBusinesses)) {
+        cells[cellId] ||= { cellId, waiting: 0, checked: 0 };
+        cells[cellId][status === 'waiting' ? 'waiting' : 'checked']++;
+      }
+      return Object.values(cells);
+    }
+    return (await this.pool.query(
+      `SELECT cell_id AS "cellId", COUNT(*) FILTER (WHERE status = 'waiting')::int AS waiting, COUNT(*) FILTER (WHERE status <> 'waiting')::int AS checked
+       FROM discovered_businesses GROUP BY cell_id`,
+    )).rows;
+  }
+
+  async isBusinessWaiting(id: string): Promise<boolean> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) return this.memoryFallback.discoveredBusinesses[id]?.status === 'waiting';
+    return (await this.pool.query(`SELECT 1 FROM discovered_businesses WHERE id = $1 AND status = 'waiting'`, [id])).rows.length > 0;
+  }
+
+  /** Somebody worked on it, so no search takes it again. */
+  async finishFoundBusiness(id: string): Promise<void> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      const business = this.memoryFallback.discoveredBusinesses[id];
+      if (business) business.status = 'done';
+      return;
+    }
+    await this.pool.query(`UPDATE discovered_businesses SET status = 'done', updated_at = $2 WHERE id = $1`, [id, new Date().toISOString()]);
+  }
+
+  /** What tells one business from another, for every lead. */
+  async listLeadContacts(): Promise<Array<Pick<RawLeadData, 'placeId' | 'phone' | 'website' | 'city' | 'country'>>> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      return Object.values(this.memoryFallback.leads).map(({ raw }) => ({ placeId: raw.placeId, phone: raw.phone, website: raw.website, city: raw.city, country: raw.country }));
+    }
+    return (await this.pool.query(
+      `SELECT raw->>'placeId' AS "placeId", raw->>'phone' AS phone, raw->>'website' AS website, raw->>'city' AS city, raw->>'country' AS country FROM leads`,
+    )).rows;
   }
 
   // --- Trace Events ---
@@ -6754,7 +6317,6 @@ class DatabaseService {
       runs: {},
       leads: {},
       events: [],
-      identities: {},
       outreachControls: {},
       outreachAttempts: [],
       agentTelemetry: [],
@@ -6789,6 +6351,7 @@ class DatabaseService {
       caseStudySnippets: {},
       inboundReplies: [],
       discoveryCells: {},
+      discoveredBusinesses: {},
     };
     if (this.db) {
       try {
@@ -6824,6 +6387,8 @@ class DatabaseService {
         await this.pool?.query('DELETE FROM offer_assessments');
         await this.pool?.query('DELETE FROM lead_signals');
         await this.pool?.query('DELETE FROM temporal_triggers');
+        await this.pool?.query('DELETE FROM discovered_businesses');
+        await this.pool?.query('DELETE FROM discovery_cells');
         await this.pool?.query('DELETE FROM temporal_snapshots');
         await this.db.delete(traceEvents);
         await this.db.delete(leads);

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ExternalLink, Eye, MapPin, Phone, ShieldCheck } from 'lucide-react';
+import { ExternalLink, Eye, MapPin, Phone } from 'lucide-react';
 import { LeadRecord } from '../types';
 import { buildContactRoutes, emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { channelLabel, humanize } from '../lib/labels';
@@ -24,14 +24,23 @@ const Badge: React.FC<{ children: React.ReactNode; tone?: Tone }> = ({ children,
 
 // Exact values, not a text search: "unverified" contains "verified" and
 // "inactive" contains "active", so matching on parts coloured them as good.
-const GOOD = new Set(['verified', 'provider_verified', 'operator_verified', 'eligible', 'operational', 'active', 'confirmed', 'matched', 'inside_area', 'in_area', 'completed', 'good', 'modern', 'maintained']);
-const BAD = new Set(['excluded', 'ineligible', 'invalid', 'closed', 'closed_permanently', 'permanently_closed', 'suppressed', 'mismatch', 'blocked', 'failed', 'poor', 'abandoned', 'outside_area', 'outside_requested_area']);
+const GOOD = new Set(['good', 'modern', 'maintained', 'active']);
+const BAD = new Set(['poor', 'abandoned']);
 const toneFor = (value: unknown): Tone => {
   const text = String(value ?? '').toLowerCase();
   if (!text) return 'neutral';
   if (GOOD.has(text)) return 'good';
   if (BAD.has(text)) return 'bad';
   return 'warn';
+};
+
+/** What Google says about the business today. Older leads store the same fact in other words. */
+const OPEN_OR_CLOSED: Record<string, { text: string; tone: Tone }> = {
+  operational: { text: 'Open for business', tone: 'good' },
+  closed_temporarily: { text: 'Closed for now', tone: 'warn' },
+  temporarily_closed: { text: 'Closed for now', tone: 'warn' },
+  closed_permanently: { text: 'Closed for good', tone: 'bad' },
+  permanently_closed: { text: 'Closed for good', tone: 'bad' },
 };
 
 const card = 'rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-5 shadow-xs space-y-3';
@@ -60,7 +69,7 @@ const Screenshot: React.FC<{ src: string; title: string; note?: string; name: st
   );
 };
 
-/** Where the lead stands on your rules, how to reach it, and what the website looks like. */
+/** How to reach the lead, what Google says about it, and what the website looks like. */
 export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({ lead, reviewPacket }) => {
   const raw = lead.raw;
   const plan = lead.contactStrategy;
@@ -74,9 +83,7 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({ lead, review
     : phone ? { channel: 'phone', destination: phone.value } : null;
   const backupRoute = plan?.backupRoute;
   const visual: any = raw.visualAudit || (lead as any).visualAudit;
-  const eligibility = raw.commercialEligibility;
-  const eligibilityConfidence = raw.eligibilityConfidence ?? reviewPacket?.reviewChecks?.eligibility?.confidence;
-  const outsideArea = ['outside_area', 'outside_requested_area'].includes(raw.geographyStatus || '');
+  const open = OPEN_OR_CLOSED[String(raw.businessStatus || raw.operatingStatus || '').toLowerCase()];
   const suppression = lead.contactStrategy?.suppressionState || (raw as any).suppressionState;
   const routeControl = primaryRoute?.channel ? reviewPacket?.outreachControls?.[String(primaryRoute.channel).toLowerCase()] : null;
   const isSuppressed = Boolean(routeControl?.suppressed ?? suppression?.isSuppressed);
@@ -120,32 +127,26 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({ lead, review
       </section>
 
       <section className={card}>
-        <div className={heading}><ShieldCheck className="h-4 w-4 text-[#5C7690]" /> Does it match your rules?</div>
+        <div className={heading}><MapPin className="h-4 w-4 text-[#5C7690]" /> The business on Google</div>
         <div className="flex flex-wrap gap-1.5">
-          <Badge tone={toneFor(eligibility)}>{eligibility === 'eligible' ? 'Passes your rules' : eligibility ? humanize(eligibility) : 'Not checked'}</Badge>
-          {raw.operatingStatus && <Badge tone={toneFor(raw.operatingStatus)}>{raw.operatingStatus === 'operational' ? 'Open for business' : humanize(raw.operatingStatus)}</Badge>}
-          {raw.geographyStatus && (
-            <Badge tone={outsideArea && raw.geographyScope === 'national' ? 'warn' : toneFor(raw.geographyStatus)}>
-              <MapPin className="h-3 w-3" /> {outsideArea ? 'Outside the area you searched' : humanize(raw.geographyStatus)}
-            </Badge>
-          )}
+          {open ? <Badge tone={open.tone}>{open.text}</Badge> : <Badge>Open or closed: not known</Badge>}
+          {raw.procurementModel === 'franchise' && <Badge tone="warn">Part of a chain</Badge>}
+          {raw.googleAds && <Badge tone="good">Pays for Google ads</Badge>}
         </div>
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[12.5px]">
-          {[
-            ['Type of business', raw.entityType && humanize(raw.entityType)],
-            ['How it buys', raw.procurementModel && humanize(raw.procurementModel)],
-            ['Evidence strength', eligibilityConfidence != null && `${eligibilityConfidence} out of 100`],
-            ['Checked again after', raw.eligibilityRecheckAfter && new Date(raw.eligibilityRecheckAfter).toLocaleDateString()],
-          ].filter(([, value]) => value).map(([name, value]) => (
-            <React.Fragment key={String(name)}>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[12.5px]">
+          {([
+            ['Rating', raw.rating ? `${raw.rating} from ${raw.userRatingsTotal ?? 'an unknown number of'} reviews` : null],
+            ['Listed as', raw.category],
+            ['Found with', raw.discoveryQuery ? `"${raw.discoveryQuery}"${raw.searchCityContext ? ` in ${raw.searchCityContext}` : ''}` : null],
+            ['Books online', raw.bookingLink ? <a href={raw.bookingLink} target="_blank" rel="noreferrer" className={link}>Open the booking page <ExternalLink className="h-3 w-3 shrink-0" /></a> : null],
+            ['On the map', raw.googleMapsUrl ? <a href={raw.googleMapsUrl} target="_blank" rel="noreferrer" className={link}>Open in Google Maps <ExternalLink className="h-3 w-3 shrink-0" /></a> : null],
+          ] as Array<[string, React.ReactNode]>).filter(([, value]) => value).map(([name, value]) => (
+            <React.Fragment key={name}>
               <dt className="text-[#736B60] dark:text-[#8b949e]">{name}</dt>
               <dd className="text-[#2C2924] dark:text-[#f0f6fc]">{value}</dd>
             </React.Fragment>
           ))}
         </dl>
-        {raw.eligibilityMissingEvidence?.length ? (
-          <p className="text-[12.5px] text-[#8A6427] dark:text-[#f2cc60]">Still unknown: {raw.eligibilityMissingEvidence.slice(0, 3).map(humanize).join('; ')}</p>
-        ) : null}
       </section>
 
       {visual && <section className={card}>

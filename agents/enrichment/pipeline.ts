@@ -1,4 +1,4 @@
-import type { EnrichmentEvidence, EnrichmentOutput, InquiryPathAudit, RawLeadData, ReviewIntelligence } from '../../src/types';
+import type { EnrichmentEvidence, EnrichmentOutput, InquiryPathAudit, RawLeadData, ReviewIntelligence, SocialPlatform } from '../../src/types';
 import { marketOf } from '../../lib/leadEngine/permission';
 import { fetchPageSpeed } from '../../lib/signals/pageSpeed';
 import { lookUpCompany } from '../../server/services/externalSources/companiesHouse';
@@ -7,21 +7,17 @@ import { findWebPresence } from '../contactStrategy/lib/webPresence';
 import { parseFeaturesAndSignals } from './featureParser';
 import { inspectWebsite } from './inspector';
 import { auditInquiryPaths } from './lib/inquiryPathAudit';
-import { findSignedOwner } from './lib/siteFacts';
+import { readLinkPage, type LinkPage } from './lib/linkPage';
+import { findSignedOwner, toolBehind } from './lib/siteFacts';
 import { siteAgreement } from './lib/siteIdentity';
 import { crawlWebsiteWithFirecrawl } from './lib/websiteCrawl';
+import { socialPlatformOf } from './lib/websiteUrl';
 import { buildWebsiteAuditScore, deriveWebsiteQuality } from './qualityAudit';
 import type { ScrapedSignals } from './types';
 
 type Note = (message: string, data?: Record<string, unknown>) => void;
 
-type SocialPlatform = NonNullable<RawLeadData['socialLinks']>[number]['platform'];
 const PLATFORM_NAMES: Record<SocialPlatform, string> = { facebook: 'Facebook', instagram: 'Instagram', tiktok: 'TikTok', youtube: 'YouTube', x: 'X', linkedin: 'LinkedIn' };
-
-function socialPlatformOf(url: string): SocialPlatform | null {
-  const name = /^https?:\/\/(?:[\w-]+\.)*?(facebook|instagram|tiktok|youtube|linkedin|twitter|x)\.com\//i.exec(url)?.[1].toLowerCase();
-  return name === 'twitter' ? 'x' : (name as SocialPlatform | undefined) || null;
-}
 
 const wasRead = (site: ScrapedSignals) => site.fetchSucceeded && !['js_rendered_uncertain', 'inaccessible'].includes(site.websiteExistenceStatus);
 
@@ -67,6 +63,25 @@ function crawlRecord(website: string | null, { site, provider }: SiteReading, ob
   };
 }
 
+/** Adds what the listing and its page of links say. The site itself may not mention its booking page. */
+function addListedContacts(site: ScrapedSignals, lead: RawLeadData, links: LinkPage | null, observedAt: string): void {
+  const booking = lead.bookingLink || links?.bookingUrl;
+  if (!booking && !links) return;
+  const contacts = site.contactDiscovery ||= { emails: [], phones: [], contactPages: [], contactForms: [], whatsappLinks: [], researchedAt: observedAt };
+  if (booking) {
+    contacts.bookingLinks = [...new Set([...(contacts.bookingLinks || []), booking])];
+    site.bookingDetectionStatus = 'present';
+    site.hasBookingOrPayment = true;
+    site.bookingProvider ||= toolBehind(booking, ['booking'])?.name || null;
+    site.heuristicFlags = site.heuristicFlags.filter((flag) => flag !== 'Customers cannot book online');
+  }
+  if (links?.whatsappUrl) contacts.whatsappLinks = [...new Set([...contacts.whatsappLinks, links.whatsappUrl])];
+  if (links?.email && !contacts.emails.some((known) => known.value === links.email)) {
+    contacts.emails.push({ value: links.email, kind: 'email', sourceUrl: lead.linkPage!, source: 'link_hub', observedAt, match: 'business_page' });
+    site.detectedEmail ||= links.email;
+  }
+}
+
 const WAYS_IN: Array<[keyof Pick<InquiryPathAudit, 'bookingStatus' | 'formStatus' | 'phoneStatus' | 'whatsappStatus'>, string]> = [
   ['bookingStatus', 'book online'], ['formStatus', 'send a form'], ['phoneStatus', 'phone'], ['whatsappStatus', 'write on WhatsApp'],
 ];
@@ -100,6 +115,11 @@ export async function runEnrichmentAgent(lead: RawLeadData, onProgress: Note = (
 
   // The website. A listing without one is checked with one search first: nobody
   // wants an email that says "you have no website" when they have one.
+  const links = !lead.website && lead.linkPage ? await readLinkPage(lead.linkPage, lead.country) : null;
+  if (links?.website) {
+    lead.website = links.website;
+    lead.fieldProvenance = { ...lead.fieldProvenance, website: { value: links.website, sourceUrl: lead.linkPage!, sourceField: 'link', observedAt, confidence: 'high' } };
+  }
   onProgress(lead.website ? `Reading the website of "${lead.name}".` : `"${lead.name}" lists no website. Searching for one.`, { website: lead.website });
   let reading = await readSite(lead.website, onProgress);
   let possibleWebsite: string | null = null;
@@ -117,6 +137,7 @@ export async function runEnrichmentAgent(lead: RawLeadData, onProgress: Note = (
     }
   }
   const { site } = reading;
+  addListedContacts(site, lead, links, observedAt);
   const read = wasRead(site);
   onProgress(`Website of "${lead.name}": ${read ? 'read' : site.heuristicFlags[0]}`, { provider: reading.provider, status: site.websiteExistenceStatus, pages: site.pages?.length || 0 });
 
@@ -129,7 +150,7 @@ export async function runEnrichmentAgent(lead: RawLeadData, onProgress: Note = (
   }
 
   const socials = new Map((lead.socialLinks || []).map((link) => [link.url, link]));
-  for (const url of site.detectedSocialUrls || []) {
+  for (const url of [...(site.detectedSocialUrls || []), ...(links?.socialLinks || []).map((link) => link.url)]) {
     const platform = socialPlatformOf(url);
     if (platform && !socials.has(url)) socials.set(url, { platform, url, source: 'website' });
   }

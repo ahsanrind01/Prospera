@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
 import { fetchPublicPage, guardBrowserRequest } from '../agents/enrichment/crawler';
 import { inspectWebsiteUncached } from '../agents/enrichment/inspector';
+import { canonicalizeWebsiteUrl, isOwnedBusinessWebsite, pageOwner, websiteHost } from '../agents/enrichment/lib/websiteUrl';
 
 // Reserved documentation addresses: public by rule, and no DNS lookup is needed.
 const SITE = 'https://203.0.113.10/';
@@ -78,6 +80,33 @@ export async function testWebsiteReading() {
       assert.equal(result.websiteExistenceStatus, 'exists');
     });
   }
+
+  // Some sites answer at "www." only. The bare name must not turn them into a dead website.
+  const { lookup } = dns;
+  (dns as any).lookup = async (host: string) => {
+    if (host === 'www.oldtown.example') return [{ address: '203.0.113.12', family: 4 }];
+    throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: 'ENOTFOUND' });
+  };
+  try {
+    await withFetch({ 'https://www.oldtown.example/': { body: HOME } }, async () => {
+      assert.equal((await inspectWebsiteUncached('https://oldtown.example', noBrowser)).websiteExistenceStatus, 'exists');
+      assert.equal((await inspectWebsiteUncached('https://nobody.example', noBrowser)).unreadReason, 'gone');
+    });
+  } finally { (dns as any).lookup = lookup; }
+
+  // What kind of page does the listing name as the website?
+  const kinds = {
+    'https://www.smithtree.com/?utm_source=google&fbclid=1': 'own', 'https://smithtree.com/book?via=booksy.com': 'own', 'https://smithtree.wixsite.com/home': 'free_builder', 'https://sites.google.com/view/smith-tree': 'free_builder',
+    'https://m.facebook.com/smithtree': 'social', 'https://linktr.ee/smithtree': 'link_page', 'https://booksy.com/en-us/1_smith': 'booking', 'https://www.fresha.com/a/smith': 'booking', 'https://www.yell.com/biz/smith-1/': 'directory',
+    'https://www.checkatrade.com/trades/smith': 'directory', 'https://smith.business.site/': 'none', 'https://www.google.com/maps/place/1': 'none', 'not a link': 'none', '': 'none',
+  };
+  for (const [url, kind] of Object.entries(kinds)) assert.equal(pageOwner(url), kind, url);
+  assert.equal(canonicalizeWebsiteUrl('https://www.SmithTree.com/?utm_source=google&fbclid=1&page=2'), 'https://www.smithtree.com?page=2');
+  assert.equal(canonicalizeWebsiteUrl('smithtree.com/contact/'), 'https://smithtree.com/contact');
+  assert.equal(canonicalizeWebsiteUrl('https://smithtree.wixsite.com/home'), 'https://smithtree.wixsite.com/home', 'a free website is still a website');
+  assert.equal(canonicalizeWebsiteUrl('https://booksy.com/en-us/1_smith'), null);
+  assert.equal(isOwnedBusinessWebsite('https://smithtree.wixsite.com/home'), false, 'the domain says nothing about its email addresses');
+  assert.equal(websiteHost('https://www.smithtree.com/x'), 'smithtree.com');
 
   // Real problems are still reported, each by its own name.
   await withFetch({ [SITE]: { status: 404, body: 'gone' } }, async () => {

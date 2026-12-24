@@ -74,6 +74,8 @@ interface LeadDetailModalProps {
     reviewId?: string
   ) => Promise<any>;
   onSend: (leadId: string) => Promise<any> | void;
+  /** The app takes over a lead that this window changed on the server. */
+  onLeadChanged?: (lead: LeadRecord) => void;
   onUpdateOutcome?: (leadId: string, status: SalesOutcomeStatus, lostReason?: string, notes?: string, revenue?: { amount?: number; currency?: string; type?: 'one_time' | 'recurring' | 'unknown' }) => Promise<any>;
   leadsQueue?: LeadRecord[];
   onNavigateLead?: (leadId: string) => void;
@@ -178,6 +180,7 @@ const LeadDetailDialog: React.FC<
   onOverrideScore,
   onSaveDraft,
   onSend,
+  onLeadChanged,
   onUpdateOutcome,
   leadsQueue = [],
   onNavigateLead,
@@ -192,8 +195,6 @@ const LeadDetailDialog: React.FC<
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNote, setActionNote] = useState<string | null>(null);
   const [activeTouchKey, setActiveTouchKey] = useState<TouchKey>('touch1');
-  const [identityResolutionBusy, setIdentityResolutionBusy] = useState<string | null>(null);
-  const [identityResolutionMessage, setIdentityResolutionMessage] = useState<string | null>(null);
 
   const [sequence, setSequence] = useState<DraftSequence>(() => readSequence(lead));
   const [draftChannel, setDraftChannel] = useState<'whatsapp' | 'email'>(lead?.draft?.channel || 'email');
@@ -323,42 +324,9 @@ const LeadDetailDialog: React.FC<
     return () => window.removeEventListener('keydown', handleKeyDown);
   });
 
-  const resolveIdentity = async (identityId: string, resolution: 'confirmed_duplicate' | 'confirmed_distinct') => {
-    setIdentityResolutionBusy(identityId);
-    setIdentityResolutionMessage(null);
-    try {
-      await apiClient.post(
-        `/api/lead-identities/${identityId}/resolve`,
-        { resolution, reason: `Reviewed from ${lead.raw.name} detail view.` }
-      );
-      setIdentityResolutionMessage(
-        resolution === 'confirmed_duplicate' ? 'Marked as a duplicate.' : 'Marked as a different business.'
-      );
-      setReviewPacket((current: any) =>
-        current
-          ? {
-              ...current,
-              identityCandidates: (current.identityCandidates || []).map((candidate: any) =>
-                candidate.id === identityId ? { ...candidate, duplicateResolution: resolution } : candidate
-              ),
-            }
-          : current
-      );
-    } catch (error) {
-      setIdentityResolutionMessage(error instanceof Error ? error.message : 'That could not be saved. Please try again.');
-    } finally {
-      setIdentityResolutionBusy(null);
-    }
-  };
-
   const contactDiscovery = lead.enrichment?.contactDiscovery;
   const contactResearch = lead.enrichment?.contactResearch || [];
-  const socialProfiles = lead.raw.socialProfiles?.length
-    ? lead.raw.socialProfiles
-    : lead.raw.socialProfile
-      ? [lead.raw.socialProfile]
-      : [];
-  const candidateSocialLinks = (lead.raw.socialLinks || []).filter((link) => link.platform !== 'instagram');
+  const socialLinks = lead.raw.socialLinks || [];
 
   const contactForChannel = (channel: 'email' | 'whatsapp') =>
     channel === 'email' ? emailRoute(lead.raw, lead.enrichment) || '' : lead.raw?.phone || '';
@@ -408,10 +376,11 @@ const LeadDetailDialog: React.FC<
     setManualOutreachBusy(true);
     setManualMessage(null);
     try {
-      await apiClient.post(`/api/leads/${lead.id}/manual-outreach`, {
+      const saved = await apiClient.post<{ lead: LeadRecord }>(`/api/leads/${lead.id}/manual-outreach`, {
         channel: lead.manualOutreachAsset.channel,
         outcome: manualOutcome,
       });
+      onLeadChanged?.(saved.lead);
       setManualMessage({ text: 'Saved. Prospera did not send anything itself.', ok: true });
       void loadReviewPacket();
     } catch (error) {
@@ -449,11 +418,13 @@ const LeadDetailDialog: React.FC<
     }
   };
 
+  // The facts change when the lead is checked again, also while it stays in its stage.
+  useEffect(() => { void loadReviewPacket(); }, [lead.id, lead.updatedAt]);
+
   // Runs when the stage changes, not on every background refresh of the lead.
   // Refreshes arrive every few seconds during a search and used to restart the
   // review and wipe whatever the operator was typing.
   useEffect(() => {
-    void loadReviewPacket();
     setOutcomeStatus(firstOutcome(lead));
     if (lead.status !== 'awaiting_approval') {
       setReviewState('not_started');
@@ -486,7 +457,7 @@ const LeadDetailDialog: React.FC<
     setOverrideScore(String(lead.finalScore ?? lead.scoring?.score ?? ''));
   }, [lead.finalScore, lead.scoring?.score]);
 
-  useEffect(() => { void refreshOutreachControl(draftChannel); }, [draftChannel, lead.id]);
+  useEffect(() => { void refreshOutreachControl(draftChannel); }, [draftChannel, contactForChannel(draftChannel)]);
 
   const copyText = async (text: string, markCopied: (value: boolean) => void) => {
     try {
@@ -1161,11 +1132,6 @@ const LeadDetailDialog: React.FC<
                   </div>
                   {reviewPacket?.reviewChecks ? (
                     <div className="grid grid-cols-2 gap-2 text-[12px]">
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Identity</span><strong className="capitalize">{reviewPacket.reviewChecks.identity?.status || 'Unknown'}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Location</span><strong className="capitalize">{reviewPacket.reviewChecks.geography}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Category</span><strong className="capitalize">{reviewPacket.reviewChecks.category}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Your business rules</span><strong className="capitalize">{reviewPacket.reviewChecks.eligibility.status || 'Unknown'}</strong></div>
-                      <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Evidence strength</span><strong>{reviewPacket.reviewChecks.eligibility.confidence != null ? `${reviewPacket.reviewChecks.eligibility.confidence}/100` : 'Unknown'}</strong><p className="text-[#736B60] mt-1">How reliable the facts are, not how likely they are to buy.</p></div>
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Phone checked</span><strong className="capitalize">{String(reviewPacket.reviewChecks.contact?.phoneVerification || 'Unknown').replace(/_/g, ' ')}</strong></div>
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Phone number</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.phoneProviderValid === true ? 'valid' : reviewPacket.reviewChecks.contact.phoneProviderValid === false ? 'invalid' : 'unknown'}</strong><p className="text-[#736B60] mt-1 capitalize">{reviewPacket.reviewChecks.contact.phoneLineType || 'Type of line not known'}</p></div>
                       <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">WhatsApp</span><strong className="capitalize">{reviewPacket.reviewChecks.contact.whatsappConfirmed ? 'confirmed' : String(reviewPacket.reviewChecks.contact.whatsappVerification || 'unknown').replace(/_/g, ' ')}</strong><p className="text-[#736B60] mt-1">A mobile number alone does not prove it</p></div>
@@ -1184,18 +1150,6 @@ const LeadDetailDialog: React.FC<
                     <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 text-[12px]">
                       <span className="font-medium text-[#8A6427] dark:text-[#f2cc60]">What still needs checking</span>
                       <ul className="list-disc pl-4 mt-1 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.verificationReasons.map((reason, index) => <li key={`${reason}-${index}`}>{reason}</li>)}</ul>
-                    </div>
-                  )}
-                  {reviewPacket?.identityCandidates?.length > 1 && (
-                    <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 space-y-2">
-                      <p className="text-[12px] text-[#8A6427] dark:text-[#f2cc60]">This may be the same business as another record, or a branch of it. {reviewPacket.identityCandidates.length} records look alike. Is each one the same business?</p>
-                      {reviewPacket.identityCandidates.map((candidate: any) => (
-                        <div key={candidate.id} className="flex items-center justify-between gap-2 text-[12px]">
-                          <span className="truncate text-[#58524A] dark:text-[#c9d1d9]">{candidate.normalizedName || candidate.id} · {candidate.city || 'location unknown'}{candidate.duplicateResolution ? ` · ${candidate.duplicateResolution === 'confirmed_duplicate' ? 'same business' : 'different business'}` : ''}</span>
-                          {!candidate.duplicateResolution && <span className="flex gap-1.5 shrink-0"><button type="button" disabled={identityResolutionBusy !== null} onClick={() => void resolveIdentity(candidate.id, 'confirmed_duplicate')} className="rounded-lg bg-[#A85F4F] px-2 py-1 text-white disabled:opacity-50">Same</button><button type="button" disabled={identityResolutionBusy !== null} onClick={() => void resolveIdentity(candidate.id, 'confirmed_distinct')} className="rounded-lg bg-[#5B7F63] px-2 py-1 text-white disabled:opacity-50">Different</button></span>}
-                        </div>
-                      ))}
-                      {identityResolutionMessage && <p className="text-[12px] text-[#5B7F63] dark:text-[#7ee787]">{identityResolutionMessage}</p>}
                     </div>
                   )}
                 </div>
@@ -1254,19 +1208,6 @@ const LeadDetailDialog: React.FC<
                   {lead.enrichment?.detectedEcommercePlatform && (
                     <div className="text-[12px] text-[#736B60] dark:text-[#8b949e]">
                       Ordering provider: <span className="font-medium text-[#2C2924] dark:text-[#f0f6fc]">{lead.enrichment.detectedEcommercePlatform}</span>
-                    </div>
-                  )}
-
-                  {(lead.enrichment?.socialAudit || lead.raw?.socialProfile || lead.raw?.socialDiscovery) && (
-                    <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 space-y-1.5 text-[12px]">
-                      <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">Social profile</span>
-                      <div className="grid grid-cols-2 gap-2 text-[#58524A] dark:text-[#c9d1d9]">
-                        <span>Handle: {lead.enrichment?.socialAudit?.handle || lead.raw?.socialProfile?.handle || lead.raw?.socialDiscovery?.instagramHandle || 'Not found'}</span>
-                        <span>Followers: {lead.enrichment?.socialAudit?.followerCount ?? lead.raw?.socialProfile?.followerCount ?? 'Not checked'}</span>
-                        <span>Identity: {lead.enrichment?.socialAudit?.identityStatus || lead.raw?.socialProfile?.identityStatus || 'Unknown'}</span>
-                        <span>Verified: {lead.enrichment?.socialAudit?.profileVerified == null ? 'Unknown' : lead.enrichment.socialAudit.profileVerified ? 'Yes' : 'No'}</span>
-                      </div>
-                      {lead.enrichment?.socialAudit?.bio && <p className="text-[#736B60] dark:text-[#8b949e] break-words">Bio: {lead.enrichment.socialAudit.bio}</p>}
                     </div>
                   )}
 
@@ -1762,15 +1703,13 @@ const LeadDetailDialog: React.FC<
               </div>
 
               <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Social research</span>
-                    <p className="text-[12px] text-[#736B60] dark:text-[#8b949e] mt-1">Public social pages that were checked, other than Instagram.</p>
-                  </div>
-                  <span className="rounded-full px-2.5 py-1 text-[11px] bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.12)] text-[#5C7690] dark:text-[#79c0ff]">{socialProfiles.length} checked</span>
+                <div>
+                  <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Social pages</span>
+                  <p className="text-[12px] text-[#736B60] dark:text-[#8b949e] mt-1">Linked on their own website or on Google. You can write to them there when no email address was found.</p>
                 </div>
-                <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">{candidateSocialLinks.length ? `${candidateSocialLinks.length} link${candidateSocialLinks.length === 1 ? '' : 's'} found. ${socialProfiles.length ? 'What we read is below.' : 'None has been read yet.'}` : 'No social links were found for this lead.'}</p>
-                {socialProfiles.length > 0 && <div className="space-y-2">{socialProfiles.map((profile, index) => <div key={`${profile.platform}-${profile.handle || index}`} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 text-[12px]"><div className="flex items-center justify-between gap-2 flex-wrap"><span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] capitalize">{profile.platform} {profile.handle ? `· ${profile.handle}` : ''}</span><span className="capitalize text-[#5C7690] dark:text-[#79c0ff]">{humanize(profile.identityStatus || 'unverified')} · {profile.identityConfidence ?? 0}% match</span></div><div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[#58524A] dark:text-[#c9d1d9]"><span>Source: <strong>{profile.dataSource === 'lobstr' ? 'Lobstr.io' : profile.dataSource}</strong></span>{profile.followerCount != null && <span>Followers: <strong>{Number(profile.followerCount).toLocaleString()}</strong></span>}{profile.linkedWebsiteOrContact && <a href={profile.linkedWebsiteOrContact} target="_blank" rel="noreferrer" className="text-[#5C7690] dark:text-[#79c0ff] hover:underline">Profile/site link</a>}</div>{profile.identityEvidence?.length ? <p className="mt-1.5 text-[#736B60] dark:text-[#8b949e]">{profile.identityEvidence.join(' ')}</p> : null}</div>)}</div>}
+                {socialLinks.length
+                  ? <div className="space-y-1.5 text-[12px]">{socialLinks.map((link) => <a key={link.url} href={link.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-[#5C7690] dark:text-[#79c0ff] hover:underline break-all"><ExternalLink className="h-3 w-3 shrink-0" /><strong>{channelLabel(link.platform)}</strong> {link.url}</a>)}</div>
+                  : <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">None were found.</p>}
               </div>
 
               {/* Canonical Truth Claims */}

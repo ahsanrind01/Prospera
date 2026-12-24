@@ -3,12 +3,12 @@ import { dataFile } from '../core/dataFile';
 import { logger } from '../core/logger';
 
 const budgetFile = () => dataFile('apify_budget.json');
-const ACCOUNT_NAMES = Array.from({ length: 20 }, (_, index) => 'name' + (index + 1)) as string[];
 const RESERVATION_TTL_MS = 2 * 60 * 60 * 1000;
 
-export type ApifyBudgetBucket = 'maps_discovery' | 'review_monitoring';
+/** What the money is for: finding businesses, reading their reviews, reading new reviews of saved leads. */
+export type ApifyBudgetBucket = 'maps_discovery' | 'lead_reviews' | 'review_monitoring';
 
-export const ALL_APIFY_BUCKETS: ApifyBudgetBucket[] = ['maps_discovery', 'review_monitoring'];
+export const ALL_APIFY_BUCKETS: ApifyBudgetBucket[] = ['maps_discovery', 'lead_reviews', 'review_monitoring'];
 
 type AccountUsage = { used: number; reserved: number };
 type BucketUsage = { used: number; reserved: number };
@@ -35,24 +35,18 @@ function monthKey(): string {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
-function usableToken(value: string | undefined): boolean {
-  return Boolean(value && value.trim() && !/^YOUR_|^MY_|^your_|^my_/i.test(value.trim()));
+/** The accounts with a token, in the order in which they are used. The plain APIFY_API_TOKEN is the first account. */
+export function getApifyAccountTokens(): Array<{ name: string; token: string }> {
+  const read = (key: string) => {
+    const token = process.env[key]?.trim() || '';
+    return /^(?:YOUR|MY)_/i.test(token) ? '' : token;
+  };
+  return Array.from({ length: 20 }, (_, index) => `name${index + 1}`)
+    .map((name) => ({ name, token: read(`APIFY_${name.toUpperCase()}_API_TOKEN`) || (name === 'name1' ? read('APIFY_API_TOKEN') || read('APIFY_TOKEN') : '') }))
+    .filter((account) => account.token);
 }
 
-function configuredAccountNames(): string[] {
-  const configured = ACCOUNT_NAMES.filter((name) => usableToken(process.env[`APIFY_${name.toUpperCase()}_API_TOKEN`])).map(String);
-  if (usableToken(process.env.APIFY_API_TOKEN) || usableToken(process.env.APIFY_TOKEN)) {
-    if (!configured.includes('name1')) configured.unshift('name1');
-  }
-
-  // Only live credentials define the failover chain. Historical ledger rows
-  // must not turn an old/deleted account into a configured account in the UI.
-  if (configured.length > 0) return configured;
-  if (process.env.NODE_ENV === 'test' || process.env.APIFY_USE_MOCKS === 'true') {
-    return ['name1', 'name2'];
-  }
-  return [];
-}
+const configuredAccountNames = () => getApifyAccountTokens().map((account) => account.name);
 
 function accountCap(account: string): number {
   const override = Number(process.env[`APIFY_${account.toUpperCase()}_MONTHLY_BUDGET_USD`]);
@@ -62,18 +56,15 @@ function accountCap(account: string): number {
 }
 
 export function getBucketMonthlyCap(bucket: ApifyBudgetBucket): number {
-  const envMap: Record<ApifyBudgetBucket, string> = {
-    maps_discovery: 'APIFY_MAPS_DISCOVERY_MONTHLY_BUDGET_USD',
-    review_monitoring: 'APIFY_REVIEW_MONITORING_MONTHLY_BUDGET_USD',
-  };
-  const defaultCaps: Record<ApifyBudgetBucket, number> = {
-    maps_discovery: 20,
-    // Re-checks of old leads must not use up what new searches need.
-    review_monitoring: 1,
-  };
-  const override = Number(process.env[envMap[bucket]]);
-  if (Number.isFinite(override) && override > 0) return override;
-  return defaultCaps[bucket];
+  const [setting, share] = ({
+    // Businesses are cheap to find elsewhere. Their reviews are what this money is needed for.
+    maps_discovery: ['APIFY_MAPS_DISCOVERY_MONTHLY_BUDGET_USD', getMonthlyBudgetCap() / 2],
+    lead_reviews: ['APIFY_LEAD_REVIEWS_MONTHLY_BUDGET_USD', getMonthlyBudgetCap()],
+    // Checking old leads again must not use up what new ones need.
+    review_monitoring: ['APIFY_REVIEW_MONITORING_MONTHLY_BUDGET_USD', 1],
+  } as const)[bucket];
+  const override = Number(process.env[setting]);
+  return override > 0 ? override : share;
 }
 
 function readRaw(): Record<string, any> {
@@ -266,28 +257,6 @@ export function getReservedSpend(account?: string): number {
   return Number(getAccountBudgetSnapshot().accounts.filter((item) => !account || item.account === account).reduce((sum, item) => sum + item.reserved, 0).toFixed(6));
 }
 
-export function hasAccountBudgetRemaining(account: string, amountUsd: number, bucket?: ApifyBudgetBucket): boolean {
-  const entry = getAccountBudgetSnapshot().accounts.find((item) => item.account === account);
-  // Unattributed legacy spend is accounted for once by the aggregate cap. It
-  // must not be charged against every account, otherwise failover decisions
-  // disagree with the per-account figures shown in the dashboard.
-  if (!entry || amountUsd <= 0 || entry.used + entry.reserved + amountUsd > entry.cap) {
-    return false;
-  }
-  if (bucket && !hasBucketBudgetRemaining(bucket, amountUsd)) {
-    return false;
-  }
-  return true;
-}
-
-export function hasBucketBudgetRemaining(bucket: ApifyBudgetBucket, amountUsd: number): boolean {
-  if (amountUsd <= 0) return true;
-  const snapshot = getBucketBudgetSnapshot();
-  const entry = snapshot.find((b) => b.bucket === bucket);
-  if (!entry) return false;
-  return entry.used + entry.reserved + amountUsd <= entry.cap;
-}
-
 /** Reserve against one named account and optionally a specific budget bucket. */
 export function tryReserve(account: string, amountUsd: number, bucket?: ApifyBudgetBucket): string | null {
   if (!configuredAccountNames().includes(account) || amountUsd <= 0) return null;
@@ -369,55 +338,19 @@ export function settleReservation(reservationId: string | null, actualAmountUsd 
   });
 }
 
-/** Compatibility path for optional legacy callers; unattributed spend is visible. */
-export function recordSpend(amountUsd: number, account?: string, bucket?: ApifyBudgetBucket): void {
-  if (amountUsd <= 0) return;
-  if (account) {
-    withLedgerLock((_data, month) => {
-      const usage = usageFor(month, account);
-      usage.used = Number((usage.used + amountUsd).toFixed(6));
-      month.accounts[account] = usage;
+/** List price of one row on the free plan, in dollars. */
+const PRICE_USD = { place: 0.004, review: 0.0006 };
 
-      if (bucket && month.buckets?.[bucket]) {
-        const bUsage = month.buckets[bucket]!;
-        bUsage.used = Number((bUsage.used + amountUsd).toFixed(6));
-        month.buckets[bucket] = bUsage;
-      }
-    });
-    logger.info({ account, bucket, amountUsd }, '[ApifyBudgetTracker] Recorded direct account-attributed spend');
-    return;
-  }
-  withLedgerLock((_data, month) => {
-    month.unattributed = Number(((month.unattributed || 0) + amountUsd).toFixed(6));
-  });
-  logger.warn({ amountUsd }, '[ApifyBudgetTracker] Recorded unattributed spend; caller should provide account');
-}
-
-/** Conservative actor-specific cost estimation */
-export function estimateActorCost(actorType: 'maps' | 'reviews', count: number): number {
-  const safeCount = Math.max(1, count || 1);
-  switch (actorType) {
-    case 'maps':
-      return Number((safeCount * 0.005).toFixed(4));
-    case 'reviews':
-      return Number((safeCount * 0.0006).toFixed(6));
-    default:
-      return Number((safeCount * 0.005).toFixed(4));
-  }
-}
+export const estimateActorCost = (row: keyof typeof PRICE_USD, count: number) => Number((Math.max(1, count) * PRICE_USD[row]).toFixed(6));
 
 /** Legacy backwards-compatible estimateCost wrapper */
 export function estimateCost(maxResults: number): number {
-  return estimateActorCost('maps', maxResults);
+  return estimateActorCost('place', maxResults);
 }
 
 export function getMonthlyBudgetCap(): number {
   const explicit = Number(process.env.APIFY_MONTHLY_BUDGET_USD);
   return Number.isFinite(explicit) && explicit > 0 ? explicit : configuredAccountNames().reduce((sum, account) => sum + accountCap(account), 0);
-}
-
-export function hasBudgetRemaining(estimatedCostUsd = 0): boolean {
-  return getCurrentMonthSpend() + estimatedCostUsd <= getMonthlyBudgetCap();
 }
 
 export function getBudgetSnapshot() {
@@ -454,17 +387,11 @@ export function getBudgetSnapshot() {
   };
 }
 
-export const hasbudgetRemaining = hasBudgetRemaining;
 export const apifyBudgetTracker = {
   getCurrentMonthSpend,
-  recordSpend,
   estimateCost,
   estimateActorCost,
-  hasBudgetRemaining,
-  hasbudgetRemaining,
   tryReserve,
-  hasAccountBudgetRemaining,
-  hasBucketBudgetRemaining,
   getReservedSpend,
   getMonthlyBudgetCap,
   getBucketMonthlyCap,

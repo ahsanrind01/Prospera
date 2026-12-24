@@ -14,7 +14,6 @@ import { testProofAndDemo } from './proofAndDemo.test';
 import { testReviewsAndCampaigns } from './reviewsAndCampaigns.test';
 import { testCalibration } from './calibration.test';
 import { testApifyBudget } from './apifyBudget.test';
-import { testApifyContactEmail } from './apifyContactEmail.test';
 import { testComprehensiveSpecPhases } from './comprehensiveSpecPhases.test';
 import { testInquiryPathAudit } from './inquiryPathAudit.test';
 import { testMissedInquiryEvidence } from './missedInquiryEvidence.test';
@@ -22,7 +21,9 @@ import { testStructuralInquiryLoss } from './structuralInquiryLoss.test';
 import { testPainDetectionUpgrades } from './painDetectionUpgrades.test';
 import { testServiceStatus } from './serviceStatus.test';
 import { testProviderCalls } from './providerCalls.test';
-import { testSearchChain } from './searchChain.test';
+import { testWebSearch } from './webSearch.test';
+import { testPlaceSearch } from './placeSearch.test';
+import { testFoundBusinesses } from './foundBusinesses.test';
 import { testModelQuota } from './modelQuota.test';
 import { testReviewComplaints } from './reviewComplaints.test';
 import { testSiteFacts } from './siteFacts.test';
@@ -52,10 +53,11 @@ async function runAllTests() {
 
   const testSuites = [
     { name: 'AI Model Quota & Fallback Chain', fn: testModelQuota },
-    { name: 'Best-First Web Search', fn: testSearchChain },
+    { name: 'Best-First Web Search', fn: testWebSearch },
+    { name: 'Finding Businesses On Google Maps', fn: testPlaceSearch },
+    { name: 'Keeping Every Found Business', fn: testFoundBusinesses },
     { name: 'Provider Requests', fn: testProviderCalls },
     { name: 'Apify Budget Per Account And Purpose', fn: testApifyBudget },
-    { name: 'Email Published On The Google Listing', fn: testApifyContactEmail },
     { name: 'Service Status & Measured Facts', fn: testServiceStatus },
     { name: 'Real Complaints In Reviews', fn: testReviewComplaints },
     { name: 'Facts Read From Website Text', fn: testSiteFacts },

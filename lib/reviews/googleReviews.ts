@@ -48,24 +48,27 @@ function applyPlace(lead: RawLeadData, row: Record<string, unknown>): void {
   else if (row.permanentlyClosed === false && row.temporarilyClosed === false) lead.businessStatus = 'OPERATIONAL';
 }
 
-/** Adds the reviews to the leads themselves. Returns how many reviews are new. */
+/** With a rating of 5.0 there is no bad review among the first 60: one alone would pull the average under 4.95. */
+const hasOnlyTopReviews = (lead: RawLeadData) => (lead.rating || 0) >= 4.95 && (lead.userRatingsTotal || 0) < 60;
+
+/** Adds the reviews to the leads themselves. Returns how many reviews are new, and what they cost. */
 export async function addGoogleReviews(
   leads: RawLeadData[],
   sample: ReviewSample,
-  options: { since?: string; localRunId?: string; shouldCancel?: () => Promise<boolean>; onProgress?: (message: string, data?: Record<string, unknown>) => void } = {},
-): Promise<number> {
+  options: { since?: string; shouldCancel?: () => Promise<boolean>; onProgress?: (message: string, data?: Record<string, unknown>) => void } = {},
+): Promise<{ added: number; costUsd: number }> {
   const byPlace = new Map(leads
-    .filter((lead) => PLACE_ID.test(lead.placeId || '') && lead.userRatingsTotal !== 0)
+    .filter((lead) => PLACE_ID.test(lead.placeId || '') && lead.userRatingsTotal !== 0 && !(sample === 'lowest' && hasOnlyTopReviews(lead)))
     .map((lead) => [lead.placeId, lead]));
-  if (!byPlace.size) return 0;
+  if (!byPlace.size) return { added: 0, costUsd: 0 };
 
-  const { results } = await runGoogleReviews([...byPlace.keys()], {
+  const { rows, costUsd } = await runGoogleReviews([...byPlace.keys()], {
     ...options, maxReviews: REVIEWS_EACH[sample], sort: sample === 'lowest' ? 'lowestRanking' : 'newest',
   });
   const lastCheckedAt = new Date().toISOString();
   for (const lead of byPlace.values()) lead.reviewMonitoring = { sample, lastCheckedAt, newReviews: 0 };
   let added = 0;
-  for (const row of results) {
+  for (const row of rows) {
     const lead = byPlace.get(words(row.inputPlaceId)) || byPlace.get(words(row.placeId));
     if (!lead) continue;
     applyPlace(lead, row);
@@ -76,5 +79,5 @@ export async function addGoogleReviews(
     lead.reviewMonitoring!.newReviews++;
     added++;
   }
-  return added;
+  return { added, costUsd };
 }

@@ -1,29 +1,18 @@
 import fs from 'node:fs';
 import { chromium } from 'playwright';
-import { getApifyAccountTokens } from '../budget/apifyClient';
+import { getApifyAccountTokens, getBucketBudgetSnapshot, getBudgetSnapshot as getApifyMoney } from '../budget/apifyBudgetTracker';
 import { getProviderBudgetSnapshot, isProviderConfigured, MeteredProvider } from '../budget/providerBudgetTracker';
 import { getProviderCircuitSnapshot, GuardedProvider } from '../budget/providerCircuitBreaker';
 import { limitsForModel, modelQuota } from '../core/modelQuota';
+import { configuredSender, publicBaseUrl } from '../leadEngine/sender';
 import { configuredKey, getModelChain, ModelTier } from '../models';
+import { companiesHouseKey } from '../../server/services/externalSources/companiesHouse';
 
 export type ServiceState = 'ready' | 'paused' | 'used_up' | 'not_set' | 'not_installed';
 export interface ServiceStep { name: string; state: ServiceState; detail: string | null }
 export interface ServiceGroup { job: string; steps: ServiceStep[] }
 
-const TIERS: Array<[ModelTier, string]> = [['SMART', 'Scoring leads'], ['CHEAP', 'Reading and sorting'], ['WRITER', 'Writing drafts']];
-
-/**
- * When every AI model a lead needs is out until much later, the time the first
- * one comes back; otherwise null. Short per-minute waits do not count.
- */
-export function aiUnavailableUntil(): string | null {
-  if (!configuredKey(process.env.GEMINI_API_KEY)) return null;
-  const models = modelQuota.status(getModelChain('SMART').map((choice) => choice.model));
-  const soon = Date.now() + 10 * 60_000;
-  const returns = models.map((row) => (row.state === 'ready' || !row.readyAt ? 0 : Date.parse(row.readyAt)));
-  if (returns.some((at) => at < soon)) return null;
-  return new Date(Math.min(...returns)).toISOString();
-}
+const TIERS: Array<[ModelTier, string]> = [['WRITER', 'Writing drafts'], ['CHEAP', 'Sorting replies']];
 
 /** Playwright ships without its browser; without the download no page can be opened. */
 function localBrowserInstalled(): boolean {
@@ -60,33 +49,50 @@ export function getServiceStatus(): { services: ServiceGroup[]; warnings: string
 
   const browser: ServiceStep = localBrowserInstalled() ? { name: 'Built-in browser', state: 'ready', detail: 'free' } : { name: 'Built-in browser', state: 'not_installed', detail: null };
 
+  /** The free Apify credit is shared by its jobs. A job can also have a limit of its own. */
+  const apify = (name: string, bucket: 'maps_discovery' | 'lead_reviews'): ServiceStep => {
+    if (!getApifyAccountTokens().length) return { name, state: 'not_set', detail: null };
+    const money = getApifyMoney();
+    const left = Math.min(money.remaining, getBucketBudgetSnapshot().find((row) => row.bucket === bucket)!.remaining);
+    return { name, state: left > 0 ? 'ready' : 'used_up', detail: `$${money.used.toFixed(2)} of $${money.cap.toFixed(2)} this month` };
+  };
+
   const services: ServiceGroup[] = [
-    ...aiGroups,
-    { job: 'Finding businesses', steps: [{ name: 'Apify Google Maps', state: getApifyAccountTokens().length ? 'ready' : 'not_set', detail: null }, step('Tavily', 'tavily'), step('Firecrawl', 'firecrawl'), step('SerpAPI', 'serpapi'), step('DuckDuckGo', 'duckduckgo')] },
-    { job: 'Looking up one business', steps: [step('SerpAPI', 'serpapi'), step('Firecrawl', 'firecrawl'), step('Tavily', 'tavily'), step('DuckDuckGo', 'duckduckgo')] },
+    { job: 'Finding businesses', steps: [step('SerpAPI (Google Maps)', 'serpapi'), apify('Apify Google Maps', 'maps_discovery')] },
+    { job: 'Reading their reviews', steps: [apify('Apify Google reviews', 'lead_reviews')] },
     { job: 'Reading a website', steps: [browser, { name: 'Plain request', state: 'ready', detail: 'free' }, step('Firecrawl', 'firecrawl')] },
+    { job: 'Looking up one business', steps: [step('Tavily', 'tavily'), step('Firecrawl', 'firecrawl'), step('SerpAPI', 'serpapi'), step('DuckDuckGo', 'duckduckgo')] },
     { job: 'Finding an email', steps: [{ name: 'Their website', state: 'ready', detail: 'free' }, { name: 'Web search', state: 'ready', detail: 'one search per lead' }, step('Hunter', 'hunter')] },
     { job: 'Checking an email', steps: [{ name: 'Mail server test', state: 'ready', detail: 'free' }, step('QuickEmailVerification', 'quickemailverification'), step('ZeroBounce', 'zerobounce')] },
     { job: 'Checking a phone number', steps: [{ name: 'Built-in number plan', state: 'ready', detail: 'free' }] },
+    { job: 'Company and director (UK)', steps: [companiesHouseKey() ? { name: 'Companies House', state: 'ready', detail: 'free' } : { name: 'Companies House', state: 'not_set', detail: null }] },
     { job: 'Website speed', steps: [step('Google PageSpeed', 'pagespeed')] },
     { job: 'Open or closed', steps: [step('Google Places', 'places')] },
+    ...aiGroups,
   ];
 
   const warnings: string[] = [];
   if (!localBrowserInstalled()) {
     warnings.push('The built-in browser is not installed, so forms are not tried out and websites that need a browser are not read. On the server, run: npx playwright install chromium');
   }
-  const smart = process.env.MODEL_SMART?.trim();
-  if (smart && limitsForModel(smart).rpd <= 50) {
-    warnings.push(`MODEL_SMART is set to ${smart}, which allows about ${limitsForModel(smart).rpd} requests a day. Scoring will switch models after a few leads, so scores will not be comparable. Remove MODEL_SMART from .env.`);
+  if (!isProviderConfigured('serpapi') && !getApifyAccountTokens().length) {
+    warnings.push('No service can search Google Maps yet, so no business can be found. Add SERPAPI_KEY (250 free searches every month) or APIFY_API_TOKEN ($5 free every month) to .env.');
+  } else if (!getApifyAccountTokens().length) {
+    warnings.push('Reviews cannot be read without APIFY_API_TOKEN. A review that says "nobody answered" is the best reason to write to a business.');
+  }
+  if (configuredSender().mode === 'not_configured') {
+    warnings.push('Your name is missing, so no message can be approved. Set OUTREACH_SENDER_MODE and OUTREACH_PERSONAL_NAME or OUTREACH_AGENCY_NAME in .env.');
+  }
+  if (!process.env.OUTREACH_POSTAL_ADDRESS?.trim()) {
+    warnings.push('Your postal address is missing. US law asks for one in every commercial email. Set OUTREACH_POSTAL_ADDRESS in .env.');
+  }
+  if (publicBaseUrl()) {
+    warnings.push('This app has no login. Its address in PUBLIC_BASE_URL is public, so anybody who finds it can read and change your leads. Put a password in front of it at your host.');
   }
   const rpmCeiling = Number(process.env.GEMINI_RPM_LIMIT);
   const volumeRpm = limitsForModel(getModelChain('CHEAP')[0].model).rpm;
   if (rpmCeiling > 0 && rpmCeiling <= volumeRpm) {
     warnings.push(`GEMINI_RPM_LIMIT=${rpmCeiling} slows every model down. Each model now has its own limit, so this line can be removed from .env.`);
-  }
-  if (configuredKey(process.env.LOBSTR_API_KEY) && !Object.keys(process.env).some((key) => /^LOBSTR_\w+_SQUID_ID$/.test(key) && process.env[key]?.trim())) {
-    warnings.push('LOBSTR_API_KEY is set, but no LOBSTR_…_SQUID_ID is, so Lobstr never runs.');
   }
   return { services, warnings };
 }

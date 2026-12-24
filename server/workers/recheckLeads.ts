@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { logger } from '../../lib/core/logger';
 import { nextCheckAt } from '../../lib/leadEngine/nextCheck';
 import { addGoogleReviews } from '../../lib/reviews/googleReviews';
@@ -45,7 +46,10 @@ export async function recheckLeads(leads: LeadRecord[]): Promise<RecheckResult> 
   // One purchase for all of them, and only of reviews that are newer than the last check.
   const lastChecks = leads.map((lead) => Date.parse(lead.signalHarvest?.harvestedAt || lead.createdAt));
   await addGoogleReviews(batch.map(({ raw }) => raw), 'newest', { since: new Date(Math.min(...lastChecks)).toISOString().slice(0, 10) })
-    .then((added) => { result.newReviews = added; })
+    .then(async ({ added, costUsd }) => {
+      result.newReviews = added;
+      if (costUsd > 0) await db.recordCost({ id: randomUUID(), stage: 'enrichment', provider: 'apify', amountUsd: costUsd, units: added, metadata: { what: 'New Google reviews of saved leads' }, createdAt: new Date().toISOString() });
+    })
     .catch((error: any) => { result.errors.push(`New reviews could not be read: ${error?.message || error}`); });
 
   for (const { lead, raw } of batch) {

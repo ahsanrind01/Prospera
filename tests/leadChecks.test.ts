@@ -53,7 +53,7 @@ export async function testLeadChecks() {
     { placeId: 'ChIJ' + 'd'.repeat(23), reviewId: 'x', text: 'A business that nobody asked for.', stars: 1 },
   ];
   await withReviewRows(() => rows, async (asked) => {
-    assert.equal(await addGoogleReviews([first, second, ...skipped], 'lowest'), 2);
+    assert.equal((await addGoogleReviews([first, second, ...skipped], 'lowest')).added, 2);
     assert.deepEqual(asked[0].placeIds, [PLACE, OTHER_PLACE], 'only places that the provider knows, and none without reviews');
     assert.deepEqual([asked[0].reviewsSort, asked[0].maxReviews, asked[0].personalData], ['lowestRanking', 10, false]);
     assert.deepEqual(first.publicReviewSnippets!.map((review) => review.reviewId), ['new', 'known']);

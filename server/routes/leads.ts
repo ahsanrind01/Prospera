@@ -7,7 +7,6 @@ import { logger } from '../../lib/core/logger';
 import { analyzeReviewIntelligence } from '../services/reviews/reviewIntelligence';
 import { assessClaimCorroboration } from '../../lib/leadEngine/leadTruth';
 import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
-import { normalizeName } from '../../lib/leadEngine/dedupe';
 import { continueLead, withBusiness } from '../../orchestrator/leadProcessor';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
 import { requireAdminAuth } from '../middleware/auth';
@@ -27,16 +26,6 @@ function ensureReviewIntelligence(lead: LeadRecord): LeadRecord {
     ? { ...lead, enrichment: { ...(lead.enrichment as EnrichmentOutput), reviewIntelligence } }
     : lead;
 }
-
-leadsRouter.post('/lead-identities/:id/resolve', requireAdminAuth, async (req: Request, res: Response) => {
-  const { resolution, reason } = req.body || {};
-  if (!['confirmed_duplicate', 'confirmed_distinct'].includes(resolution)) {
-    return res.status(400).json({ error: 'resolution must be confirmed_duplicate or confirmed_distinct' });
-  }
-  const identity = await db.resolveLeadIdentity(req.params.id, resolution, typeof reason === 'string' ? reason.slice(0, 500) : undefined);
-  if (!identity) return res.status(404).json({ error: 'Lead identity not found' });
-  res.json(identity);
-});
 
 /** Leads explicitly sent by an operator to the prospect review queue. */
 leadsRouter.get('/leads/review-queue', requireAdminAuth, async (_req: Request, res: Response) => {
@@ -174,25 +163,16 @@ leadsRouter.get('/leads/:id/review-packet', requireAdminAuth, async (req: Reques
   const lead = storedLead ? ensureReviewIntelligence(storedLead) : null;
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
-  const leadIdentity = lead.placeId ? await db.getLeadIdentityByPlaceId(lead.placeId) : null;
-  const [truthClaims, statusTransitions, humanReviews, traceEvents, outreachAttempts, temporalTriggers, identities, leadCosts] = await Promise.all([
+  const [truthClaims, statusTransitions, humanReviews, traceEvents, outreachAttempts, temporalTriggers, leadCosts] = await Promise.all([
     db.listTruthClaims(lead.id),
     db.listStatusTransitions(),
     db.listHumanReviews(),
     db.listEventsForLead(lead.id, 250),
     db.listOutreachAttemptsForLead(lead.id),
-    db.listTemporalTriggers(lead.id, leadIdentity?.id || undefined),
-    db.listLeadIdentities(),
+    db.listTemporalTriggers(lead.id),
     db.listCosts(),
   ]);
 
-  const normalizedNameStr = normalizeName(lead.raw.name);
-  const normalizedCity = (lead.raw.city || '').trim().toLowerCase();
-  const placeId = lead.raw.placeId || lead.placeId;
-  const identityCandidates = identities.filter((identity) =>
-    (placeId && (identity.firstSeenPlaceId === placeId || identity.allKnownPlaceIds.includes(placeId))) ||
-    (identity.normalizedName === normalizedNameStr && identity.city.trim().toLowerCase() === normalizedCity)
-  );
   const phone = normalizeOutreachContact(lead.raw.phone, 'whatsapp');
   const email = normalizeOutreachContact(lead.enrichment?.detectedEmail, 'email');
   const [whatsappControl, emailControl] = await Promise.all([
@@ -233,7 +213,6 @@ leadsRouter.get('/leads/:id/review-packet', requireAdminAuth, async (req: Reques
     truthClaims,
     claimValidation,
     claimSummary,
-    identityCandidates,
     statusTransitions: statusTransitions.filter((transition) => transition.leadId === lead.id),
     humanReviews: humanReviews.filter((review) => review.leadId === lead.id),
     traceEvents,
@@ -245,15 +224,6 @@ leadsRouter.get('/leads/:id/review-packet', requireAdminAuth, async (req: Reques
     outreachControls: { whatsapp: whatsappControl, email: emailControl },
     temporal: { triggers: temporalTriggers },
     reviewChecks: {
-      identity: lead.raw.identityReconciliation || null,
-      geography: lead.raw.geographyStatus || 'unknown',
-      category: lead.raw.categoryMatchStatus || 'unknown',
-      eligibility: {
-        status: lead.raw.commercialEligibility || 'unknown',
-        confidence: lead.raw.eligibilityConfidence ?? null,
-        reasons: lead.raw.eligibilityReasons || [],
-        evidence: lead.raw.eligibilityEvidence || [],
-      },
       contact: {
         phoneObserved: Boolean(lead.raw.phone),
         phoneNormalized: lead.raw.contactVerification?.phoneNormalized || phone,

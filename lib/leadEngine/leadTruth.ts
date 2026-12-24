@@ -89,7 +89,7 @@ export function buildLeadTruthClaims(leadId: string, raw: RawLeadData, enrichmen
   const primarySource = sourceKind(raw);
   const observation = primaryObservation(raw);
   const directoryUrl = observation?.sourceUrl || raw.googleMapsUrl || null;
-  const sourceLocator = observation ? `apify:${observation.runId || 'no-run'}:${observation.datasetId || 'no-dataset'}:${observation.datasetItemId || 'no-item'}` : null;
+  const sourceLocator = observation ? [observation.provider || 'unknown', observation.runId, observation.datasetId, observation.datasetItemId].filter(Boolean).join(':') : null;
   const add = (input: Omit<Parameters<typeof makeTruthClaim>[0], 'leadId' | 'observedAt'>) => claims.push(makeTruthClaim({ ...input, leadId, observedAt }));
 
   add({ domain: 'identity', predicate: 'business_name', value: raw.name, sourceKind: primarySource, sourceUrl: directoryUrl, locator: sourceLocator, observation: `Business name observed as "${raw.name}".`, confidence: { level: 'high', score: 0.99 } });

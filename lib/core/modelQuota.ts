@@ -111,8 +111,6 @@ export type Reservation = { ok: true; reason?: undefined; retryAtMs?: undefined 
 interface ReserveOptions {
   /** Longest acceptable wait for a per-minute slot before giving up on this model. */
   maxWaitMs?: number;
-  /** Portion of the daily allowance this caller may use (keeps some for scoring). */
-  dailyShare?: number;
   onWait?: (waitMs: number) => void;
 }
 
@@ -184,8 +182,7 @@ export class ModelQuotaManager {
     while (true) {
       this.rollDay();
       const now = this.now();
-      const allowance = Number.isFinite(limits.rpd) ? Math.floor(limits.rpd * (options.dailyShare ?? 1)) : Infinity;
-      if ((this.state.counts[model] || 0) >= allowance) return { ok: false, reason: 'daily', retryAtMs: nextPacificMidnight(now) };
+      if ((this.state.counts[model] || 0) >= limits.rpd) return { ok: false, reason: 'daily', retryAtMs: nextPacificMidnight(now) };
 
       const block = this.state.blocks[model];
       let readyAt = now;

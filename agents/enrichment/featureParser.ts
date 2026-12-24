@@ -4,15 +4,16 @@ import {
 import { emailBelongsToBusiness, isOnBusinessDomain, isPlausibleBusinessEmail, rankBusinessEmails } from '../../lib/leadEngine/emailSanity';
 import { findPhones, normalizeE164Phone } from '../../lib/leadEngine/phone';
 import { extractWhatsAppLinksFromHtml } from '../../server/services/outreach/whatsappNormalization';
-import { isLinkHubUrl, expandLinkHub } from '../socialEnrichment/lib/linkHubExpander';
 import { fetchPublicPage, fetchWithHeadlessBrowser, shouldRenderWithHeadlessBrowser } from './crawler';
 import { extractJsonLdData } from './lib/jsonLdParser';
+import { readLinkPage } from './lib/linkPage';
 import {
-  absolutePageUrl, detectSiteTools, embeddedToolFor, findBookingLinks, findCompanyNumber, findOwnerName, hasBookingButton, hasKnownFormTool,
-  isHiring, promisesEmergencyService, readAdTags, readTagManagerContainer,
+  absolutePageUrl, detectSiteTools, findBookingLinks, findCompanyNumber, findOwnerName, hasBookingButton, hasKnownFormTool,
+  isHiring, promisesEmergencyService, readAdTags, readTagManagerContainer, toolBehind,
 } from './lib/siteFacts';
 import { readStreets } from './lib/siteIdentity';
 import { sanitizeUntrustedText } from './lib/untrustedContent';
+import { isLinkHubUrl } from './lib/websiteUrl';
 import { ScrapedSignals } from './types';
 
 function decodeHtmlEntities(value: string): string {
@@ -98,7 +99,7 @@ export function extractEmbeddedWidgets(html: string, sourceUrl: string): Embedde
   const widgets = new Map<string, EmbeddedFormWidget>();
   for (const [, raw] of html.matchAll(/(?:<iframe\b[^>]*?\bsrc|\bdata-url)=["']([^"']+)["']/gi)) {
     const url = absolutePageUrl(raw, sourceUrl);
-    const tool = url ? embeddedToolFor(url) : null;
+    const tool = url ? toolBehind(url, ['form', 'booking']) : null;
     if (url && tool) widgets.set(url, { provider: tool.name, kind: tool.kind, url, sourceUrl });
   }
   return [...widgets.values()];
@@ -341,7 +342,7 @@ export async function parseFeaturesAndSignals(
   }
   const whatsapp = extractWhatsAppLinksFromHtml(siteHtml);
   const linkHubUrl = [...siteHtml.matchAll(/href=["']([^"']+)["']/gi)].map((match) => match[1]).find(isLinkHubUrl);
-  const linkHub = linkHubUrl ? await expandLinkHub(linkHubUrl, pageUrl) : null;
+  const linkHub = linkHubUrl ? await readLinkPage(linkHubUrl, pageUrl) : null;
   for (const social of linkHub?.socialLinks || []) {
     const label = social.platform === 'x' ? 'X' : social.platform.charAt(0).toUpperCase() + social.platform.slice(1);
     if (!socialLinks.some((known) => known.platform === social.platform)) socialLinks.push({ platform: social.platform, url: social.url, label });

@@ -58,18 +58,17 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
       complaintBreakerThreshold: 0.001,
       funnelCapacity: {
         discovered: allLeads.length,
-        eligible: allLeads.filter((lead) => lead.raw.commercialEligibility === 'eligible').length,
+        good: allLeads.filter(isGoodLead).length,
         verificationRequired: allLeads.filter((lead) => lead.status === 'verification_required').length,
         nurture: allLeads.filter((lead) => lead.status === 'nurture').length,
         outreachReady: allLeads.filter((lead) => ['awaiting_approval', 'approved', 'qualified_no_contact'].includes(lead.status)).length,
         manualChannelReady: allLeads.filter((lead) => lead.status === 'qualified_no_contact').length,
         minimumScore: DEFAULT_MIN_SCORE,
-        note: 'Counts are observed persisted leads, not a forecast. Email delivery is intentionally excluded from this view.',
       },
       dataNotes: {
-        sendsToday: 'Count of persisted non-failed outreach attempts created since local midnight.',
-        artifactViews48h: 'Sum of published demo view counters for demos viewed in the last 48 hours.',
-        deliverability: 'Not measured until signed delivery, bounce, and complaint events are persisted.',
+        sendsToday: 'Messages since midnight that did not fail.',
+        artifactViews48h: 'Views of the demos that somebody opened in the last 48 hours.',
+        deliverability: 'Not measured, because the app does not send the emails itself.',
       },
     });
   } catch (error: any) {
@@ -81,7 +80,7 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
 metricsRouter.get('/providers/health', requireAdminAuth, async (_req: Request, res: Response) => {
   try {
     const telemetry = await db.listAgentTelemetry();
-    res.json({ generatedAt: new Date().toISOString(), reliability: buildProviderReliabilityMetrics(telemetry), circuits: getProviderCircuitSnapshot(), ...getServiceStatus(), note: 'Telemetry-backed reliability is independent from budget usage. Providers without recorded attempts are omitted.' });
+    res.json({ generatedAt: new Date().toISOString(), reliability: buildProviderReliabilityMetrics(telemetry), circuits: getProviderCircuitSnapshot(), ...getServiceStatus() });
   } catch (error: any) {
     res.status(500).json({ error: error?.message || 'Provider health unavailable' });
   }
@@ -108,7 +107,6 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
     }
     const allLeads = await db.listLeads();
     const allRuns = await db.listRuns();
-    const allIdentities = await db.listLeadIdentities();
     const costEntries = await db.listCosts();
     const telemetryRecords = await db.listAgentTelemetry();
     const statusTransitions = await db.listStatusTransitions();
@@ -162,12 +160,6 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
     const verificationRequired = allLeads.filter((l) => l.status === 'verification_required').length;
     const scoredLeads = allLeads.filter((l) => typeof l.finalScore === 'number').length;
     const revenue = calculateRevenueMetrics(allLeads, funnel.stages.discovered);
-    const discoveredCandidates = allRuns.reduce((sum, run) => sum + (run.rawCandidatesDiscovered || 0), 0);
-    const duplicatesSkipped = allRuns.reduce((sum, run) => sum + (run.duplicatesSkipped || 0), 0);
-    const uncertainDuplicates = allRuns.reduce((sum, run) => sum + (run.uncertainDuplicates || 0), 0);
-    const resolvedDuplicateCases = allIdentities.filter((identity) => identity.duplicateResolution === 'confirmed_duplicate').length;
-    const resolvedDistinctCases = allIdentities.filter((identity) => identity.duplicateResolution === 'confirmed_distinct').length;
-
     const knownCostUsd = costEntries.reduce((sum, entry) => sum + entry.amountUsd, 0);
     const pricedTelemetry = telemetryRecords.filter((record) => typeof record.costUsd === 'number');
     const costCompleteness = telemetryRecords.length === 0
@@ -192,8 +184,8 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
       costPerWonDeal: costPer(won),
       costPerQualifiedSalesOpportunity: costPer(qualifiedLeads),
       note: costCompleteness === 'complete_for_recorded_work'
-        ? 'Calculated from recorded ledger and priced agent work.'
-        : 'Partial/unknown: unpriced provider work is excluded; do not treat these values as complete acquisition cost.',
+        ? 'From the costs that were recorded.'
+        : 'Only costs that were recorded. Work on free plans costs nothing and is not in here.',
     };
 
     const scores = allLeads.map((l) => l.finalScore).filter((s): s is number => typeof s === 'number');
@@ -208,8 +200,6 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
     const categoryMap: Record<string, { total: number; qualified: number; p1: number }> = {};
     const cityMap: Record<string, number> = {};
     const lostReasonsMap: Record<string, number> = {};
-    const sourceBreakdown: Record<string, { total: number; verifiedGeography: number; categoryMatched: number; multiSource: number }> = {};
-    const discoveryQueries: Record<string, number> = {};
 
     allLeads.forEach((l) => {
       const cat = l.raw.category || 'Other';
@@ -225,16 +215,6 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
         const r = l.salesOutcome.lostReason;
         lostReasonsMap[r] = (lostReasonsMap[r] || 0) + 1;
       }
-
-      const sources = l.raw.discoverySources || (l.raw.discoverySource ? [l.raw.discoverySource] : ['unknown']);
-      for (const source of sources) {
-        if (!sourceBreakdown[source]) sourceBreakdown[source] = { total: 0, verifiedGeography: 0, categoryMatched: 0, multiSource: 0 };
-        sourceBreakdown[source].total++;
-        if (l.raw.geographyStatus === 'verified') sourceBreakdown[source].verifiedGeography++;
-        if (l.raw.categoryMatchStatus === 'matched') sourceBreakdown[source].categoryMatched++;
-        if ((l.raw.sourceOverlapCount || sources.length) > 1) sourceBreakdown[source].multiSource++;
-      }
-      if (l.raw.discoveryQuery) discoveryQueries[l.raw.discoveryQuery] = (discoveryQueries[l.raw.discoveryQuery] || 0) + 1;
     });
 
     const topIndustries = Object.entries(categoryMap)
@@ -307,7 +287,6 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
         replyRate: measured.length ? Math.round(repliesForChannel / measured.length * 100) : null,
         meetingRate: measured.length ? Math.round(meetingsForChannel / measured.length * 100) : null,
         winRate: measured.length ? Math.round(wonForChannel / measured.length * 100) : null,
-        note: measured.length < 5 ? 'Insufficient non-simulated attempts for a reliable channel comparison.' : undefined,
       };
     });
     const channelSelections = channelNames.map((channel) => {
@@ -316,7 +295,7 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
     });
     res.json({
       generatedAt: new Date().toISOString(),
-      scope: 'All persisted leads and runs',
+      scope: 'All saved leads and searches',
       qualifiedDefinition: 'Hot and warm leads. Not counted: rejected, failed, put aside for later, or with an open question.',
       totalLeads,
       qualifiedLeads,
@@ -364,7 +343,6 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
         runMetrics,
         channelOutcomes,
         channelSelections,
-        note: 'Token and cost values are recorded usage only; null or absent provider usage is not estimated.',
       },
       avgScore,
       avgConfidence,
@@ -378,23 +356,8 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
       topIndustries,
       topCities,
       lostReasons: lostReasonsMap,
-      duplicateMetrics: {
-        discoveredCandidates,
-        duplicatesSkipped,
-        uncertainDuplicates,
-        duplicateRate: discoveredCandidates > 0 ? Math.round((duplicatesSkipped / discoveredCandidates) * 100) : null,
-        resolvedDuplicateCases,
-        resolvedDistinctCases,
-        falseMergeRate: null,
-        adjudicatedDistinctRate: resolvedDuplicateCases + resolvedDistinctCases > 0
-          ? Math.round((resolvedDistinctCases / (resolvedDuplicateCases + resolvedDistinctCases)) * 100)
-          : null,
-        note: 'False-merge rate requires linking an adjudicated confirmed_distinct case to a prior automatic merge. New uncertain cases are no longer auto-merged.',
-      },
       priorityCohorts,
       scoreBands,
-      sourceBreakdown,
-      discoveryQueries,
     });
   } catch (err: any) {
     logger.error({ err: err?.message || String(err) }, 'Failed to calculate sales metrics');
@@ -404,7 +367,7 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
 
 metricsRouter.get('/evaluation/rejection-feedback', requireAdminAuth, async (_req: Request, res: Response) => {
   const reviews = await db.listHumanReviews();
-  res.json({ generatedAt: new Date().toISOString(), feedback: summarizeRejectionFeedback(reviews), note: 'Use this reviewed feedback for golden-dataset labeling and rubric calibration; it is not silently injected into prompts.' });
+  res.json({ generatedAt: new Date().toISOString(), feedback: summarizeRejectionFeedback(reviews) });
 });
 
 metricsRouter.get('/evaluation/outcome-calibration', requireAdminAuth, async (_req: Request, res: Response) => {

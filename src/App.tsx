@@ -539,8 +539,7 @@ export default function App() {
 
   const activeRunProgress = useMemo(() => {
     if (!activeRunId) return undefined;
-    const runEvents = events.filter((event) => event.runId === activeRunId && event.agent === 'finder');
-    return runEvents[runEvents.length - 1]?.message;
+    return events.filter((event) => event.runId === activeRunId).at(-1)?.message;
   }, [activeRunId, events]);
 
   const activityRunId = workspaceRunId === 'all' ? undefined : workspaceRunId;
@@ -1197,6 +1196,7 @@ export default function App() {
             onOverrideScore={handleOverrideScore}
             onSaveDraft={handleSaveDraft}
             onSend={handleSendLead}
+            onLeadChanged={putLead}
             onUpdateOutcome={handleUpdateOutcome}
             leadsQueue={activeFilteredLeads}
             onNavigateLead={handleSelectLead}
@@ -1230,7 +1230,6 @@ export default function App() {
           onRefresh={fetchAllData}
           theme={theme}
           onToggleTheme={toggleTheme}
-          runs={runs}
           onOpenConsole={() => setSidebarTab('operator_console')}
           onOpenActivity={() => setIsActivityDrawerOpen(true)}
           onOpenLogs={() => handleOpenLogs()}

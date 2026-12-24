@@ -3,6 +3,7 @@ import { logger } from '../../lib/core/logger';
 import { HeadlessBrowserResult, ScrapedSignals } from './types';
 import { fetchPublicPage, fetchWithHeadlessBrowser, PublicPage, robotsAllowed, shouldRenderWithHeadlessBrowser } from './crawler';
 import { parseFeaturesAndSignals } from './featureParser';
+import { pageOwner } from './lib/websiteUrl';
 
 const websiteInspectionCache = new Map<string, { expiresAt: number; result: ScrapedSignals }>();
 const WEBSITE_CACHE_TTL_MS = Math.max(60_000, Number(process.env.WEBSITE_INSPECTION_CACHE_TTL_MS || 48 * 60 * 60 * 1000));
@@ -13,7 +14,7 @@ function websiteCacheKey(value: string | null): string | null {
   try {
     const url = new URL(value.startsWith('http') ? value : `https://${value}`);
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
-    return `${url.protocol}//${url.hostname.replace(/^www\./i, '').toLowerCase()}${pathname}`;
+    return `${url.protocol}//${url.hostname.toLowerCase()}${pathname}`;
   } catch {
     return null;
   }
@@ -64,7 +65,6 @@ function unreadSite(facts: Partial<ScrapedSignals> & Pick<ScrapedSignals, 'websi
   };
 }
 
-const FREE_SUBDOMAIN = /\.(?:wixsite\.com|wordpress\.com|weebly\.com|site123\.me|godaddysites\.com|mystrikingly\.com|carrd\.co|business\.site)(?:[/:]|$)/i;
 const LEGACY_HOSTING = /~|\.tripod\.com|geocities/i;
 /** The server says the page is gone or broken. 503 is left out: it is also how sites turn robots away. */
 const isDeadStatus = (status: number | undefined) => status === 404 || status === 410 || (status !== undefined && status >= 500 && status !== 503);
@@ -102,6 +102,13 @@ export async function inspectWebsiteUncached(
     });
   }
   if (/ENOTFOUND|ENODATA|not allowed|private or reserved/i.test(plainError)) {
+    // Some sites answer at "www." only. Without this, a healthy site would be called dead.
+    const bare = new URL(address);
+    if (/ENOTFOUND|ENODATA/i.test(plainError) && !bare.hostname.startsWith('www.')) {
+      bare.hostname = `www.${bare.hostname}`;
+      const withWww = await inspectWebsiteUncached(bare.toString(), render);
+      if (withWww.unreadReason !== 'gone') return withWww;
+    }
     return unreadSite({ websiteExistenceStatus: 'inaccessible', unreadReason: 'gone', rawTextSample: `The website address does not lead to a public server (${plainError}).` });
   }
 
@@ -112,7 +119,7 @@ export async function inspectWebsiteUncached(
   logger.debug({ address, plainStatus: plain?.status, plainError, plainIsComplete, renderedIsComplete }, '[Inspector] Website read');
 
   const read = (html: string, url: string, complete: boolean) => parseFeaturesAndSignals(
-    html, url, url.startsWith('https:'), FREE_SUBDOMAIN.test(url), LEGACY_HOSTING.test(url), 200, !complete,
+    html, url, url.startsWith('https:'), pageOwner(url) === 'free_builder', LEGACY_HOSTING.test(url), 200, !complete,
     {
       performanceTiming: rendered?.performanceTiming || (plain ? { responseMs: plain.responseMs, domContentLoadedMs: plain.responseMs, totalMs: plain.responseMs } : undefined),
       requestedUrls: rendered?.requestedUrls,

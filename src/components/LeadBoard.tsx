@@ -22,6 +22,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { LeadRecord, LeadStatus, RunRecord, SalesOutcomeStatus } from '../types';
+import { businessKeys } from '../../agents/finder/businessKeys';
 import { bestLeadsFirst } from '../../lib/leadEngine/leadOrder';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { LeadCard, isLeadSuppressed, leadPriority, leadScore } from './LeadCard';
@@ -198,7 +199,6 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   const [contactFilter, setContactFilter] = useState<'all' | 'checked' | 'unchecked'>('all');
   const [contactabilityFilter, setContactabilityFilter] = useState<string>('all');
   const [dispositionFilter, setDispositionFilter] = useState<string>('all');
-  const [eligibilityFilter, setEligibilityFilter] = useState<'all' | 'eligible' | 'needs_review' | 'excluded' | 'unknown'>('all');
   const [freshnessFilter, setFreshnessFilter] = useState<'all' | 'fresh_only' | 'stale_only'>('all');
   const [suppressionFilter, setSuppressionFilter] = useState<'all' | 'clear' | 'suppressed'>('all');
   const [newsOnly, setNewsOnly] = useState(false);
@@ -239,13 +239,12 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     setContactFilter('all');
     setContactabilityFilter('all');
     setDispositionFilter('all');
-    setEligibilityFilter('all');
     setFreshnessFilter('all');
     setSuppressionFilter('all');
     setNewsOnly(false);
   };
   const advancedFilterCount =
-    [confidenceFilter, contactFilter, eligibilityFilter, freshnessFilter, suppressionFilter].filter((value) => value !== 'all').length +
+    [confidenceFilter, contactFilter, freshnessFilter, suppressionFilter].filter((value) => value !== 'all').length +
     (newsOnly ? 1 : 0);
   const activeFilterCount =
     advancedFilterCount +
@@ -316,7 +315,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   // Reset pagination on filter change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, priorityFilter, qualityFilter, stageFilter, sortBy, selectedRunId, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, eligibilityFilter, freshnessFilter, suppressionFilter, newsOnly, pageSize]);
+  }, [searchQuery, priorityFilter, qualityFilter, stageFilter, sortBy, selectedRunId, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, freshnessFilter, suppressionFilter, newsOnly, pageSize]);
 
   // ----------------------------------------------------
   // Filter and Sort Pipeline
@@ -364,10 +363,6 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       const emailChecked = ['provider_verified', 'operator_verified'].includes(lead.raw.contactVerification?.email || '');
       const matchesContact = contactFilter === 'all' || (contactFilter === 'checked') === emailChecked;
 
-      // Eligibility filter
-      const elig = lead.raw.commercialEligibility || 'unknown';
-      const matchesElig = eligibilityFilter === 'all' || elig === eligibilityFilter;
-
       // Age of the facts
       const isStale = Date.now() - Date.parse(lead.signalHarvest?.harvestedAt || lead.updatedAt) > OLD_FACTS_MS;
       const matchesFreshness = freshnessFilter === 'all' || (freshnessFilter === 'stale_only') === isStale;
@@ -395,7 +390,6 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         matchesContact &&
         matchesContactability &&
         matchesDisposition &&
-        matchesElig &&
         matchesFreshness &&
         matchesSuppression &&
         matchesNews
@@ -406,7 +400,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     return result.sort((a, b) => sortBy === 'confidence'
       ? (b.scoring?.evidenceConfidence ?? 0) - (a.scoring?.evidenceConfidence ?? 0)
       : Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, eligibilityFilter, freshnessFilter, suppressionFilter, newsOnly, sortBy]);
+  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, freshnessFilter, suppressionFilter, newsOnly, sortBy]);
 
   // Inform parent of current filtered queue for modal next/prev navigation
   useEffect(() => {
@@ -488,33 +482,13 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   );
   const selectedEmailLeads = useMemo(() => leads.filter((lead) => selectedLeadIds.has(lead.id) && lead.status === 'approved' && lead.draft?.channel === 'email'), [leads, selectedLeadIds]);
 
-  // Robust multi-field duplicate detection (placeId, normalized phone, website domain, name+city)
-  const duplicateKeys = useMemo(() => {
+  // Two leads with the same Google listing, phone number or own website are one business.
+  const leadsPerKey = useMemo(() => {
     const counts = new Map<string, number>();
-    leads.forEach((lead) => {
-      const placeKey = lead.placeId || lead.raw?.placeId;
-      if (placeKey) counts.set(`place:${placeKey}`, (counts.get(`place:${placeKey}`) || 0) + 1);
-      const phoneKey = lead.raw?.phone ? lead.raw.phone.replace(/\D/g, '') : null;
-      if (phoneKey && phoneKey.length >= 7) counts.set(`phone:${phoneKey}`, (counts.get(`phone:${phoneKey}`) || 0) + 1);
-      const domainKey = lead.raw?.website ? lead.raw.website.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').split('/')[0] : null;
-      if (domainKey && domainKey.length > 3) counts.set(`domain:${domainKey}`, (counts.get(`domain:${domainKey}`) || 0) + 1);
-      const nameCityKey = `${lead.raw?.name?.trim().toLowerCase()}_${lead.raw?.city?.trim().toLowerCase() || ''}`;
-      counts.set(`name_city:${nameCityKey}`, (counts.get(`name_city:${nameCityKey}`) || 0) + 1);
-    });
+    for (const lead of leads) for (const key of businessKeys(lead.raw)) counts.set(key, (counts.get(key) || 0) + 1);
     return counts;
   }, [leads]);
-
-  const checkIsDuplicate = (lead: LeadRecord): boolean => {
-    if (lead.possibleDuplicateUnresolved) return true;
-    const placeKey = lead.placeId || lead.raw?.placeId;
-    if (placeKey && (duplicateKeys.get(`place:${placeKey}`) || 0) > 1) return true;
-    const phoneKey = lead.raw?.phone ? lead.raw.phone.replace(/\D/g, '') : null;
-    if (phoneKey && phoneKey.length >= 7 && (duplicateKeys.get(`phone:${phoneKey}`) || 0) > 1) return true;
-    const domainKey = lead.raw?.website ? lead.raw.website.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').split('/')[0] : null;
-    if (domainKey && domainKey.length > 3 && (duplicateKeys.get(`domain:${domainKey}`) || 0) > 1) return true;
-    const nameCityKey = `${lead.raw?.name?.trim().toLowerCase()}_${lead.raw?.city?.trim().toLowerCase() || ''}`;
-    return (duplicateKeys.get(`name_city:${nameCityKey}`) || 0) > 1;
-  };
+  const checkIsDuplicate = (lead: LeadRecord) => businessKeys(lead.raw).some((key) => (leadsPerKey.get(key) || 0) > 1);
 
   return (
     <div className="bg-white border border-[#E6E0D4] rounded-3xl p-4 sm:p-6 lg:p-7 shadow-sm relative" id="leads-board-panel">
@@ -683,14 +657,6 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               <option value="all">Address checked or not</option>
               <option value="checked">Address checked</option>
               <option value="unchecked">Address not checked</option>
-            </select>
-
-            <select aria-label="Filter by commercial eligibility" value={eligibilityFilter} onChange={(e) => setEligibilityFilter(e.target.value as any)} className={SELECT_CLASS}>
-              <option value="all">Any business rule result</option>
-              <option value="eligible">Passes your rules</option>
-              <option value="needs_review">Needs review</option>
-              <option value="excluded">Excluded by your rules</option>
-              <option value="unknown">Not checked</option>
             </select>
 
             <select aria-label="Filter by freshness" value={freshnessFilter} onChange={(e) => setFreshnessFilter(e.target.value as any)} className={SELECT_CLASS}>
@@ -1084,7 +1050,6 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               <tbody className="divide-y divide-[#F0EBE0]">
                 {paginatedTableLeads.map((lead) => {
                   const score = leadScore(lead);
-                  const eligibility = lead.raw.commercialEligibility;
                   const isSelected = selectedLeadIds.has(lead.id);
                   const isDuplicate = checkIsDuplicate(lead);
                   const isSuppressed = isLeadSuppressed(lead);
@@ -1126,11 +1091,6 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                           {isSuppressed && (
                             <span className="px-1.5 py-0.2 rounded text-[11px] font-semibold bg-[#FFF4F1] text-[#A85F4F] border border-[#E7B8B0]">
                               Do not contact
-                            </span>
-                          )}
-                          {(eligibility === 'excluded' || eligibility === 'needs_review') && (
-                            <span className="px-1.5 py-0.2 rounded text-[11px] font-semibold bg-[#FFF8E8] text-[#8A6427] border border-[#E7C98B]">
-                              {eligibility === 'excluded' ? 'Excluded by your rules' : 'Check business type'}
                             </span>
                           )}
                         </div>

@@ -87,7 +87,7 @@ outreachRouter.post('/leads/:id/manual-outreach', requireAdminAuth, outreachLimi
     message: `Manual ${channel} outreach recorded for "${lead.raw.name}". No external delivery was performed by Prospera.`,
     data: { channel, contact, manual: true, outcome, notes: String(req.body?.notes || '').slice(0, 500) },
   });
-  res.json({ ok: true, manual: true, attempt: result.existing });
+  res.json({ ok: true, manual: true, attempt: result.existing, lead: await db.getLead(lead.id) });
 });
 
 outreachRouter.post('/leads/:id/send', requireAdminAuth, outreachLimiter, async (req: Request, res: Response) => {

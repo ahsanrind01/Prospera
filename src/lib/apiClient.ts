@@ -273,7 +273,6 @@ export const runListEnvelopeSchema = z.object({
 export const runListSchema = z.array(runSchema).or(runListEnvelopeSchema).or(z.object({ runs: z.array(runSchema) }).passthrough());
 export const traceEventsSchema = z.array(z.object({ id: z.string() }).passthrough());
 export const authSessionSchema = z.object({ authenticated: z.boolean() }).passthrough();
-export const benchmarkResultSchema = z.object({}).passthrough();
 
 export const leadSchema = z.object({
   id: z.string(),

@@ -48,7 +48,7 @@ function fakeGemini(handler: (call: Call, n: number) => any) {
 }
 const json = (value: unknown) => ({ text: JSON.stringify(value), candidates: [{ finishReason: 'STOP' }], usageMetadata: {} });
 
-const ENV_KEYS = ['GEMINI_MODEL', 'MODEL_SMART', 'MODEL_CHEAP', 'MODEL_WRITER', 'GEMINI_BILLING', 'GROQ_API_KEY', 'OPENAI_API_KEY', 'LLM_FALLBACK_ENABLED', 'LLM_MODEL_LIMITS', 'GEMINI_RPM_LIMIT', 'EMBEDDING_MODEL', 'EMBEDDING_DIMENSIONS'];
+const ENV_KEYS = ['GEMINI_MODEL', 'MODEL_CHEAP', 'MODEL_WRITER', 'GEMINI_BILLING', 'GROQ_API_KEY', 'LLM_MODEL_LIMITS', 'GEMINI_RPM_LIMIT', 'EMBEDDING_MODEL', 'EMBEDDING_DIMENSIONS'];
 
 export async function testModelQuota() {
   const runTag = `${Date.now()}-${Math.random()}`; // keeps the on-disk response cache out of the way
@@ -82,66 +82,64 @@ export async function testModelQuota() {
     now = Date.parse('2026-12-23T08:00:01Z');
     assert.equal((await quota.reserve('a', 10)).ok, true);
 
-    // 4. Token budget and share reserved for scoring.
+    // 4. A request that is larger than the tokens of one minute never fits.
     const small = new ModelQuotaManager({ now: () => now, persist: false, limits: { a: { rpm: 100, tpm: 8000, rpd: 10 } } });
     assert.equal((await small.reserve('a', 9000)).reason, 'too_large');
-    for (let i = 0; i < 4; i++) assert.equal((await small.reserve('a', 1, { dailyShare: 0.4 })).ok, true);
-    assert.equal((await small.reserve('a', 1, { dailyShare: 0.4 })).ok, false);
     assert.equal((await small.reserve('a', 1)).ok, true);
 
-    // 5. Default chains: high-quota model first for volume and scoring; best writer first for drafts.
+    // 5. The model with the most free requests reads and answers; the best writer writes.
     assert.equal(getModelChain('CHEAP')[0].model, 'gemini-3.5-flash-lite');
-    assert.equal(getModelChain('SMART')[0].model, 'gemini-3.5-flash-lite');
-    assert.equal(getModelChain('SMART')[0].thinking, 'HIGH');
+    assert.equal(getModelChain('CHAT')[0].model, 'gemini-3.5-flash-lite');
     assert.equal(getModelChain('WRITER')[0].model, 'gemini-3.8-flash');
-    assert(!getModelChain('SMART').some((m) => m.provider !== 'gemini'), 'other providers need a key');
+    assert.equal(getModelChain('WRITER').find((choice) => /flash-lite/.test(choice.model))!.thinking, 'HIGH', 'the small model writes well only when it may think');
+    const hasGroq = (chain: ReturnType<typeof getModelChain>) => chain.some((choice) => choice.provider === 'groq');
+    assert(!hasGroq(getModelChain('WRITER')), 'another provider needs a key');
     process.env.GROQ_API_KEY = 'gsk_test';
-    assert(getModelChain('SMART').some((m) => m.provider === 'groq'));
-    assert(!getModelChain('SMART', { needs: 'vision' }).some((m) => m.provider !== 'gemini'));
+    assert(hasGroq(getModelChain('WRITER')));
+    assert(!hasGroq(getModelChain('CHAT', { needs: 'tools' })), 'Groq cannot call tools here');
     delete process.env.GROQ_API_KEY;
-    process.env.MODEL_SMART = 'gemini-3.6-flash';
-    assert.equal(getModelChain('SMART')[0].model, 'gemini-3.6-flash');
-    assert(getModelChain('SMART').length > 1, 'an operator override must still have fallbacks');
-    delete process.env.MODEL_SMART;
+    process.env.MODEL_WRITER = 'gemini-3.6-flash';
+    assert.equal(getModelChain('WRITER')[0].model, 'gemini-3.6-flash');
+    assert(getModelChain('WRITER').length > 1, 'a model chosen by the user must still have fallbacks');
+    delete process.env.MODEL_WRITER;
 
     // 6. generate(): daily 429 on the first model is tried ONCE, then the next model answers.
     LLMClient.resetForTests();
-    const first = getModelChain('SMART')[0].model;
-    const second = getModelChain('SMART')[1].model;
+    const first = getModelChain('CHEAP')[0].model;
+    const second = getModelChain('CHEAP')[1].model;
     let fake = fakeGemini((call) => { if (call.model === first) throw gemini429(DAILY); return json({ from: call.model }); });
     LLMClient.setGeminiClientForTests(fake.client);
-    let out = await LLMClient.generate('scoring', `prompt one ${runTag}`, undefined, { tier: 'SMART' });
+    let out = await LLMClient.generate('test', `prompt one ${runTag}`, undefined, { tier: 'CHEAP' });
     assert.equal(out.from, second);
     assert.deepEqual(fake.calls.map((c) => c.model), [first, second]);
     // ...and the next request does not touch the exhausted model at all.
-    out = await LLMClient.generate('scoring', `prompt two ${runTag}`, undefined, { tier: 'SMART' });
+    out = await LLMClient.generate('test', `prompt two ${runTag}`, undefined, { tier: 'CHEAP' });
     assert.deepEqual(fake.calls.map((c) => c.model), [first, second, second]);
-    assert.equal(fake.calls[0].config.thinkingConfig.thinkingLevel, 'HIGH');
     assert.equal('temperature' in fake.calls[0].config, false, 'ignored/deprecated on current Gemini');
 
     // 7. Everything used up: a clear, typed error, not a raw provider dump.
     LLMClient.resetForTests();
     fake = fakeGemini(() => { throw gemini429(DAILY); });
     LLMClient.setGeminiClientForTests(fake.client);
-    await assert.rejects(LLMClient.generate('scoring', `prompt three ${runTag}`, undefined, { tier: 'SMART' }), (err: any) => {
+    await assert.rejects(LLMClient.generate('test', `prompt three ${runTag}`, undefined, { tier: 'CHEAP' }), (err: any) => {
       assert(err instanceof LlmQuotaExhaustedError);
       assert.match(err.message, /quota/i);
       return true;
     });
-    assert.equal(fake.calls.length, getModelChain('SMART').length);
+    assert.equal(fake.calls.length, getModelChain('CHEAP').length);
 
     // 8. A bad key is reported, not hidden behind four more failing calls.
     LLMClient.resetForTests();
     fake = fakeGemini(() => { throw Object.assign(new Error('API key not valid. Please pass a valid API key.'), { status: 400 }); });
     LLMClient.setGeminiClientForTests(fake.client);
-    await assert.rejects(LLMClient.generate('scoring', `prompt four ${runTag}`, undefined, { tier: 'SMART' }), /API key not valid/);
+    await assert.rejects(LLMClient.generate('test', `prompt four ${runTag}`, undefined, { tier: 'CHEAP' }), /API key not valid/);
     assert.equal(fake.calls.length, 1);
 
     // 9. Gemma gets JSON-schema mode (it ignores responseSchema) and leaked reasoning is stripped.
     LLMClient.resetForTests();
     fake = fakeGemini((call) => call.model.startsWith('gemma') ? { text: '* thinking about {braces}\n{"ok":true}', candidates: [{ finishReason: 'STOP' }] } : (() => { throw gemini429(DAILY); })());
     LLMClient.setGeminiClientForTests(fake.client);
-    out = await LLMClient.generate('scoring', `prompt five ${runTag}`, { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } } }, { tier: 'SMART' });
+    out = await LLMClient.generate('test', `prompt five ${runTag}`, { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' } } }, { tier: 'CHEAP' });
     assert.equal(out.ok, true);
     const gemma = fake.calls.find((c) => c.model.startsWith('gemma'))!;
     assert.equal(gemma.config.responseJsonSchema.type, 'object');
@@ -153,7 +151,7 @@ export async function testModelQuota() {
     LLMClient.setGeminiClientForTests(fakeGemini(() => { throw gemini429(DAILY); }).client);
     const urls: string[] = [];
     globalThis.fetch = (async (url: any) => { urls.push(String(url)); return new Response(JSON.stringify({ choices: [{ message: { content: '{"via":"groq"}' }, finish_reason: 'stop' }] }), { status: 200 }); }) as any;
-    out = await LLMClient.generate('scoring', `prompt six ${runTag}`, undefined, { tier: 'SMART' });
+    out = await LLMClient.generate('test', `prompt six ${runTag}`, undefined, { tier: 'CHEAP' });
     assert.equal(out.via, 'groq');
     assert.match(urls[0], /^https:\/\/api\.groq\.com\/openai\/v1\/chat\/completions$/);
     delete process.env.GROQ_API_KEY;

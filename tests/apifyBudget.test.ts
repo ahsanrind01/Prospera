@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { dataFile } from '../lib/core/dataFile';
-import { ALL_APIFY_BUCKETS, apifyBudgetTracker, getBucketMonthlyCap } from '../lib/budget/apifyBudgetTracker';
+import { ALL_APIFY_BUCKETS, apifyBudgetTracker, getApifyAccountTokens, getBucketMonthlyCap } from '../lib/budget/apifyBudgetTracker';
 
 /** The free $5 a month per account must not run out unseen, and one purpose must not eat another's share. */
 export async function testApifyBudget() {
@@ -14,7 +14,7 @@ export async function testApifyBudget() {
     process.env.APIFY_NAME1_API_TOKEN = 'test-token';
     if (before !== null) fs.unlinkSync(file);
 
-    assert.deepEqual(ALL_APIFY_BUCKETS, ['maps_discovery', 'review_monitoring']);
+    assert.deepEqual(ALL_APIFY_BUCKETS, ['maps_discovery', 'lead_reviews', 'review_monitoring']);
     assert.equal(apifyBudgetTracker.getMonthlyBudgetCap(), 5, 'one free account is $5 a month');
 
     // A reservation counts at once; only the real price stays after the run.
@@ -31,8 +31,24 @@ export async function testApifyBudget() {
     assert.ok(second);
     apifyBudgetTracker.settleReservation(second, 0);
 
+    // Finding businesses may take half of the money. The other half is for their reviews, which prove the reason to write.
+    assert.equal(getBucketMonthlyCap('maps_discovery'), 2.5);
+    assert.equal(apifyBudgetTracker.tryReserve('name1', 2.49, 'maps_discovery'), null);
+    const reviews = apifyBudgetTracker.tryReserve('name1', 4.5, 'lead_reviews');
+    assert.ok(reviews);
+
     // The account limit counts for every purpose together.
-    assert.equal(apifyBudgetTracker.tryReserve('name1', 4.99, 'maps_discovery'), null);
+    assert.equal(apifyBudgetTracker.tryReserve('name1', 0.6, 'maps_discovery'), null);
+    apifyBudgetTracker.settleReservation(reviews, 0);
+
+    // A second name for the same setting. The budget and the client must agree about which accounts exist.
+    delete process.env.APIFY_NAME1_API_TOKEN;
+    process.env.APIFY_API_TOKEN = 'plain-token';
+    assert.deepEqual(getApifyAccountTokens(), [{ name: 'name1', token: 'plain-token' }]);
+    assert.equal(apifyBudgetTracker.getMonthlyBudgetCap(), 5);
+    process.env.APIFY_API_TOKEN = 'YOUR_APIFY_TOKEN';
+    assert.deepEqual(getApifyAccountTokens(), [], 'the text of the example file is no token');
+    process.env.APIFY_API_TOKEN = 'plain-token';
 
     // Money spent for a purpose that the app no longer has stays in the file.
     const month = new Date().toISOString().slice(0, 7);

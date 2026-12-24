@@ -101,7 +101,8 @@ export function pauseProvider(provider: GuardedProvider, ms: number, reason: str
 /** For key/plan problems, which repeat on every call until someone acts. */
 export function recordKeyOrPlanProblem(provider: GuardedProvider, status: number): boolean {
   if (status === 401 || status === 403) pauseProvider(provider, 60 * 60_000, 'API key was rejected');
-  else if (status === 402) pauseProvider(provider, 6 * 60 * 60_000, 'Plan limit reached');
+  // Tavily uses 432 and 433 for a used-up plan.
+  else if ([402, 432, 433].includes(status)) pauseProvider(provider, 6 * 60 * 60_000, 'Plan limit reached');
   else return false;
   return true;
 }

@@ -2,10 +2,9 @@ import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
 import { logger } from '../../lib/core/logger';
 import { LLMClient } from '../../lib/core/llmClient';
-import { getApifyAccountTokens } from '../../lib/budget/apifyClient';
 import { summarizeAgentTelemetry } from '../../lib/telemetry/agentTelemetry';
 import { getUnifiedBudgetSnapshot } from '../../lib/budget/budgetManager';
-import { getBudgetSnapshot as getApifyBudgetSnapshot } from '../../lib/budget/apifyBudgetTracker';
+import { getApifyAccountTokens, getBudgetSnapshot as getApifyBudgetSnapshot } from '../../lib/budget/apifyBudgetTracker';
 import { getProviderBudgetSnapshot } from '../../lib/budget/providerBudgetTracker';
 import { requireAdminAuth } from '../middleware/auth';
 import { OutreachChannel } from '../../src/types';
@@ -24,7 +23,6 @@ systemRouter.get('/config-status', async (req: Request, res: Response) => {
     process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'YOUR_GEMINI_API_KEY' && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
   );
   const hasApifyKey = getApifyAccountTokens().length > 0;
-  const hasPlacesKey = hasApifyKey;
   const hasDatabaseUrl = Boolean(
     process.env.DATABASE_URL && process.env.DATABASE_URL !== 'YOUR_DATABASE_URL' && process.env.DATABASE_URL !== 'MY_DATABASE_URL'
   );
@@ -40,17 +38,12 @@ systemRouter.get('/config-status', async (req: Request, res: Response) => {
 
   res.json({
     hasGeminiKey,
-    hasPlacesKey,
-    placesProvider: hasApifyKey ? 'Apify (Google Maps Scraper)' : 'Web Search / Social Discovery',
     hasDatabaseUrl,
     persistenceMode: db.getPersistenceMode(),
     hasApifyKey,
-    apifyAccountCount: getApifyAccountTokens().length,
     hasSerpApiKey: configured(process.env.SERPAPI_KEY || process.env.SERPAPI_API_KEY),
     hasFirecrawlKey: configured(process.env.FIRECRAWL_API_KEY),
     hasTavilyKey: configured(process.env.TAVILY_API_KEY),
-    instaloaderEnabled: process.env.INSTALOADER_ENABLED === 'true',
-    apifySocialEnrichmentEnabled: process.env.APIFY_SOCIAL_ENRICHMENT_ENABLED === 'true',
     llmProvider: LLMClient.getProvider(),
     totalRuns: runs.length,
     totalLeads: leads.length,

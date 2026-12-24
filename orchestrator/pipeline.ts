@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '../lib/core/logger';
-import { recordCellRun } from '../lib/leadEngine/cellScheduler';
 import { DEFAULT_MODE } from '../lib/leadEngine/leadGenModes';
 import { db } from '../server/db/database';
-import type { LeadRecord, LeadStatus, OrchestratorRunRequest, RawLeadData, RunRecord } from '../src/types';
-import { discoverAndQualifyCandidates } from './candidateDiscovery';
+import type { LeadRecord, LeadStatus, OrchestratorRunRequest, RunRecord } from '../src/types';
+import { openCell } from './foundBusinesses';
 import { processLead, withBusiness, type LeadResult } from './leadProcessor';
 import { activeExecutingRunIds, emitTrace, flushTraceWrites } from './telemetryEvents';
 
-/** From this number on a run works through everything that it found. */
-const EVERYTHING = 10;
+/** More good leads than this in one run would use up the free reviews of a month. */
+export const MOST_LEADS = 50;
+const DEFAULT_LEADS = 10;
 
 type RunCounts = Record<'contactReadyCount' | 'manualReadyCount' | 'researchOnlyCount' | 'heldCount' | 'avoidedCount' | 'failedCount', number>;
 
@@ -25,7 +25,7 @@ const RESULT_OF: Partial<Record<LeadStatus, LeadResult>> = {
 
 /** Starts a search and answers at once. The work goes on in the background. */
 export async function runOrchestration(request: OrchestratorRunRequest): Promise<RunRecord> {
-  const limit = Math.min(Math.max(request.limit || 4, 1), EVERYTHING);
+  const limit = Math.min(Math.max(request.limit || DEFAULT_LEADS, 1), MOST_LEADS);
   const run: RunRecord = {
     id: `run_${Date.now()}_${randomUUID().slice(0, 4)}`,
     category: request.category, city: request.city, country: request.country, mode: DEFAULT_MODE,
@@ -47,7 +47,7 @@ export async function runOrchestration(request: OrchestratorRunRequest): Promise
 
   emitTrace({
     runId: run.id, agent: 'finder', status: 'started',
-    message: `Looking for ${limit >= EVERYTHING ? 'all good leads' : `${limit} good leads`}: "${request.category}" in "${request.city}".`,
+    message: `Looking for ${limit} good ${limit === 1 ? 'lead' : 'leads'}: "${request.category}" in "${request.city}".`,
     data: { category: request.category, city: request.city, limit },
   });
   void executeRun(run, request);
@@ -101,56 +101,66 @@ async function executeRun(run: RunRecord, request: OrchestratorRunRequest): Prom
   }
 }
 
-/** Works through the found businesses, best first, until there are enough good leads. */
+/** Runs the work on all of them, a few at the same time. */
+async function inParallel<T>(items: T[], work: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items];
+  const worker = async () => {
+    for (let item = queue.shift(); item !== undefined; item = queue.shift()) await work(item);
+  };
+  const atOnce = Math.min(10, Math.max(1, Math.floor(Number(process.env.PIPELINE_LEAD_CONCURRENCY) || 8)), queue.length);
+  await Promise.all(Array.from({ length: atOnce }, worker));
+}
+
+/**
+ * Works through the found businesses in rounds, best first, until there are
+ * enough good leads. About every second one becomes a good lead, so a round is
+ * twice as long as the number that is still missing.
+ */
 async function findLeads(run: RunRecord, request: OrchestratorRunRequest, ensureActive: () => Promise<void>): Promise<void> {
   const runId = run.id;
   const counts: RunCounts = { contactReadyCount: 0, manualReadyCount: 0, researchOnlyCount: 0, heldCount: 0, avoidedCount: 0, failedCount: 0 };
   const cutOff: LeadRecord[] = [];
-  for (const lead of await db.listLeads(runId)) {
+  const earlier = await db.listLeads(runId);
+  for (const lead of earlier) {
     const result = RESULT_OF[lead.status];
     if (result) counts[COUNTED_AS[result]]++;
     else cutOff.push(lead);
   }
-
-  const discovery = cutOff.length > 0 ? null : await discoverAndQualifyCandidates(run, request, ensureActive);
-  if (!discovery && cutOff.length === 0) return;
-  const queue: Array<{ raw: RawLeadData; lead?: LeadRecord }> = [...cutOff.map((lead) => ({ raw: lead.raw, lead })), ...(discovery?.freshCandidates || []).map((raw) => ({ raw }))];
-  const found = queue.length;
+  const count = (result: LeadResult | null) => { if (result) counts[COUNTED_AS[result]]++; };
   const goodLeads = () => counts.contactReadyCount + counts.manualReadyCount;
-  const wanted = run.limit >= EVERYTHING ? Number.POSITIVE_INFINITY : run.limit;
+  const context = { runId, minScore: request.minQualifyingScore, ensureActive };
 
-  const work = async () => {
-    while (goodLeads() < wanted) {
-      const next = queue.shift();
-      if (!next) return;
-      const result = await withBusiness(next.raw, () => processLead(next.raw, { runId, minScore: request.minQualifyingScore, ensureActive }, next.lead));
-      if (result) counts[COUNTED_AS[result]]++;
-    }
-  };
-  const atOnce = Math.min(10, Math.max(1, Math.floor(Number(process.env.PIPELINE_LEAD_CONCURRENCY) || 8)), wanted * 2);
-  await Promise.all(Array.from({ length: atOnce }, work));
-
-  await db.updateRun(runId, {
-    ...counts,
-    status: goodLeads() > 0 || found === 0 ? 'completed' : 'completed_degraded',
-    leadsProcessed: goodLeads(),
-    duplicatesSkipped: discovery?.skippedCount || 0,
-    uncertainDuplicates: discovery?.uncertainDuplicateCount || 0,
-    providerFailureCount: discovery?.finderResult.failures?.length || 0,
-    completedAt: new Date().toISOString(),
+  // Leads that a restart of the app cut off come first.
+  await inParallel(cutOff, async (lead) => count(await withBusiness(lead.raw, () => processLead(lead.raw, context, lead))));
+  let workedOn = earlier.length;
+  const cell = openCell(run, ensureActive);
+  const soFar = () => ({
+    ...counts, leadsProcessed: goodLeads(), totalLeadsFound: workedOn, rawCandidatesDiscovered: Math.max(run.rawCandidatesDiscovered || 0, cell.report.returned),
+    duplicatesSkipped: cell.report.alreadyKnown, providerFailureCount: cell.report.problems.length, isDemoMode: cell.report.examples,
   });
-  await recordCellRun(request.category, found, counts.contactReadyCount, request.city, request.country)
-    .catch((error: any) => logger.warn({ err: error?.message }, 'Failed to record discovery cell stats'));
-  emitTrace({ runId, agent: 'human_gate', status: 'completed', message: runSummary(counts, wanted), data: { ...counts, goodLeads: goodLeads(), found } });
+  while (goodLeads() < run.limit) {
+    const round = await cell.next(Math.min(12, Math.max(4, (run.limit - goodLeads()) * 2)));
+    if (!round.length) break;
+    await inParallel(round, async (raw) => count(await cell.workOn(raw, () => processLead(raw, context))));
+    workedOn += round.length;
+    await db.updateRun(runId, soFar());
+  }
+
+  const { problems } = cell.report;
+  // Nothing was looked at because no source answered: that is no finished search.
+  if (!workedOn && problems.length && !cell.report.returned) throw new Error(`${problems.join('. ')}.`);
+  await db.updateRun(runId, { ...soFar(), status: problems.length ? 'completed_degraded' : 'completed', error: problems.length ? problems.join('. ') : null, completedAt: new Date().toISOString() });
+  const waiting = await cell.waiting();
+  emitTrace({ runId, agent: 'human_gate', status: 'completed', message: runSummary(run, counts, waiting), data: { ...counts, goodLeads: goodLeads(), workedOn, waiting, problems } });
 }
 
-function runSummary(counts: RunCounts, wanted: number): string {
+function runSummary({ limit, category, city }: RunRecord, counts: RunCounts, waiting: number): string {
   const parts = ([
     [counts.contactReadyCount, 'with an email for you to approve'], [counts.manualReadyCount, 'to contact by hand'], [counts.researchOnlyCount, 'with a question for you'],
     [counts.heldCount, 'kept for later'], [counts.avoidedCount, 'rejected'], [counts.failedCount, 'not finished because of an error'],
   ] as const).filter(([count]) => count > 0).map(([count, words]) => `${count} ${words}`);
   const good = counts.contactReadyCount + counts.manualReadyCount;
-  const missing = Number.isFinite(wanted) && good < wanted
-    ? ` You asked for ${wanted}, and this search gave ${good}. Try another city or another trade.` : '';
-  return `Search finished. Leads: ${parts.join(', ') || 'none'}.${missing}`;
+  const next = waiting ? ` ${waiting} more ${waiting === 1 ? 'business is' : 'businesses are'} kept, and the next search for "${category}" in "${city}" starts with them.`
+    : good < limit ? ' Nobody is left there. Try another city or another trade.' : '';
+  return `Search finished. Leads: ${parts.join(', ') || 'none'}.${good < limit ? ` You asked for ${limit}, and this search gave ${good}.` : ''}${next}`;
 }

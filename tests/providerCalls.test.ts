@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { pickHunterEmail, researchContacts } from '../agents/contactStrategy/lib/contactResearch';
 import { mapQuickEmailStatus, mapZeroBounceStatus } from '../agents/contactStrategy/lib/emailCheck';
-import { googleMapsContactInput } from '../lib/budget/apifyClient';
 import { resetProviderCircuits } from '../lib/budget/providerCircuitBreaker';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -21,10 +20,10 @@ export async function testProviderCalls() {
   };
   const hosts = () => calls.map((call) => call.url.hostname);
   const tag = Date.now().toString(36);
-  const lead = (name: string, extra: object = {}): any => ({ placeId: name, name, city: 'Austin', website: `https://${name}-${tag}.com`, prequalificationScore: 80, ...extra });
+  const lead = (name: string, extra: object = {}): any => ({ placeId: name, name, city: 'Austin', website: `https://${name}-${tag}.com`, ...extra });
 
   try {
-    for (const key of Object.keys(process.env)) if (/^(HUNTER|QUICKEMAIL|ZEROBOUNCE|TAVILY|FIRECRAWL|SERPAPI|APIFY_(ENABLE|DISABLE))/.test(key)) delete process.env[key];
+    for (const key of Object.keys(process.env)) if (/^(HUNTER|QUICKEMAIL|ZEROBOUNCE|TAVILY|FIRECRAWL|SERPAPI)/.test(key)) delete process.env[key];
     resetProviderCircuits();
 
     // Email check results. info@ is a normal, usable address for a local business.
@@ -65,10 +64,6 @@ export async function testProviderCalls() {
     assert.equal(unchecked.emailStatus, 'unknown');
     resetProviderCircuits();
 
-    // Apify: the only contact switch the Google Maps actor has.
-    assert.deepEqual(googleMapsContactInput(), {});
-    process.env.APIFY_ENABLE_CONTACT_ENRICHMENT = 'true';
-    assert.deepEqual(googleMapsContactInput(), { scrapeContacts: true });
     console.log('✅ Paid provider requests and answers verified.');
   } finally {
     globalThis.fetch = originalFetch;

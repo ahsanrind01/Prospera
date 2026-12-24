@@ -4,6 +4,7 @@ import { runEnrichmentAgent } from '../agents/enrichment/pipeline';
 import { parseFeaturesAndSignals } from '../agents/enrichment/featureParser';
 import { findCompanyNumber, findSignedOwner } from '../agents/enrichment/lib/siteFacts';
 import { siteAgreement } from '../agents/enrichment/lib/siteIdentity';
+import { detectStructuralInquiryLoss } from '../lib/signals/structuralInquiryLoss';
 import { lookUpCompany } from '../server/services/externalSources/companiesHouse';
 import { LLMClient } from '../lib/core/llmClient';
 import type { RawLeadData } from '../src/types';
@@ -46,6 +47,24 @@ export async function testResearch() {
     for (const gone of ['commercialGaps', 'trustGaps', 'seoGaps', 'recommendedImprovements', 'websiteOpportunitySummary', 'conversionOpportunities', 'digitalPainOpportunity']) {
       assert.equal((read as any)[gone], undefined, gone);
     }
+
+    // Google shows a booking page that the site itself does not link to. "No online booking" would be a false claim.
+    const booking = 'https://booksy.com/en-us/1_smith-tree-care';
+    const booked = await withFetch((url) => (url === SITE ? { body: page('<a href="tel:+15125550142">Call (512) 555-0142</a>') } : url === booking ? { body: 'ok' } : undefined),
+      () => runEnrichmentAgent(lead({ website: SITE, bookingLink: booking })));
+    assert.deepEqual([booked.bookingDetectionStatus, booked.bookingProvider, booked.contactDiscovery?.bookingLinks], ['present', 'Booksy', [booking]]);
+    assert.ok(!booked.signals.includes('Customers cannot book online'));
+    assert.equal(booked.summary, 'The website opens. A customer can book online or phone.');
+    assert.ok(!detectStructuralInquiryLoss(booked, lead({ category: 'Hair salon' })).some((signal) => signal.type === 'no_online_booking_appointment_trade'));
+
+    // Google lists a page of links. The real website is one of them, so nobody is told "you have no website".
+    const viaLinks = lead({ linkPage: 'https://linktr.ee/smithtreecare' });
+    const linked = await withFetch((url) => (url === viaLinks.linkPage
+      ? { body: `<link rel="stylesheet" href="https://assets.example.net/a.css"><a href="https://www.instagram.com/smithtree/">Photos</a><a href="mailto:hello@smithtree.example.com">Write</a><a href="${SITE}">Our website</a>` }
+      : url === SITE ? { body: page('') } : undefined), () => runEnrichmentAgent(viaLinks));
+    assert.deepEqual([viaLinks.website, linked.websiteExistenceStatus], [SITE.replace(/\/$/, ''), 'exists']);
+    assert.ok(linked.contactDiscovery?.emails.some((email) => email.value === 'hello@smithtree.example.com' && email.source === 'link_hub'));
+    assert.ok(viaLinks.socialLinks?.some((link) => link.platform === 'instagram'));
 
     // The same phone or the same street proves that a site belongs to a listing. The same town does not.
     const parse = (body: string) => parseFeaturesAndSignals(page(body), SITE, true, false, false, 200, false, { isWholeSite: true });

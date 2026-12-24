@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { applyContactResearch, researchContacts } from '../agents/contactStrategy/lib/contactResearch';
 import { assessContactVerification } from '../agents/enrichment/lib/contactVerification';
-import { clearWebSearchCache } from '../agents/webSearchFinder';
 import { resetProviderCircuits } from '../lib/budget/providerCircuitBreaker';
 import { emailRoute } from '../lib/leadEngine/contactRoutes';
+import { clearWebSearchCache } from '../lib/search/webSearch';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 

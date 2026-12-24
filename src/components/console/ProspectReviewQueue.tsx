@@ -73,7 +73,7 @@ export const ProspectReviewQueue: React.FC<ProspectReviewQueueProps> = ({ onCoun
       </div>
       {error && <div className="rounded-xl border border-rose-200 bg-rose-50 text-rose-700 px-3 py-2 text-xs flex items-center gap-2"><AlertTriangle className="w-4 h-4" />{error}</div>}
       {loading && items.length === 0 ? <div className="py-10 text-center text-sm text-slate-400"><Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" />Loading…</div> : items.length === 0 ? error ? null : <div className="py-10 text-center"><CheckCircle2 className="w-10 h-10 mx-auto mb-2 text-emerald-500" /><p className="font-semibold text-slate-800 dark:text-slate-200">Nothing to review</p><p className="text-sm text-slate-500 mt-1">Leads show up here when a search finishes, or when you choose “Send to review” in a lead.</p></div> : <div className="space-y-3">{items.map((lead) => {
-        const score = lead.finalScore ?? lead.raw?.prequalificationScore;
+        const score = lead.finalScore;
         const busy = busyId === lead.id;
         const blocker = approvalBlocker(lead);
         return <div key={lead.id} className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-4">

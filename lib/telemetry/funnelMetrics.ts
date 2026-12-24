@@ -58,15 +58,12 @@ export function calculateFunnelMetrics(
     return FUNNEL_STAGE_STATUSES[stage].some((status) => history.has(status));
   };
 
-  // rawCandidatesDiscovered is the pre-dedup discovery denominator. Older
-  // installations may not have it, so persisted leads provide a safe floor.
+  // Businesses that the searches found. Old runs did not store the number, so it is never lower than the number of leads.
   const discovered = Math.max(
     allRuns.reduce((sum, run) => sum + (run.rawCandidatesDiscovered || 0), 0),
     allLeads.length,
   );
   const qualified = allLeads.filter(isGoodLead).length;
-  const eligible = allLeads.filter((lead) => lead.raw?.commercialEligibility === 'eligible').length;
-  const verified = allLeads.filter((lead) => lead.raw?.verificationStatus === 'directory_verified').length;
   const enriched = allLeads.filter((lead) => reached(lead, 'enriched')).length;
   const highPriority = allLeads.filter((lead) => reached(lead, 'high_priority')).length;
   const approved = allLeads.filter((lead) => reached(lead, 'approved')).length;
@@ -76,7 +73,7 @@ export function calculateFunnelMetrics(
   const meetings = allLeads.filter((lead) => reached(lead, 'meeting')).length;
   const proposals = allLeads.filter((lead) => reached(lead, 'proposal')).length;
   const won = allLeads.filter((lead) => reached(lead, 'won')).length;
-  const stages = { discovered, eligible, verified, qualified, enriched, highPriority, approved, outreachRecorded, contacted, replied, meetings, proposals, won };
+  const stages = { discovered, qualified, enriched, highPriority, approved, outreachRecorded, contacted, replied, meetings, proposals, won };
   const rate = (numerator: number, denominator: number): number | null => denominator > 0 ? Number(((numerator / denominator) * 100).toFixed(2)) : null;
   const conversions = {
     discoveryToQualified: rate(qualified, discovered),
@@ -117,8 +114,6 @@ export function calculateRevenueMetrics(allLeads: FunnelLead[], discovered: numb
     wonCustomers,
     wonCustomersWithRevenue,
     completeness,
-    note: completeness === 'complete_for_won_customers'
-      ? 'Based on operator-recorded realized revenue for every won customer.'
-      : 'Unknown/partial until every won customer has an operator-recorded amount and currency.',
+    note: completeness === 'partial' ? 'Some won customers have no amount yet, so the real sum is higher.' : '',
   };
 }

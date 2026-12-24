@@ -3,9 +3,7 @@ import { DEFAULT_MODE } from '../lib/leadEngine/leadGenModes';
 import { analyzeReviewIntelligence } from '../server/services/reviews/reviewIntelligence';
 import { triggersToSignals } from '../lib/signals/changeSignals';
 import { scoreSignals } from '../lib/signals/signalClusters';
-import { MODEL, getModel } from '../lib/models';
 import { classifyInboundMessage, processInboundReply } from '../agents/replyClassifier';
-import { computeCellId, checkCellEligibility, recordCellRun } from '../lib/leadEngine/cellScheduler';
 import { handleMissedCallWebhook, isMissedCallTextBackEnabled } from '../server/services/delivery/missedCallTextBackAdapter';
 import { handleWebChatMessage, isWebChatWidgetEnabled } from '../server/services/delivery/webChatWidgetAdapter';
 import { handleAfterHoursSubmission, isAfterHoursFormEnabled } from '../server/services/delivery/afterHoursFormAdapter';
@@ -73,9 +71,6 @@ export async function testComprehensiveSpecPhases() {
   assert.equal(separatedScores.painScore, 0, 'Temporal change must not permanently inflate pain');
   assert(separatedScores.changeScore > 0, 'Temporal change must contribute to its own decaying score');
 
-  // Phase 6: Centralized Model Tiers
-  assert(typeof MODEL.CHEAP === 'string' && typeof MODEL.SMART === 'string');
-
   // Phase 7: Reply Classifier & SLA Queue
   const meetingClass = await classifyInboundMessage('Can you send a calendar link for a demo?');
   assert.equal(meetingClass.category, 'interested');
@@ -87,15 +82,6 @@ export async function testComprehensiveSpecPhases() {
   });
   assert.equal(processed.category, 'question');
   assert(processed.slaTargetAt !== null);
-
-  // Phase 8: Discovery Cells
-  const cellId = computeCellId('Dentist', 'Dallas', 'US');
-  assert.equal(cellId.length, 32);
-  const eligible = await checkCellEligibility('Dentist', 'Dallas', 'US');
-  assert.equal(eligible.eligible, true);
-  await recordCellRun(cellId, 10, 1);
-  const recheck = await checkCellEligibility('Dentist', 'Dallas', 'US');
-  assert.equal(recheck.eligible, false);
 
   // Phase 9: Delivery Adapters
   assert.equal(isMissedCallTextBackEnabled(), false);

@@ -152,10 +152,10 @@ export function detectSiteTools(html: string, requestedUrls: string[] = []): Sit
   return found;
 }
 
-/** Name of the form or booking tool behind an embedded address, if we know it. */
-export function embeddedToolFor(url: string): { name: string; kind: 'form' | 'booking' } | null {
-  const hit = TOOL_PATTERNS.find((tool) => (tool.kind === 'form' || tool.kind === 'booking') && tool.pattern.test(url));
-  return hit ? { name: hit.name, kind: hit.kind as 'form' | 'booking' } : null;
+/** The tool of one of these kinds that an address belongs to, if we know it. */
+export function toolBehind<K extends SiteToolKind>(url: string, kinds: readonly K[]): { name: string; kind: K } | null {
+  const hit = TOOL_PATTERNS.find((tool) => (kinds as readonly SiteToolKind[]).includes(tool.kind) && tool.pattern.test(url));
+  return hit ? { name: hit.name, kind: hit.kind as K } : null;
 }
 
 export function hasKnownFormTool(html: string, requestedUrls: string[] = []): boolean {
@@ -216,7 +216,7 @@ export function findBookingLinks(html: string, baseUrl: string): string[] {
     const address = absolutePageUrl(href, baseUrl);
     if (!address || STATIC_FILE.test(address)) return;
     const url = new URL(address);
-    const knownTool = embeddedToolFor(address)?.kind === 'booking';
+    const knownTool = toolBehind(address, ['booking']) !== null;
     if (knownTool || (!NOT_A_BOOKING_HOST.test(url.hostname) && (isBookingPath(url) || BOOKING_TEXT.test(label)))) links.add(address);
   };
   for (const match of html.matchAll(/<a\b[^>]*?\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) consider(match[1], textOf(match[2]));
