@@ -57,6 +57,7 @@ function publishedAddresses(lead: RawLeadData, enrichment: EnrichmentOutput, obs
   for (const profile of [lead.socialProfile, ...(lead.socialProfiles || [])]) {
     if (profile?.identityStatus === 'matched') add(profile.bio?.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,24}/i)?.[0], 'social_bio', profile.canonicalUrl || profile.profileUrl);
   }
+  for (const dead of lead.bouncedEmails || []) seen.delete(dead);
   return seen;
 }
 
@@ -74,10 +75,12 @@ export async function researchContacts(
   const website = isOwnedBusinessWebsite(lead.website) ? lead.website! : null;
   const published = publishedAddresses(lead, enrichment, observedAt);
   const ranked = rankBusinessEmails([...published.keys()], { website, name: lead.name });
+  const dead = lead.bouncedEmails || [];
+  const known = (address: string) => published.has(address) || dead.includes(address);
 
   // A new key asks again; the same question within two days does not.
   const services: MeteredProvider[] = ['quickemailverification', 'zerobounce', 'hunter', 'tavily', 'firecrawl', 'serpapi'];
-  const cacheKey = contactResearchCacheKey([lead.placeId, website || '-', ranked.join(','), services.filter(isProviderConfigured).join(',')]);
+  const cacheKey = contactResearchCacheKey([lead.placeId, website || '-', ranked.join(','), services.filter(isProviderConfigured).join(','), ...dead]);
   const cached = getCachedContactResearch(cacheKey);
   if (cached) return cached;
 
@@ -107,7 +110,7 @@ export async function researchContacts(
         evidence: [presence.emails.length ? `A page about this business shows this address: ${presence.emails[0].url}` : 'No page about this business shows an address.'],
       });
     }
-    for (const found of presence.emails.filter((email) => !published.has(email.value)).slice(0, 2)) {
+    for (const found of presence.emails.filter((email) => !known(email.value)).slice(0, 2)) {
       if (settled()) break;
       await consider(evidenceFor(found.value, 'web_search', found.url, site));
     }
@@ -119,19 +122,19 @@ export async function researchContacts(
       const query = new URLSearchParams({ domain, limit: '10', api_key: process.env.HUNTER_API_KEY!.trim() });
       const answer = await readAnswer('hunter', await fetch(`https://api.hunter.io/v2/domain-search?${query}`, { signal: AbortSignal.timeout(20_000) }));
       const emails = Array.isArray(answer?.data?.emails) ? answer.data.emails : [];
-      return { value: { best: pickHunterEmail(emails, domain) }, units: emails.length ? 1 : 0 };
+      return { value: { best: pickHunterEmail(emails.filter((item: any) => !dead.includes(String(item?.value).toLowerCase())), domain) }, units: emails.length ? 1 : 0 };
     });
     const hit = value?.best || null;
     records.push({
       provider: 'hunter', status, email: hit?.email || null, emailStatus: hit?.status || null, observedAt,
       evidence: [reason ? `Not asked: ${reason}.` : hit ? `Hunter lists this address for ${domain}.` : `Hunter knows no address for ${domain}.`],
     });
-    if (hit && !published.has(hit.email)) await consider(evidenceFor(hit.email, 'hunter', `https://hunter.io/domain-search/${domain}`, site), hit.status);
+    if (hit && !known(hit.email)) await consider(evidenceFor(hit.email, 'hunter', `https://hunter.io/domain-search/${domain}`, site), hit.status);
   }
 
   if (!settled() && domain && canCheckMailboxes()) {
     for (const address of likelyInboxes(domain, enrichment.ownerName, marketOf(lead) === 'GB')) {
-      if (published.has(address)) continue;
+      if (known(address)) continue;
       const status = await checkEmail(address, records, acceptsMail);
       if (status === 'valid') await consider(evidenceFor(address, 'prospera_inference', site!, site), status);
       // "Accepts everything" and "could not tell" would be the same for the next name.

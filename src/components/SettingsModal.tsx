@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { X, Bot, Database, Check, AlertCircle, Cpu, Layers, ShieldCheck, MapPin, RefreshCw, Moon, Sun, Activity, Terminal, Coins, TrendingUp, Inbox } from 'lucide-react';
 import {
   apiClient,
-  outcomeCalibrationSchema,
   providerHealthSchema,
   temporalMonitorStatusSchema,
 } from '../lib/apiClient';
@@ -36,7 +35,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleTheme,
   onOpenConsole, onOpenActivity, onOpenLogs, onOpenBudgets, onOpenAnalytics, onOpenReviewQueue,
 }) => {
-  const [calibration, setCalibration] = useState<any>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isMonitoring, setIsMonitoring] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -46,10 +44,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !isVisible) return;
-    apiClient
-      .get<any>('/api/evaluation/outcome-calibration', undefined, outcomeCalibrationSchema)
-      .then(setCalibration)
-      .catch(() => setCalibration(null));
     apiClient
       .get<any>('/api/providers/health', undefined, providerHealthSchema)
       .then(setProviderHealth)
@@ -341,13 +335,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           )}
-
-          <div className="bg-white p-5 rounded-2xl border border-[#E6E0D4] space-y-2">
-            <div className="flex items-center justify-between"><span className="font-medium text-[#2C2924]">Is the score reliable?</span></div>
-            <p className="text-[12px] text-[#58524A]">{calibration ? `You recorded a result for ${calibration.labeledOutcomes} of ${calibration.sampleSize} leads.` : 'This could not be loaded.'}</p>
-            {calibration?.recommendedThreshold != null && <p className="text-[12px] text-[#5B7F63]">So far, leads scoring {calibration.recommendedThreshold} or more did better. Treat this as a hint, not a rule.</p>}
-            {calibration && calibration.labeledOutcomes < 5 && <p className="text-[12px] text-[#A8763F]">Record more replies, meetings and sales to see whether high scores really lead to customers.</p>}
-          </div>
         </div>
 
         <div className="px-6 py-4 border-t border-[#F0EBE0] dark:border-[#30363d] bg-white dark:bg-[#161b22] flex justify-end gap-2 shrink-0">

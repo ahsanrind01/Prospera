@@ -29,7 +29,8 @@ const FUNNEL_STAGE_STATUSES: Record<string, LeadStatus[]> = {
   enriched: ['enriched', 'intelligence_gathered', 'scoring', 'scored', 'arbitrating', 'arbitrated', 'drafting', 'drafted', 'awaiting_approval', 'qualified_no_contact', 'approved', 'sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost', 'nurture'],
   high_priority: [],
   approved: ['approved', 'sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'],
-  contacted: ['contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'],
+  // "I sent it" gives a lead the status "sent".
+  contacted: ['sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'],
   replied: ['replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won'],
   meeting: ['meeting_booked', 'proposal_sent', 'won'],
   proposal: ['proposal_sent', 'won'],
@@ -67,13 +68,12 @@ export function calculateFunnelMetrics(
   const enriched = allLeads.filter((lead) => reached(lead, 'enriched')).length;
   const highPriority = allLeads.filter((lead) => reached(lead, 'high_priority')).length;
   const approved = allLeads.filter((lead) => reached(lead, 'approved')).length;
-  const outreachRecorded = allLeads.filter((lead) => historyFor(lead).has('sent') || reached(lead, 'contacted')).length;
   const contacted = allLeads.filter((lead) => reached(lead, 'contacted')).length;
   const replied = allLeads.filter((lead) => reached(lead, 'replied')).length;
   const meetings = allLeads.filter((lead) => reached(lead, 'meeting')).length;
   const proposals = allLeads.filter((lead) => reached(lead, 'proposal')).length;
   const won = allLeads.filter((lead) => reached(lead, 'won')).length;
-  const stages = { discovered, qualified, enriched, highPriority, approved, outreachRecorded, contacted, replied, meetings, proposals, won };
+  const stages = { discovered, qualified, enriched, highPriority, approved, contacted, replied, meetings, proposals, won };
   const rate = (numerator: number, denominator: number): number | null => denominator > 0 ? Number(((numerator / denominator) * 100).toFixed(2)) : null;
   const conversions = {
     discoveryToQualified: rate(qualified, discovered),

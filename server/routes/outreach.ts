@@ -7,10 +7,11 @@ import { permissionNeeded } from '../../lib/leadEngine/permission';
 import { normalizeE164Phone } from '../../lib/leadEngine/phone';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
 import { requireAdminAuth, outreachLimiter } from '../middleware/auth';
-import { OutreachChannel, LeadRecord, LeadStatus, SalesOutcome } from '../../src/types';
-import { listDueManualFollowUps } from '../services/outreach/followUpScheduler';
-import { checkSuppression, markDoNotContact, suppressLead } from '../services/outreach/suppressionAndOutcomeStore';
+import { OutreachChannel, LeadRecord } from '../../src/types';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
+import { listDueManualFollowUps } from '../services/outreach/followUpScheduler';
+import { recordOutcome } from '../services/outreach/outcomes';
+import { checkSuppression, markDoNotContact } from '../services/outreach/suppressionAndOutcomeStore';
 
 export const outreachRouter = Router();
 
@@ -75,9 +76,7 @@ outreachRouter.post('/leads/:id/manual-outreach', requireAdminAuth, outreachLimi
   const result = await db.recordManualOutreachAttempt(idempotencyKey, `${channel}:${contact}`, lead.id, channel);
   if (!result.claimed) return res.status(409).json({ error: 'This manual outreach action was already recorded.', attempt: result.existing });
   // Without an answer on the phone nobody was contacted yet, so the lead stays on the list.
-  if (outcome !== 'no_answer' && lead.status !== 'contacted' && lead.status !== 'sent' && canTransitionLead(lead.status, 'contacted')) {
-    await db.transitionLeadStatus(lead.id, lead.status, 'contacted', {}, 'manual_outreach');
-  }
+  if (outcome !== 'no_answer' && lead.status !== 'contacted' && lead.status !== 'sent') await recordOutcome(lead, 'contacted');
   emitTrace({
     runId: lead.runId,
     leadId: lead.id,
@@ -131,7 +130,8 @@ outreachRouter.post('/leads/:id/send', requireAdminAuth, outreachLimiter, async 
     return res.status(409).json({ error: 'This contact already has a recent outreach attempt.' });
   }
 
-  const idempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || `lead:${lead.id}:sequence`);
+  // The number tells a second email, after something new happened, from the same click sent twice.
+  const idempotencyKey = `send:${lead.id}:${(await db.listOutreachAttemptsForLead(lead.id)).length}`;
   const deliveryExtra = {
     sentAt: new Date().toISOString(),
     deliveryStatus: 'simulated' as const,
@@ -178,20 +178,6 @@ outreachRouter.post('/leads/:id/outcome', requireAdminAuth, async (req: Request,
   if (status === 'won' && revenueAmount !== undefined && revenueAmount > 0 && !revenueCurrency) {
     return res.status(400).json({ error: 'revenueCurrency is required when recording positive won revenue.', code: 'REVENUE_CURRENCY_REQUIRED' });
   }
-  const allowedOutcomeStatuses: LeadStatus[] = [
-    'contacted',
-    'replied',
-    'interested',
-    'not_interested',
-    'meeting_booked',
-    'proposal_sent',
-    'won',
-    'lost',
-    'nurture',
-  ];
-  if (!allowedOutcomeStatuses.includes(status)) {
-    return res.status(400).json({ error: 'Invalid sales outcome status' });
-  }
   if (!canTransitionLead(lead.status, status)) {
     return res.status(409).json({
       error: `Invalid lead status transition: ${lead.status} → ${status}`,
@@ -201,53 +187,7 @@ outreachRouter.post('/leads/:id/outcome', requireAdminAuth, async (req: Request,
     });
   }
 
-  const now = new Date().toISOString();
-  const currentOutcome: SalesOutcome = lead.salesOutcome || {
-    status: status as SalesOutcome['status'],
-    updatedAt: now,
-  };
-
-  const updatedOutcome: SalesOutcome = {
-    ...currentOutcome,
-    status,
-    lostReason: lostReason || currentOutcome.lostReason || null,
-    notes: notes !== undefined ? notes : currentOutcome.notes || null,
-    contactedAt: status === 'contacted' ? now : currentOutcome.contactedAt || (lead.sentAt || null),
-    repliedAt: status === 'replied' || status === 'interested' ? now : currentOutcome.repliedAt || null,
-    meetingAt: status === 'meeting_booked' ? now : currentOutcome.meetingAt || null,
-    proposalAt: status === 'proposal_sent' ? now : currentOutcome.proposalAt || null,
-    closedAt: status === 'won' || status === 'lost' ? now : currentOutcome.closedAt || null,
-    revenueAmount: revenueAmount !== undefined ? revenueAmount : currentOutcome.revenueAmount ?? null,
-    revenueCurrency: revenueCurrency !== undefined ? revenueCurrency : currentOutcome.revenueCurrency ?? null,
-    revenueType: revenueType !== undefined ? revenueType : currentOutcome.revenueType ?? null,
-    updatedAt: now,
-  };
-
-  const transition = await db.transitionLeadStatus(
-    lead.id,
-    lead.status,
-    status,
-    { salesOutcome: updatedOutcome },
-    'sales_outcome'
-  );
-  if (!transition.transitioned) {
-    return res.status(409).json({ error: 'Lead state changed concurrently; retry with the latest status', code: 'STATE_CONFLICT' });
-  }
-  const updated = transition.updated;
-  // The emails promise it: who says no is never contacted again.
-  if (status === 'not_interested') await suppressLead(lead, 'They are not interested');
-
-  emitTrace({
-    runId: lead.runId,
-    leadId: lead.id,
-    leadName: lead.raw.name,
-    agent: 'human_gate',
-    status: 'completed',
-    message: `📊 SALES OUTCOME: "${lead.raw.name}" moved to [${status.toUpperCase()}]${
-      lostReason ? ` · Reason: ${lostReason}` : ''
-    }${notes ? ` · Notes: "${notes}"` : ''}`,
-    data: { leadId: lead.id, status, outcome: updatedOutcome },
-  });
-
+  const updated = await recordOutcome(lead, status, { lostReason, notes, revenueAmount, revenueCurrency, revenueType });
+  if (!updated) return res.status(409).json({ error: 'Lead state changed concurrently; retry with the latest status', code: 'STATE_CONFLICT' });
   res.json(updated);
 });

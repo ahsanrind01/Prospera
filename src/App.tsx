@@ -15,6 +15,7 @@ import { ShieldAlert, Search, Activity, X, Square, Headset, CheckCircle2, AlertT
 import { z } from 'zod';
 import {
   apiClient,
+  LEAD_WORK_TIMEOUT_MS,
   leadSchema,
   leadListSchema,
   runSchema,
@@ -29,9 +30,6 @@ import { useDocumentVisibility } from './lib/useDocumentVisibility';
 import { useEscapeKey } from './lib/useEscapeKey';
 import { approvalBlocker, statusLabel } from './lib/labels';
 import { emailRoute } from '../lib/leadEngine/contactRoutes';
-
-/** Reading a website, the reviews and an address takes longer than a normal request. */
-const LEAD_WORK_TIMEOUT_MS = 180_000;
 
 export default function App() {
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -671,7 +669,7 @@ export default function App() {
     const updated = await apiClient.post<LeadRecord>(
       `/api/leads/${leadId}/send`,
       undefined,
-      { headers: { 'Idempotency-Key': `send:${leadId}` } },
+      undefined,
       leadSchema as unknown as z.ZodType<LeadRecord>
     );
     setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
@@ -818,7 +816,6 @@ export default function App() {
           idempotencyKey = `reject:${id}:bulk`;
         } else if (action === 'send') {
           endpoint = `/api/leads/${id}/send`;
-          idempotencyKey = `send:${id}:bulk`;
         }
 
         const updated = await apiClient.post<LeadRecord>(
@@ -1058,7 +1055,7 @@ export default function App() {
         <section className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-6">
           {sidebarTab === 'operator_console' ? (
             /* 1. Operator Console Workspace */
-            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading…</div>}><OperatorWorkspace onOpenLead={handleSelectLead} /></Suspense>
+            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading…</div>}><OperatorWorkspace leads={leads} onOpenLead={handleSelectLead} /></Suspense>
           ) : (
             /* 2. The board with all leads */
             <LeadBoard

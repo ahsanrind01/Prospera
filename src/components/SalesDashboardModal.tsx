@@ -18,6 +18,9 @@ import {
   Radio,
 } from 'lucide-react';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
+import { findTrade } from '../../lib/leadEngine/trades';
+import { resultsBy, type Results } from '../../lib/telemetry/results';
+import { ResultsTable } from './ResultsTable';
 import { LeadRecord, SearchedPlace } from '../types';
 import { contactGrade, dispositionLabel, humanize, priorityLabel, statusLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
@@ -73,8 +76,8 @@ interface MetricsData {
   topIndustries: { name: string; total: number; qualified: number; p1: number }[];
   topCities: { name: string; count: number }[];
   lostReasons: Record<string, number>;
-  priorityCohorts: Record<string, CohortStats>;
-  scoreBands: Record<string, CohortStats>;
+  priorityResults: Results[];
+  channelResults: Results[];
   operationalMetrics?: {
     humanReviewTimeMs?: { average?: number | null; median?: number | null; p95?: number | null };
     runsPerHour?: number | null;
@@ -82,8 +85,6 @@ interface MetricsData {
     qualifiedLeadsPerRun?: number | null;
     agentSuccessRate?: number | null;
     llmCostUsd?: number;
-    channelOutcomes?: Array<{ channel: string; attempts: number; simulatedAttempts: number; measuredAttempts: number; replies: number; meetings: number; won: number; replyRate: number | null; meetingRate: number | null; winRate: number | null; note?: string }>;
-    channelSelections?: Array<{ channel: string; selected: number; positiveOutcomes: number }>;
   };
   verification?: {
     totalPhoneVerified: number;
@@ -95,24 +96,9 @@ interface MetricsData {
   humanGateMetrics?: { verificationRequired: number; rate: number | null; reasons: Record<string, { count: number; rate: number | null }> };
   providerReliability?: Record<string, { attempts: number; successRate: number | null; failureRate: number | null; timeoutRate: number | null }>;
   securityPosture?: { controls: Array<{ control: string; status: string }> };
-  verticalCalibration?: Array<Record<string, any>> | Record<string, any>;
 }
 
 interface AgentMetric { agent: string; executions: number; successRate: number | null; averageLatencyMs: number | null; p95LatencyMs: number | null; averageCostUsd: number | null; costCoverage: number; }
-
-interface CohortStats {
-  count: number;
-  total?: number;
-  contacted: number;
-  replies: number;
-  meetings: number;
-  proposals?: number;
-  won: number;
-  replyRate: number | null;
-  meetingRate: number | null;
-  proposalRate?: number | null;
-  winRate: number | null;
-}
 
 const formatMinutes = (milliseconds?: number | null) =>
   milliseconds == null ? '—' : milliseconds < 60000 ? 'Under 1 min' : `${Math.round(milliseconds / 60000)} min`;
@@ -126,23 +112,17 @@ const csvCell = (value: unknown) => {
   return `"${safe.replace(/"/g, '""')}"`;
 };
 
-const CONTACTED = ['sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'];
-const ANSWERED = ['replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won'];
-
-/** How the leads did for each reason to write. This is the question that the first emails have to answer. */
-function resultsByReason(leads: LeadRecord[]) {
-  const rows = new Map<string, { reason: string; leads: number; contacted: number; answered: number }>();
-  for (const lead of leads) {
-    const reason = lead.decisionSummary?.door;
-    if (!reason || lead.disposition === 'reject') continue;
-    const row = rows.get(reason) || { reason, leads: 0, contacted: 0, answered: 0 };
-    row.leads++;
-    if (CONTACTED.includes(lead.status)) row.contacted++;
-    if (ANSWERED.includes(lead.status)) row.answered++;
-    rows.set(reason, row);
-  }
-  return [...rows.values()].sort((a, b) => b.contacted - a.contacted || b.leads - a.leads);
-}
+/** The first rows only. The full tables are on the "What works" page of the console. */
+const ShortResults: React.FC<{ rows: Results[] }> = ({ rows }) => rows.length === 0 ? <p className="text-[12px] text-[#736B60]">No results yet.</p> : (
+  <div className="space-y-1.5 text-[12px]">
+    {rows.slice(0, 8).map((row) => (
+      <div key={row.key} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2">
+        <span className="truncate" title={row.key}>{row.key}</span>
+        <span className="shrink-0 text-[#5C7690] dark:text-[#79c0ff]">{leadCount(row.leads)} · {row.contacted} contacted · {row.good} good {row.good === 1 ? 'answer' : 'answers'}</span>
+      </div>
+    ))}
+  </div>
+);
 
 export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen, onClose, leads }) => {
   const [metrics, setMetrics] = useState<MetricsData | null>(null);
@@ -240,7 +220,10 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   };
 
   useEscapeKey(isOpen, onClose);
-  const reasons = useMemo(() => (isOpen ? resultsByReason(leads) : []), [isOpen, leads]);
+  const results = useMemo(() => ({
+    reasons: isOpen ? resultsBy(leads.filter((lead) => lead.decisionSummary?.door && lead.disposition !== 'reject'), (lead) => [lead.decisionSummary!.door]) : [],
+    trades: isOpen ? resultsBy(leads, (lead) => [(findTrade(lead.raw.category) || findTrade(lead.raw.requestedCategory))?.name || lead.raw.category || 'Unknown trade']) : [],
+  }), [isOpen, leads]);
 
   if (!isOpen) return null;
 
@@ -568,11 +551,11 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 space-y-3">
                       <div className="flex items-center justify-between"><span className="font-semibold text-[12px] ">Results by type of business</span></div>
-                      {metrics.verticalCalibration ? <div className="space-y-1.5 text-[12px]">{Object.entries(metrics.verticalCalibration).slice(0, 8).map(([name, value]: [string, any]) => <div key={name} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2"><span className="capitalize truncate">{name.replace(/_/g, ' ')}</span><span className="text-[#5C7690] dark:text-[#79c0ff]">{typeof value === 'object' ? leadCount(value?.sampleSize ?? 0) : String(value)}</span></div>)}</div> : <p className="text-[12px] text-[#736B60]">No results yet.</p>}
+                      <ShortResults rows={results.trades} />
                     </div>
                     <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 space-y-3">
                       <div className="flex items-center justify-between"><span className="font-semibold text-[12px] ">Which reason to write gets answers?</span></div>
-                      {reasons.length > 0 ? <div className="space-y-1.5 text-[12px]">{reasons.slice(0, 8).map((row) => <div key={row.reason} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2"><span className="truncate" title={row.reason}>{row.reason}</span><span className="shrink-0 text-[#5C7690] dark:text-[#79c0ff]">{leadCount(row.leads)} · {row.contacted} contacted · {row.answered} answered</span></div>)}</div> : <p className="text-[12px] text-[#736B60]">No results yet.</p>}
+                      <ShortResults rows={results.reasons} />
                     </div>
                   </div>
                   {/* Benchmarks & Velocity */}
@@ -645,59 +628,14 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                       </p>
                     </div>
 
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-[12px]">
-                        <thead>
-                          <tr className="border-b border-[#F0EBE0] dark:border-[#30363d] text-[#736B60] dark:text-[#8b949e] text-[12px] ">
-                            <th className="pb-2 px-2">Priority</th>
-                            <th className="pb-2 px-2">Leads</th>
-                            <th className="pb-2 px-2">Contacted</th>
-                            <th className="pb-2 px-2">Replies</th>
-                            <th className="pb-2 px-2">Meetings</th>
-                            <th className="pb-2 px-2">Won</th>
-                            <th className="pb-2 px-2 text-right">Replied</th>
-                            <th className="pb-2 px-2 text-right">Won, %</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#F0EBE0] dark:divide-[#30363d]">
-                          {(Object.entries(metrics.priorityCohorts) as [string, CohortStats][])
-                            .filter(([, cohort]) => cohort.total > 0)
-                            .map(([priority, cohort]) => (
-                              <tr key={priority} className="hover:bg-[#FAF8F4] dark:hover:bg-[#21262d] transition-colors">
-                                <td className="py-2.5 px-2 font-bold text-[#2C2924] dark:text-[#f0f6fc]">{priorityLabel(priority as any)}</td>
-                                <td className="py-2.5 px-2">{cohort.total}</td>
-                                <td className="py-2.5 px-2">{cohort.contacted}</td>
-                                <td className="py-2.5 px-2 text-[#5C7690] dark:text-[#79c0ff]">{cohort.replies}</td>
-                                <td className="py-2.5 px-2">{cohort.meetings}</td>
-                                <td className="py-2.5 px-2 font-bold text-[#4B6B53] dark:text-[#7ee787]">{cohort.won}</td>
-                                <td className="py-2.5 px-2 text-right font-medium">{cohort.replyRate === null ? '—' : `${cohort.replyRate}%`}</td>
-                                <td className="py-2.5 px-2 text-right font-bold text-[#5B7F63] dark:text-[#7ee787]">{cohort.winRate === null ? '—' : `${cohort.winRate}%`}</td>
-                              </tr>
-                            ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {(metrics.operationalMetrics?.channelSelections || []).filter((row) => row.selected > 0).map((row) => (
-                        <span key={row.channel} className="rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] px-2.5 py-1 text-[11px] capitalize">
-                          {row.channel.replace(/_/g, ' ')} chosen {row.selected} times, {row.positiveOutcomes} good results
-                        </span>
-                      ))}
-                    </div>
+                    <ResultsTable label="Priority" rows={metrics.priorityResults} name={(key) => priorityLabel(key as any)} />
                   </div>
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
                     <div>
                       <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc] block">Which way of contacting works best?</span>
-                      <p className="text-[12px] text-[#736B60] dark:text-[#8b949e] mt-0.5">Only messages you really sent count towards the percentages.</p>
+                      <p className="text-[12px] text-[#736B60] dark:text-[#8b949e] mt-0.5">Each business counts once, however many messages it got. Emails that came back do not count.</p>
                     </div>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-[12px]">
-                        <thead><tr className="border-b border-[#F0EBE0] dark:border-[#30363d] text-[#736B60] text-[12px] "><th className="pb-2 px-2">Channel</th><th className="pb-2 px-2">Sent</th><th className="pb-2 px-2">Counted</th><th className="pb-2 px-2">Replies</th><th className="pb-2 px-2">Meetings</th><th className="pb-2 px-2 text-right">Reply rate</th></tr></thead>
-                        <tbody className="divide-y divide-[#F0EBE0] dark:divide-[#30363d]">
-                          {(metrics.operationalMetrics?.channelOutcomes || []).filter((row) => row.attempts > 0).map((row) => <tr key={row.channel}><td className="py-2.5 px-2 capitalize">{row.channel.replace(/_/g, ' ')}</td><td className="py-2.5 px-2">{row.attempts}{row.simulatedAttempts ? ` (${row.simulatedAttempts} only marked as sent)` : ''}</td><td className="py-2.5 px-2">{row.measuredAttempts}</td><td className="py-2.5 px-2">{row.replies}</td><td className="py-2.5 px-2">{row.meetings}</td><td className="py-2.5 px-2 text-right">{row.replyRate == null ? '—' : `${row.replyRate}%`}</td></tr>)}
-                        </tbody>
-                      </table>
-                    </div>
+                    <ResultsTable label="Channel" rows={metrics.channelResults} name={humanize} />
                   </div>
                 </div>
               )}

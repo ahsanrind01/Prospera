@@ -23,18 +23,14 @@ export const PAIN_CAUSE_LABEL: Record<PainCause, string> = {
   ad_leak: 'Paid visitors are lost',
 };
 
-/**
- * Resolve the effective weight of a pain signal, applying any override and its
- * freshness decay (R7/W9 — recency weighting). Non-recency signals default to
- * freshness 1 so their behavior is unchanged.
- */
-export function effectivePainWeight(
-  signal: HarvestedSignal,
-  weightOverrides?: Record<string, number>
-): number {
-  const base = weightOverrides?.[signal.type] ?? signal.weight;
-  const freshness = typeof signal.freshness === 'number' ? signal.freshness : 1;
-  return base * freshness;
+/** The points of a signal after the changes that the user accepted. No signal drops out, and none outweighs everything else. */
+export function adjustedWeight(weight: number, points = 0): number {
+  return points ? Math.max(5, Math.min(60, weight + points)) : weight;
+}
+
+/** What a signal is worth now: old facts count less. */
+export function effectivePainWeight(signal: HarvestedSignal, adjustments?: Record<string, number>): number {
+  return adjustedWeight(signal.weight, adjustments?.[signal.type]) * (signal.freshness ?? 1);
 }
 
 /**
@@ -44,7 +40,7 @@ export function effectivePainWeight(
  */
 export function clusterPainSignals(
   painSignals: HarvestedSignal[],
-  weightOverrides?: Record<string, number>
+  adjustments?: Record<string, number>
 ): { total: number; breakdown: PainClusterBreakdown[] } {
   const byCause = new Map<string, { cause: PainCause | string; types: Map<string, number> }>();
 
@@ -52,7 +48,7 @@ export function clusterPainSignals(
     if (signal.kind !== 'pain') continue;
     const mapped = painCauseOf(signal.type);
     const cause: PainCause | string = mapped ?? `self:${signal.type}`;
-    const weight = effectivePainWeight(signal, weightOverrides);
+    const weight = effectivePainWeight(signal, adjustments);
     let bucket = byCause.get(cause);
     if (!bucket) {
       bucket = { cause, types: new Map() };
@@ -95,7 +91,7 @@ export function clusterPainSignals(
 /** The money, pain and change totals (0-100 each). A signal that was found twice counts once. */
 export function scoreSignals(
   signals: HarvestedSignal[],
-  weightOverrides?: Record<string, number>
+  adjustments?: Record<string, number>
 ): { moneyScore: number; painScore: number; changeScore: number; painClusters: PainClusterBreakdown[] } {
   const strongest = new Map<string, HarvestedSignal>();
   for (const signal of signals) {
@@ -105,7 +101,7 @@ export function scoreSignals(
   const unique = [...strongest.values()];
   const total = (kind: HarvestedSignal['kind'], decays: boolean) => Math.min(100, Math.round(unique
     .filter((signal) => signal.kind === kind)
-    .reduce((sum, signal) => sum + (weightOverrides?.[signal.type] ?? signal.weight) * (decays ? signal.freshness ?? 1 : 1), 0)));
-  const pain = clusterPainSignals(unique, weightOverrides);
+    .reduce((sum, signal) => sum + adjustedWeight(signal.weight, adjustments?.[signal.type]) * (decays ? signal.freshness ?? 1 : 1), 0)));
+  const pain = clusterPainSignals(unique, adjustments);
   return { moneyScore: total('money', false), painScore: pain.total, changeScore: total('change', true), painClusters: pain.breakdown };
 }

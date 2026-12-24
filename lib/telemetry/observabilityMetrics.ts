@@ -1,5 +1,4 @@
 import { LeadRecord, AgentTelemetryRecord } from '../../src/types';
-import { buildOutcomeCalibrationReport } from '../../server/services/calibration/outcomeCalibration';
 
 const pct = (n: number, d: number): number | null => d > 0 ? Number(((n / d) * 100).toFixed(2)) : null;
 
@@ -50,24 +49,5 @@ export function buildProviderReliabilityMetrics(records: AgentTelemetryRecord[])
     const success = items.filter((item) => item.outcome === 'success').length;
     const failures = items.length - success;
     return [provider, { attempts: items.length, successes: success, failures, successRate: pct(success, items.length), failureRate: pct(failures, items.length), timeoutRate: pct(items.filter((item) => item.failureType === 'timeout').length, items.length), malformedRate: pct(items.filter((item) => item.failureType === 'malformed_output').length, items.length) }];
-  }));
-}
-
-export function buildVerticalCalibration(leads: LeadRecord[]) {
-  const groups = new Map<string, LeadRecord[]>();
-  const categoryGroups = new Map<string, LeadRecord[]>();
-  for (const lead of leads) {
-    const key = `${lead.raw.category || 'unknown'} · ${lead.raw.city || 'unknown'}`;
-    groups.set(key, [...(groups.get(key) || []), lead]);
-    const category = lead.raw.category || 'unknown';
-    categoryGroups.set(category, [...(categoryGroups.get(category) || []), lead]);
-  }
-  return Object.fromEntries(Array.from(groups.entries()).map(([key, group]) => {
-    const localReport = buildOutcomeCalibrationReport(group);
-    if (localReport.labeledOutcomes >= 20) return [key, { ...localReport, calibrationSource: 'city' }];
-    const category = key.split(' · ')[0];
-    const pooledGroup = categoryGroups.get(category) || group;
-    const pooledReport = buildOutcomeCalibrationReport(pooledGroup);
-    return [key, { ...pooledReport, calibrationSource: 'category_pooled', localLabeledOutcomes: localReport.labeledOutcomes }];
   }));
 }

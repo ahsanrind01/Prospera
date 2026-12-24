@@ -1767,7 +1767,7 @@ const LeadDetailDialog: React.FC<
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
                     <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Reviews</span><strong>{reviewPacket.humanReviews?.length || 0}</strong></div>
-                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Times contacted</span><strong>{reviewPacket.outreachAttempts?.length || 0}</strong></div>
+                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Times contacted</span><strong>{(reviewPacket.outreachAttempts || []).filter((attempt: any) => attempt.status !== 'failed').length}</strong></div>
                     <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Facts</span><strong>{reviewPacket.claimSummary?.active || 0} current · {reviewPacket.claimSummary?.expired || 0} expired</strong></div>
                     <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Changes noticed</span><strong>{reviewPacket.temporal?.triggers?.length || 0}</strong></div>
                   </div>

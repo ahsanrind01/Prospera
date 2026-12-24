@@ -20,6 +20,8 @@ export type FollowUpQueueItem = {
 const DAY = 86_400_000;
 /** Two messages never go out closer together than this, also when the first ones were late. */
 const SHORTEST_PAUSE_DAYS = 2;
+/** Someone who is out of the office reads nothing before this. */
+const AWAY_PAUSE_DAYS = 7;
 const TOUCHES = [1, 2, 3, 4] as const;
 
 /**
@@ -28,7 +30,7 @@ const TOUCHES = [1, 2, 3, 4] as const;
  * whatever it says, ends the follow-ups.
  */
 export async function listDueManualFollowUps(now = new Date()): Promise<FollowUpQueueItem[]> {
-  const [leads, attempts] = await Promise.all([db.listLeads(), db.listOutreachAttempts()]);
+  const [leads, attempts, replies] = await Promise.all([db.listLeads(), db.listOutreachAttempts(), db.listInboundReplies()]);
   const queue: FollowUpQueueItem[] = [];
   for (const lead of leads) {
     if (!lead.draft || !['sent', 'contacted'].includes(lead.status)) continue;
@@ -36,7 +38,8 @@ export async function listDueManualFollowUps(now = new Date()): Promise<FollowUp
     const sentAt = attempts
       .filter((attempt) => attempt.leadId === lead.id && attempt.channel === channel && attempt.status !== 'failed')
       .map((attempt) => Date.parse(String(attempt.createdAt)))
-      .filter(Number.isFinite)
+      // Messages from an earlier round do not count: these texts are new.
+      .filter((at) => at >= (Date.parse(lead.sentAt || '') || 0))
       .sort((a, b) => a - b);
     // A sequence can skip a number: a third message is only written when there is something new to say.
     const written = TOUCHES.filter((touch) => sequence?.[`touch${touch}`]?.message);
@@ -45,7 +48,8 @@ export async function listDueManualFollowUps(now = new Date()): Promise<FollowUp
     const next = sequence[`touch${touch}`] as OutreachTouch;
     const contact = channel === 'email' ? emailRoute(lead.raw, lead.enrichment) : lead.raw.phone || null;
     if ((await checkSuppression({ leadId: lead.id, email: channel === 'email' ? contact : null, phone: lead.raw.phone, website: lead.raw.website })).doNotContact) continue;
-    const dueAt = Math.max(sentAt[0] + Number(next.delayDays || 0) * DAY, sentAt[sentAt.length - 1] + SHORTEST_PAUSE_DAYS * DAY);
+    const away = replies.filter((reply) => reply.leadId === lead.id && reply.category === 'auto_reply').map((reply) => Date.parse(reply.createdAt) + AWAY_PAUSE_DAYS * DAY);
+    const dueAt = Math.max(sentAt[0] + Number(next.delayDays || 0) * DAY, sentAt[sentAt.length - 1] + SHORTEST_PAUSE_DAYS * DAY, ...away);
     queue.push({
       leadId: lead.id, runId: lead.runId, leadName: lead.raw.name, channel, touch, delayDays: Number(next.delayDays || 0),
       scheduledAt: new Date(dueAt).toISOString(), status: dueAt <= now.getTime() ? 'due' : 'scheduled',

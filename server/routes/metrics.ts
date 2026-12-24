@@ -5,8 +5,8 @@ import { db } from '../db/database';
 import { logger } from '../../lib/core/logger';
 import { calculateFunnelMetrics, calculateRevenueMetrics, isGoodLead } from '../../lib/telemetry/funnelMetrics';
 import { summarizeRejectionFeedback } from '../../lib/telemetry/rejectionFeedback';
-import { buildOutcomeCalibrationReport } from '../services/calibration/outcomeCalibration';
-import { buildEvidenceCoverageMetrics, buildHumanGateMetrics, buildLeadCoverageMetrics, buildProviderReliabilityMetrics, buildVerticalCalibration } from '../../lib/telemetry/observabilityMetrics';
+import { resultsBy } from '../../lib/telemetry/results';
+import { buildEvidenceCoverageMetrics, buildHumanGateMetrics, buildLeadCoverageMetrics, buildProviderReliabilityMetrics } from '../../lib/telemetry/observabilityMetrics';
 import { getSecurityPosture } from '../../lib/telemetry/securityPosture';
 import { getProviderCircuitSnapshot } from '../../lib/budget/providerCircuitBreaker';
 import { DEFAULT_MIN_SCORE } from '../../lib/leadEngine/leadDecision';
@@ -38,6 +38,7 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
       const createdAt = Date.parse(String(attempt.createdAt || ''));
       return Number.isFinite(createdAt) && createdAt >= dayStart.getTime() && attempt.status !== 'failed';
     }).length;
+    const emails = attempts.filter((attempt) => attempt.channel === 'email' && Date.parse(String(attempt.createdAt || '')) >= now - 30 * 24 * 60 * 60 * 1000);
     const artifactViews48h = demoAgents
       .filter((agent) => {
         const lastViewedAt = Date.parse(agent.lastViewedAt || '');
@@ -50,9 +51,8 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
       repliesWaiting: pendingReplies.length,
       artifactViews48h,
       sendsToday,
-      // These remain null until signed delivery/bounce/complaint events are
-      // persisted. Null is intentional: zero would falsely imply clean data.
-      bounceRate: null,
+      // The user records an email that came back. Spam complaints reach nobody here, and zero would look like good news.
+      bounceRate: emails.length ? emails.filter((attempt) => attempt.status === 'failed').length / emails.length : null,
       complaintRate: null,
       bounceBreakerThreshold: 0.03,
       complaintBreakerThreshold: 0.001,
@@ -68,7 +68,7 @@ metricsRouter.get('/operator-overview', requireAdminAuth, async (_req: Request, 
       dataNotes: {
         sendsToday: 'Messages since midnight that did not fail.',
         artifactViews48h: 'Views of the demos that somebody opened in the last 48 hours.',
-        deliverability: 'Not measured, because the app does not send the emails itself.',
+        deliverability: 'Emails of the last 30 days that you recorded as "came back". Spam complaints cannot be measured, because the app does not send the emails itself.',
       },
     });
   } catch (error: any) {
@@ -92,19 +92,6 @@ metricsRouter.get('/security/posture', requireAdminAuth, (_req: Request, res: Re
 
 metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
   try {
-    if (req.query.groupBy === 'mode') {
-      const modeRows = await db.getModeMetrics();
-      const knownCost = (await db.listCosts()).reduce((sum, entry) => sum + entry.amountUsd, 0);
-      return res.json({
-        generatedAt: new Date().toISOString(),
-        groupBy: 'mode',
-        modes: modeRows.map((row) => ({
-          ...row,
-          replyRate: row.contacted > 0 ? Math.round(row.replied / row.contacted * 100) : null,
-          costPerBookedCall: row.booked > 0 ? Number((knownCost / row.booked).toFixed(4)) : null,
-        })),
-      });
-    }
     const allLeads = await db.listLeads();
     const allRuns = await db.listRuns();
     const costEntries = await db.listCosts();
@@ -227,72 +214,20 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
       .sort((a, b) => b.count - a.count)
       .slice(0, 5);
 
-    const cohortStats = (cohortLeads: typeof allLeads) => {
-      const cohortContacted = cohortLeads.filter((l) => l.salesOutcome?.contactedAt || ['sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'].includes(l.status)).length;
-      const cohortReplies = cohortLeads.filter((l) => ['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(l.status)).length;
-      const cohortMeetings = cohortLeads.filter((l) => ['meeting_booked', 'proposal_sent', 'won'].includes(l.status)).length;
-      const cohortProposals = cohortLeads.filter((l) => ['proposal_sent', 'won'].includes(l.status)).length;
-      const cohortWon = cohortLeads.filter((l) => l.status === 'won').length;
-      return {
-        total: cohortLeads.length,
-        contacted: cohortContacted,
-        replies: cohortReplies,
-        meetings: cohortMeetings,
-        proposals: cohortProposals,
-        won: cohortWon,
-        replyRate: cohortContacted > 0 ? Math.round((cohortReplies / cohortContacted) * 100) : null,
-        meetingRate: cohortContacted > 0 ? Math.round((cohortMeetings / cohortContacted) * 100) : null,
-        proposalRate: cohortMeetings > 0 ? Math.round((cohortProposals / cohortMeetings) * 100) : null,
-        winRate: cohortProposals > 0 ? Math.round((cohortWon / cohortProposals) * 100) : null,
-      };
-    };
-
-    const priorityCohorts = Object.fromEntries(
-      ['P1', 'P2', 'P3', 'P4', 'REJECT'].map((priority) => [
-        priority,
-        cohortStats(allLeads.filter((l) => (l.priority || l.scoring?.priority || 'UNKNOWN') === priority)),
-      ])
-    );
-    const scoreBands = Object.fromEntries(
-      [
-        ['80-100', (l: any) => (l.finalScore ?? 0) >= 80],
-        ['60-79', (l: any) => (l.finalScore ?? 0) >= 60 && (l.finalScore ?? 0) < 80],
-        ['45-59', (l: any) => (l.finalScore ?? 0) >= 45 && (l.finalScore ?? 0) < 60],
-        ['0-44', (l: any) => (l.finalScore ?? 0) < 45],
-      ].map(([band, predicate]) => [band, cohortStats(allLeads.filter(predicate as any))])
-    );
+    // A business that got four emails was contacted once. An email that came back reached nobody.
+    const reachedBy = new Map<string, Set<string>>();
+    for (const attempt of outreachAttempts) {
+      if (attempt.status === 'failed') continue;
+      const id = String(attempt.leadId);
+      reachedBy.set(id, (reachedBy.get(id) || new Set<string>()).add(String(attempt.channel)));
+    }
+    const channelResults = resultsBy(allLeads, (lead) => [...(reachedBy.get(lead.id) || [])]);
+    const priorityResults = resultsBy(allLeads, (lead) => [lead.priority || lead.scoring?.priority || 'none'])
+      .filter((row) => /^P[1-4]$/.test(row.key)).sort((x, y) => x.key.localeCompare(y.key));
     const evidenceCoverage = buildEvidenceCoverageMetrics(allLeads);
     const dataCoverage = buildLeadCoverageMetrics(allLeads);
     const humanGateMetrics = buildHumanGateMetrics(allLeads);
     const providerReliability = buildProviderReliabilityMetrics(telemetryRecords);
-    const verticalCalibration = buildVerticalCalibration(allLeads);
-    const leadById = new Map(allLeads.map((lead) => [lead.id, lead]));
-    const measuredOutreachStatuses = new Set(['queued', 'provider_accepted', 'delivered', 'manual_recorded']);
-    const channelNames = ['email', 'whatsapp', 'phone', 'instagram', 'facebook', 'linkedin', 'contact_form'];
-    const channelOutcomes = channelNames.map((channel) => {
-      const attempts = outreachAttempts.filter((attempt) => attempt.channel === channel);
-      const measured = attempts.filter((attempt) => measuredOutreachStatuses.has(String(attempt.status)));
-      const leadsForChannel = measured.map((attempt) => leadById.get(String(attempt.leadId))).filter(Boolean) as typeof allLeads;
-      const repliesForChannel = leadsForChannel.filter((lead) => ['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length;
-      const meetingsForChannel = leadsForChannel.filter((lead) => ['meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length;
-      const wonForChannel = leadsForChannel.filter((lead) => lead.status === 'won').length;
-      return {
-        channel,
-        attempts: attempts.length,
-        simulatedAttempts: attempts.filter((attempt) => String(attempt.status) === 'simulated').length,
-        measuredAttempts: measured.length,
-        replies: repliesForChannel,
-        meetings: meetingsForChannel,
-        won: wonForChannel,
-        replyRate: measured.length ? Math.round(repliesForChannel / measured.length * 100) : null,
-        meetingRate: measured.length ? Math.round(meetingsForChannel / measured.length * 100) : null,
-        winRate: measured.length ? Math.round(wonForChannel / measured.length * 100) : null,
-      };
-    });
-    const channelSelections = channelNames.map((channel) => {
-      const selected = allLeads.filter((lead) => lead.contactStrategy?.recommendedChannel === channel);
-      return { channel, selected: selected.length, positiveOutcomes: selected.filter((lead) => ['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(lead.status)).length };
-    });
     res.json({
       generatedAt: new Date().toISOString(),
       scope: 'All saved leads and searches',
@@ -341,8 +276,6 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
           perQualifiedLead: qualifiedLeads > 0 && reviewDurations.length ? reviewDurations.reduce((sum, duration) => sum + duration, 0) / qualifiedLeads : null,
         },
         runMetrics,
-        channelOutcomes,
-        channelSelections,
       },
       avgScore,
       avgConfidence,
@@ -351,13 +284,12 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
       humanGateMetrics,
       providerReliability,
       providerCircuits: getProviderCircuitSnapshot(),
-      verticalCalibration,
       securityPosture: getSecurityPosture(),
       topIndustries,
       topCities,
       lostReasons: lostReasonsMap,
-      priorityCohorts,
-      scoreBands,
+      priorityResults,
+      channelResults,
     });
   } catch (err: any) {
     logger.error({ err: err?.message || String(err) }, 'Failed to calculate sales metrics');
@@ -368,11 +300,6 @@ metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
 metricsRouter.get('/evaluation/rejection-feedback', requireAdminAuth, async (_req: Request, res: Response) => {
   const reviews = await db.listHumanReviews();
   res.json({ generatedAt: new Date().toISOString(), feedback: summarizeRejectionFeedback(reviews) });
-});
-
-metricsRouter.get('/evaluation/outcome-calibration', requireAdminAuth, async (_req: Request, res: Response) => {
-  const leads = await db.listLeads();
-  res.json(buildOutcomeCalibrationReport(leads));
 });
 
 const ALL_CANONICAL_SIGNALS = Object.entries(SIGNALS).map(([type, info]) => ({ type, kind: info.kind }));

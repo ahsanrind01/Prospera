@@ -17,14 +17,16 @@ import { useConversationStream } from '../../lib/useConversationStream';
 import { ApprovalQueue } from './ApprovalQueue';
 import { ConversationInbox } from './ConversationInbox';
 import { ClientConsole } from './ClientConsole';
-import { ModePerformanceBoard } from './ModePerformanceBoard';
+import { WhatWorks } from './WhatWorks';
 import { ProofReviewPanel } from './ProofReviewPanel';
 import { CalibrationPanel } from './CalibrationPanel';
+import { RecordAnswer } from './RecordAnswer';
 import { ReplySlaQueue } from './ReplySlaQueue';
 import { OperatorOverview } from './OperatorOverview';
 import { FollowUpQueue } from './FollowUpQueue';
 import { ProspectReviewQueue } from './ProspectReviewQueue';
 import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
+import type { LeadRecord } from '../../types';
 
 export type OperatorView =
   | 'overview'
@@ -52,7 +54,7 @@ const TABS: { view: OperatorView; label: string; Icon: React.ElementType; starts
   { view: 'proofs', label: 'Reports and demos', Icon: Sparkles },
 ];
 
-export const OperatorWorkspace: React.FC<{ onOpenLead?: (leadId: string) => void }> = ({ onOpenLead }) => {
+export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (leadId: string) => void }> = ({ leads, onOpenLead }) => {
   // The SLA queue is the operator home because it is the shortest path from
   // attention to revenue. The measured overview remains one click away.
   const [currentView, setCurrentView] = useState<OperatorView>('replies');
@@ -61,6 +63,9 @@ export const OperatorWorkspace: React.FC<{ onOpenLead?: (leadId: string) => void
   const [pendingCount, setPendingCount] = useState<number>(0);
   const [pendingRepliesCount, setPendingRepliesCount] = useState<number>(0);
   const [pendingProspectsCount, setPendingProspectsCount] = useState<number>(0);
+  /** The business whose answer the user wants to write down, chosen in the list of follow-ups. */
+  const [answeredLeadId, setAnsweredLeadId] = useState<string | null>(null);
+  const [savedAnswers, setSavedAnswers] = useState(0);
   const isVisible = useDocumentVisibility();
 
   const { isConnected } = useConversationStream(undefined, (event) => {
@@ -115,7 +120,7 @@ export const OperatorWorkspace: React.FC<{ onOpenLead?: (leadId: string) => void
                 {startsGroup && <span aria-hidden="true" className="mx-1 hidden h-6 w-px bg-slate-200 dark:bg-slate-700 sm:block" />}
                 <button
                   type="button"
-                  onClick={() => setCurrentView(view)}
+                  onClick={() => { setAnsweredLeadId(null); setCurrentView(view); }}
                   aria-current={active ? 'page' : undefined}
                   className={`flex items-center gap-1.5 rounded-xl px-3 py-2 transition ${
                     active ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -142,9 +147,14 @@ export const OperatorWorkspace: React.FC<{ onOpenLead?: (leadId: string) => void
         {currentView === 'overview' && <OperatorOverview onReplyCountChange={setPendingRepliesCount} />}
         {currentView === 'approvals' && <ApprovalQueue onActionComplete={fetchClientsAndCounts} />}
         {currentView === 'prospects' && <ProspectReviewQueue onCountChange={setPendingProspectsCount} onOpenLead={onOpenLead} />}
-        {currentView === 'replies' && <ReplySlaQueue onCountChange={setPendingRepliesCount} />}
+        {currentView === 'replies' && (
+          <div className="space-y-5">
+            <RecordAnswer leadId={answeredLeadId} onSaved={() => setSavedAnswers((count) => count + 1)} />
+            <ReplySlaQueue key={savedAnswers} onCountChange={setPendingRepliesCount} onOpenLead={onOpenLead} />
+          </div>
+        )}
         {currentView === 'inbox' && <ConversationInbox />}
-        {currentView === 'followups' && <FollowUpQueue onOpenLead={onOpenLead} />}
+        {currentView === 'followups' && <FollowUpQueue onOpenLead={onOpenLead} onAnswered={(leadId) => { setAnsweredLeadId(leadId); setCurrentView('replies'); }} />}
         {currentView === 'clients' && (
           <div className="space-y-4">
             <div className="flex items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
@@ -169,7 +179,7 @@ export const OperatorWorkspace: React.FC<{ onOpenLead?: (leadId: string) => void
             )}
           </div>
         )}
-        {currentView === 'performance' && <ModePerformanceBoard />}
+        {currentView === 'performance' && <WhatWorks leads={leads} />}
         {currentView === 'proofs' && <ProofReviewPanel />}
         {currentView === 'calibration' && <CalibrationPanel />}
       </div>

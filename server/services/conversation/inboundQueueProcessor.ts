@@ -5,6 +5,7 @@ import { runConversationTurn } from './engine';
 import { InboundEventRecord } from '../../../src/types';
 import { logger } from '../../../lib/core/logger';
 import { normalizePhone } from '../../../lib/leadEngine/dedupe';
+import { wasContacted } from '../../../lib/leadEngine/leadStateMachine';
 import { processInboundReply } from '../../../agents/replyClassifier';
 
 let workerRunning = false;
@@ -41,10 +42,9 @@ export async function processInboundEvent(event: InboundEventRecord): Promise<bo
       return true;
     }
 
-    // Conversation processing remains authoritative for the delivery engine,
-    // but also attach a classified reply to a known acquisition lead when the
-    // sender can be matched. This closes the non-email reply -> SLA path.
-    const knownLeads = await db.listLeads();
+    // A business that we wrote to can also answer in a chat. Only then is the
+    // message an answer: a lead that we never contacted is a normal customer here.
+    const knownLeads = (await db.listLeads()).filter(wasContacted);
 
     for (const item of normalizedInbounds) {
       const sender = String(item.customerExternalId || '').trim();

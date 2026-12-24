@@ -1,11 +1,12 @@
 import { decideLead, decisionFields } from '../../../lib/leadEngine/leadDecision';
 import { DEFAULT_MODE } from '../../../lib/leadEngine/leadGenModes';
+import { wasContacted } from '../../../lib/leadEngine/leadStateMachine';
 import { scoreSignals } from '../../../lib/signals/signalClusters';
 import type { EngagementSignalType } from '../../../lib/signals/signalList';
 import { logger } from '../../../lib/core/logger';
 import { emitTrace } from '../../../orchestrator/telemetryEvents';
 import type { DemoAgentRecord, EnrichmentOutput, HarvestedSignal, SignalHarvestOutput } from '../../../src/types';
-import { getActiveWeights } from '../calibration/weightOverrides';
+import { getActiveAdjustments } from '../calibration/weightOverrides';
 import { db } from '../../db/database';
 
 const queuedFollowUps = new Set<string>();
@@ -49,7 +50,8 @@ export async function recordDemoEngagement(event: DemoEngagementEvent): Promise<
     return;
   }
   // The business gets the link with the first message. A visit before that is the user who checks the page.
-  if (!(await db.listOutreachAttemptsForLead(agent.leadId)).length) return;
+  const lead = await db.getLead(agent.leadId);
+  if (!lead || !wasContacted(lead)) return;
 
   const now = new Date().toISOString();
   const updates: Partial<DemoAgentRecord> = { lastViewedAt: now, firstViewedAt: agent.firstViewedAt || now };
@@ -62,16 +64,15 @@ export async function recordDemoEngagement(event: DemoEngagementEvent): Promise<
   }
   await db.updateDemoAgent(agent.id, updates);
 
-  const lead = await db.getLead(agent.leadId);
   const { type, weight, detail } = INTEREST[kind];
   // Once is enough: the tenth visit says the same as the first.
-  if (!lead || lead.signalHarvest?.signals.some((signal) => signal.type === type)) return;
+  if (lead.signalHarvest?.signals.some((signal) => signal.type === type)) return;
 
   const signal: HarvestedSignal = { kind: 'engagement', type, strength: 'strong', weight, detail, source: 'operator', corroborated: true, observedAt: now };
   const signals = [...(lead.signalHarvest?.signals || []), signal];
   const mode = lead.mode || DEFAULT_MODE;
   const harvest: SignalHarvestOutput = {
-    mode, stagesCompleted: [], skipped: [], harvestedAt: now, ...lead.signalHarvest, signals, ...scoreSignals(signals, await getActiveWeights()),
+    mode, stagesCompleted: [], skipped: [], harvestedAt: now, ...lead.signalHarvest, signals, ...scoreSignals(signals, await getActiveAdjustments()),
   };
   const decision = decideLead({ raw: lead.raw, enrichment: lead.enrichment || {} as EnrichmentOutput, harvest });
   await db.updateLead(lead.id, { signalHarvest: harvest, ...decisionFields(decision) });

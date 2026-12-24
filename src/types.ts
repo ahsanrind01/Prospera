@@ -447,6 +447,8 @@ export interface RawLeadData {
   sourceObservations?: LeadSourceObservation[];
   /** Questions about this business that the user has answered with "go on". They are not asked again. */
   answeredQuestions?: string[];
+  /** Addresses that sent our email back. They are never used again, also when the website still shows them. */
+  bouncedEmails?: string[];
   socialProfile?: SocialProfile;
   socialProfiles?: SocialProfile[];
   contactDiscovery?: EnrichmentOutput['contactDiscovery'];
@@ -948,6 +950,8 @@ export type ReplyCategory =
 export interface InboundReply {
   id: string;
   leadId?: string | null;
+  /** Filled in for the screens. */
+  leadName?: string | null;
   runId?: string | null;
   messageText: string;
   channel: string;
@@ -1446,16 +1450,17 @@ export type ReviewRequestStatus = 'queued' | 'sent' | 'clicked' | 'completed' | 
 export type CampaignStatus = 'draft' | 'awaiting_approval' | 'running' | 'paused' | 'completed' | 'cancelled';
 
 export interface CalibrationStat {
-  dimension: 'mode' | 'offer_tier' | 'signal_type' | 'category';
+  /** "all" is the average that each signal is compared with. */
+  dimension: 'all' | 'signal_type';
   key: string;
   contacted: number;
+  /** Good answers only: a no does not count. */
   replied: number;
   won: number;
   replyRate: number | null;
-  winRate: number | null;
-  /** Wilson score lower bound at 95% — used instead of raw rate for ranking. */
+  /** The range in which the real rate lies with 95% certainty (Wilson score). */
   replyRateLowerBound: number | null;
-  winRateLowerBound: number | null;
+  replyRateUpperBound: number | null;
   sufficientSample: boolean;
 }
 
@@ -1475,7 +1480,6 @@ export interface CalibrationReport {
   windowEnd: string;
   stats: CalibrationStat[];
   proposals: WeightProposal[];
-  dealValueMae: number | null;   // |estimatedDealValue − actual monthlyFee×12| for won leads
   status: 'proposed' | 'applied' | 'rejected';
   appliedAt: string | null;
   appliedBy: string | null;

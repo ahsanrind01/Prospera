@@ -53,7 +53,7 @@ export async function testProofAndDemo() {
   assert.equal((await db.getLead(lead.id))!.signalHarvest!.signals.length, 1, 'your own test is not interest from the business');
 
   // After it, interest puts the lead on top. The same visit does not count twice.
-  await db.recordManualOutreachAttempt('proof_attempt_1', 'email:mike@smithtree.example.com', lead.id, 'email');
+  for (const status of ['qualified_no_contact', 'contacted'] as const) await db.updateLead(lead.id, { status });
   for (const kind of ['view', 'view', 'message'] as const) await recordDemoEngagement({ slug: demo.slug, kind });
   const visited = (await db.getDemoAgentBySlug(demo.slug))!;
   assert.deepEqual([visited.viewCount, visited.messageCount, visited.reachedBookingIntent], [2, 1, false]);

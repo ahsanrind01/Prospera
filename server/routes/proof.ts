@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
 import { renderProofAsset } from '../services/proof/proofAssetRenderer';
 import { logger } from '../../lib/core/logger';
+import { wasContacted } from '../../lib/leadEngine/leadStateMachine';
 
 export const proofRouter = Router();
 
@@ -42,7 +43,8 @@ proofRouter.get('/proof/:slug', async (req: Request, res: Response) => {
     }
 
     // The business gets the link with the first message. A visit before that is the user who checks the page.
-    if ((await db.listOutreachAttemptsForLead(asset.leadId)).length) {
+    const lead = await db.getLead(asset.leadId);
+    if (lead && wasContacted(lead)) {
       await db.updateProofAsset(asset.id, {
         viewCount: (asset.viewCount || 0) + 1,
         firstViewedAt: asset.firstViewedAt || nowIso,

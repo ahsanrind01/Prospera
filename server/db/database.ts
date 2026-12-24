@@ -1549,50 +1549,6 @@ class DatabaseService {
     }
   }
 
-  async getModeMetrics(filters: { since?: string } = {}): Promise<Array<{ mode: LeadGenMode; total: number; qualified: number; contacted: number; replied: number; booked: number; closed: number }>> {
-    await this.init();
-    const MODES: LeadGenMode[] = ['website', 'ai_agent', 'instagram', 'facebook', 'reviews'];
-    const buckets: Record<LeadGenMode, { mode: LeadGenMode; total: number; qualified: number; contacted: number; replied: number; booked: number; closed: number }> =
-      Object.fromEntries(MODES.map((mode) => [mode, { mode, total: 0, qualified: 0, contacted: 0, replied: 0, booked: 0, closed: 0 }])) as Record<LeadGenMode, { mode: LeadGenMode; total: number; qualified: number; contacted: number; replied: number; booked: number; closed: number }>;
-
-    // Predicates mirror the ungrouped sales metrics in server.ts, verbatim.
-    const tally = (mode: LeadGenMode, status: string, finalScore: number | null | undefined, contactedAt: string | null | undefined) => {
-      const bucket = buckets[mode] || buckets.website;
-      bucket.total += 1;
-      if ((finalScore ?? 0) >= 60 && !['rejected', 'failed', 'verification_required'].includes(status)) bucket.qualified += 1;
-      if (Boolean(contactedAt) || ['sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'].includes(status)) bucket.contacted += 1;
-      if (['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'].includes(status)) bucket.replied += 1;
-      if (['meeting_booked', 'proposal_sent', 'won'].includes(status)) bucket.booked += 1;
-      if (status === 'won') bucket.closed += 1;
-    };
-
-    if (this.useMemoryFallback || !this.db || !this.pool) {
-      for (const lead of Object.values(this.memoryFallback.leads)) {
-        if (filters.since && lead.createdAt < filters.since) continue;
-        const mode = ((lead as any).mode as LeadGenMode) || this.memoryFallback.runs[lead.runId]?.mode || 'website';
-        tally(mode, lead.status, lead.finalScore, lead.salesOutcome?.contactedAt);
-      }
-      return MODES.map((mode) => buckets[mode]);
-    }
-    try {
-      const params: any[] = [];
-      let where = '';
-      if (filters.since) { params.push(filters.since); where = 'WHERE l.created_at >= $1'; }
-      // Legacy null-mode leads attribute to the run's mode, else the default 'website'.
-      const result = await this.pool.query(
-        `SELECT COALESCE(l.mode, r.mode, 'website') AS mode, l.status AS status, l.final_score AS "finalScore", l.sales_outcome AS "salesOutcome"
-         FROM leads l JOIN runs r ON l.run_id = r.id ${where}`,
-        params
-      );
-      for (const row of result.rows) {
-        tally((row.mode as LeadGenMode) || 'website', row.status, row.finalScore, row.salesOutcome?.contactedAt ?? null);
-      }
-      return MODES.map((mode) => buckets[mode]);
-    } catch (err: any) {
-      return this.throwPersistenceFailure('Counting the leads', err);
-    }
-  }
-
   async getLead(leadId: string): Promise<LeadRecord | null> {
     await this.init();
     if (this.useMemoryFallback || !this.db) {
@@ -1889,6 +1845,16 @@ class DatabaseService {
     if (result.rowCount) return { claimed: true, existing: result.rows[0] };
     const existing = await this.pool.query('SELECT idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt" FROM outreach_attempts WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey]);
     return { claimed: false, existing: existing.rows[0] };
+  }
+
+  /** The email came back, so nobody got it. It does not count for the 30-day pause, the follow-ups or the reports. */
+  async failOutreachAttempts(leadId: string, contactKey: string): Promise<void> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      for (const attempt of this.memoryFallback.outreachAttempts) if (attempt.leadId === leadId && attempt.contactKey === contactKey) attempt.status = 'failed';
+      return;
+    }
+    await this.pool.query("UPDATE outreach_attempts SET status = 'failed' WHERE lead_id = $1 AND contact_key = $2", [leadId, contactKey]);
   }
 
   /**
@@ -5803,209 +5769,100 @@ class DatabaseService {
     }
   }
 
-  // --- Calibration Reports ---
-  async createCalibrationReport(data: Omit<CalibrationReport, 'id'> & { id?: string }): Promise<CalibrationReport> {
+  // --- Learning from the answers ---
+  async createCalibrationReport(data: Omit<CalibrationReport, 'id'>): Promise<CalibrationReport> {
     await this.init();
-    const id = data.id || `cal_${randomUUID()}`;
-    const record: CalibrationReport = {
-      ...data,
-      id,
-      dealValueMae: data.dealValueMae ?? null,
-      status: data.status || 'proposed',
-      appliedAt: data.appliedAt || null,
-      appliedBy: data.appliedBy || null,
-    };
-
+    const report: CalibrationReport = { ...data, id: `cal_${randomUUID()}` };
     if (this.useMemoryFallback || !this.db) {
-      this.memoryFallback.calibrationReports[id] = record;
-      return record;
+      this.memoryFallback.calibrationReports[report.id] = report;
+      return report;
     }
-
     try {
-      await this.db.insert(calibrationReports).values({
-        id: record.id,
-        generatedAt: record.generatedAt,
-        windowStart: record.windowStart,
-        windowEnd: record.windowEnd,
-        stats: record.stats,
-        proposals: record.proposals,
-        dealValueMae: record.dealValueMae,
-        status: record.status,
-        appliedAt: record.appliedAt,
-        appliedBy: record.appliedBy,
-        createdAt: record.generatedAt,
-      });
-      return record;
+      await this.db.insert(calibrationReports).values({ ...report, createdAt: report.generatedAt });
+      return report;
     } catch (err: any) {
-      logger.error({ err: err.message, id }, 'Error creating calibration report in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Create calibration report', err);
-      this.memoryFallback.calibrationReports[id] = record;
-      return record;
+      return this.throwPersistenceFailure('Saving the scoring report', err);
     }
   }
 
   async getCalibrationReport(id: string): Promise<CalibrationReport | null> {
     await this.init();
-    if (!id) return null;
-    if (this.useMemoryFallback || !this.db) {
-      return this.memoryFallback.calibrationReports[id] || null;
-    }
-
+    if (this.useMemoryFallback || !this.db) return this.memoryFallback.calibrationReports[id] || null;
     try {
-      const rows = await this.db.select().from(calibrationReports).where(eq(calibrationReports.id, id)).limit(1);
-      if (rows.length === 0) return null;
-      const r = rows[0];
-      return {
-        id: r.id,
-        generatedAt: r.generatedAt,
-        windowStart: r.windowStart,
-        windowEnd: r.windowEnd,
-        stats: r.stats as any,
-        proposals: r.proposals as any,
-        dealValueMae: r.dealValueMae,
-        status: r.status as any,
-        appliedAt: r.appliedAt,
-        appliedBy: r.appliedBy,
-      };
+      const [row] = await this.db.select().from(calibrationReports).where(eq(calibrationReports.id, id)).limit(1);
+      return row || null;
     } catch (err: any) {
-      logger.error({ err: err.message, id }, 'Error getting calibration report from PostgreSQL');
-      return this.memoryFallback.calibrationReports[id] || null;
+      return this.throwPersistenceFailure('Reading the scoring report', err);
     }
   }
 
-  async listCalibrationReports(status?: string): Promise<CalibrationReport[]> {
+  /** The newest first. */
+  async listCalibrationReports(): Promise<CalibrationReport[]> {
     await this.init();
-    if (this.useMemoryFallback || !this.db) {
-      let list = Object.values(this.memoryFallback.calibrationReports);
-      if (status) list = list.filter((r) => r.status === status);
-      return list.sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
-    }
-
+    if (this.useMemoryFallback || !this.db) return Object.values(this.memoryFallback.calibrationReports).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
     try {
-      const query = status
-        ? this.db.select().from(calibrationReports).where(eq(calibrationReports.status, status as any)).orderBy(desc(calibrationReports.generatedAt))
-        : this.db.select().from(calibrationReports).orderBy(desc(calibrationReports.generatedAt));
-      const rows = await query;
-      return rows.map((r) => ({
-        id: r.id,
-        generatedAt: r.generatedAt,
-        windowStart: r.windowStart,
-        windowEnd: r.windowEnd,
-        stats: r.stats as any,
-        proposals: r.proposals as any,
-        dealValueMae: r.dealValueMae,
-        status: r.status as any,
-        appliedAt: r.appliedAt,
-        appliedBy: r.appliedBy,
-      }));
+      return await this.db.select().from(calibrationReports).orderBy(desc(calibrationReports.generatedAt));
     } catch (err: any) {
-      logger.error({ err: err.message }, 'Error listing calibration reports from PostgreSQL');
-      let list = Object.values(this.memoryFallback.calibrationReports);
-      if (status) list = list.filter((r) => r.status === status);
-      return list.sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
+      return this.throwPersistenceFailure('Listing the scoring reports', err);
     }
   }
 
-  async updateCalibrationReport(id: string, updates: Partial<CalibrationReport>): Promise<CalibrationReport | null> {
+  async updateCalibrationReport(id: string, decision: Pick<CalibrationReport, 'status' | 'appliedAt' | 'appliedBy'>): Promise<CalibrationReport | null> {
     await this.init();
-    const existing = await this.getCalibrationReport(id);
-    if (!existing) return null;
-    const updated: CalibrationReport = { ...existing, ...updates, id };
-
     if (this.useMemoryFallback || !this.db) {
-      this.memoryFallback.calibrationReports[id] = updated;
-      return updated;
+      const known = this.memoryFallback.calibrationReports[id];
+      return known ? this.memoryFallback.calibrationReports[id] = { ...known, ...decision } : null;
     }
-
     try {
-      await this.db
-        .update(calibrationReports)
-        .set({
-          status: updated.status,
-          appliedAt: updated.appliedAt,
-          appliedBy: updated.appliedBy,
-        })
-        .where(eq(calibrationReports.id, id));
-      return updated;
+      const [row] = await this.db.update(calibrationReports).set(decision).where(eq(calibrationReports.id, id)).returning();
+      return row || null;
     } catch (err: any) {
-      logger.error({ err: err.message, id }, 'Error updating calibration report in PostgreSQL');
-      this.memoryFallback.calibrationReports[id] = updated;
-      return updated;
+      return this.throwPersistenceFailure('Saving the decision', err);
     }
   }
 
-  // --- Signal Weight Overrides ---
-  async createSignalWeightOverride(data: {
-    signalType: MoneySignalType | PainSignalType;
-    weight: number;
-    version: number;
-    sourceReportId?: string;
-    appliedBy: string;
-  }): Promise<any> {
+  /** Puts new scoring changes in the place of the old ones of the same signals. The old ones stay stored, so every change can be followed. */
+  async replaceSignalWeightOverrides(changes: Array<{ signalType: MoneySignalType | PainSignalType; weight: number; sourceReportId: string; appliedBy: string }>): Promise<void> {
     await this.init();
-    const id = `wgt_${randomUUID()}`;
-    const now = new Date().toISOString();
-    const record = {
-      id,
-      signalType: data.signalType,
-      weight: data.weight,
-      version: data.version,
-      sourceReportId: data.sourceReportId || null,
-      appliedBy: data.appliedBy,
-      appliedAt: now,
-      isActive: true,
-      createdAt: now,
-    };
-
+    const now = new Date();
+    const rows = changes.map((change) => ({ ...change, id: `wgt_${randomUUID()}`, version: Math.floor(now.getTime() / 1000), appliedAt: now.toISOString(), isActive: true, createdAt: now.toISOString() }));
+    if (!rows.length) return;
     if (this.useMemoryFallback || !this.db) {
-      this.memoryFallback.signalWeightOverrides[id] = record;
-      return record;
+      await this.deactivateSignalWeightOverrides(rows.map((row) => row.signalType));
+      for (const row of rows) this.memoryFallback.signalWeightOverrides[row.id] = row;
+      return;
     }
-
     try {
-      await this.db.insert(signalWeightOverrides).values(record);
-      return record;
+      await this.db.transaction(async (tx) => {
+        await tx.update(signalWeightOverrides).set({ isActive: false }).where(and(eq(signalWeightOverrides.isActive, true), inArray(signalWeightOverrides.signalType, rows.map((row) => row.signalType))));
+        await tx.insert(signalWeightOverrides).values(rows);
+      });
     } catch (err: any) {
-      logger.error({ err: err.message, id }, 'Error creating signal weight override in PostgreSQL');
-      this.memoryFallback.signalWeightOverrides[id] = record;
-      return record;
+      this.throwPersistenceFailure('Saving the scoring changes', err);
     }
   }
 
-  async getActiveSignalWeightOverrides(): Promise<any[]> {
+  async getActiveSignalWeightOverrides(): Promise<Array<{ signalType: string; weight: number; appliedBy: string; appliedAt: string }>> {
     await this.init();
-    if (this.useMemoryFallback || !this.db) {
-      return Object.values(this.memoryFallback.signalWeightOverrides).filter((w: any) => w.isActive);
-    }
-
+    if (this.useMemoryFallback || !this.db) return Object.values(this.memoryFallback.signalWeightOverrides).filter((row: any) => row.isActive) as any[];
     try {
       return await this.db.select().from(signalWeightOverrides).where(eq(signalWeightOverrides.isActive, true));
     } catch (err: any) {
-      logger.error({ err: err.message }, 'Error getting active signal weight overrides from PostgreSQL');
-      return Object.values(this.memoryFallback.signalWeightOverrides).filter((w: any) => w.isActive);
+      return this.throwPersistenceFailure('Reading the scoring changes', err);
     }
   }
 
   async deactivateSignalWeightOverrides(signalTypes: string[]): Promise<void> {
     await this.init();
-    if (signalTypes.length === 0) return;
-
     if (this.useMemoryFallback || !this.db) {
-      for (const item of Object.values(this.memoryFallback.signalWeightOverrides) as any[]) {
-        if (signalTypes.includes(item.signalType)) {
-          item.isActive = false;
-        }
-      }
+      for (const row of Object.values(this.memoryFallback.signalWeightOverrides) as any[]) if (signalTypes.includes(row.signalType)) row.isActive = false;
       return;
     }
-
     try {
-      await this.db
-        .update(signalWeightOverrides)
-        .set({ isActive: false })
+      await this.db.update(signalWeightOverrides).set({ isActive: false })
         .where(and(eq(signalWeightOverrides.isActive, true), inArray(signalWeightOverrides.signalType, signalTypes as any)));
     } catch (err: any) {
-      logger.error({ err: err.message }, 'Error deactivating signal weight overrides in PostgreSQL');
+      this.throwPersistenceFailure('Taking back a scoring change', err);
     }
   }
 

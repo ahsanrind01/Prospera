@@ -32,6 +32,10 @@ export async function testRecords() {
     [stages.discovered, stages.qualified, stages.enriched, stages.contacted, stages.replied, stages.meetings, stages.proposals, stages.won, conversions.contactedToReply],
     [10, 2, 3, 3, 2, 1, 1, 1, 66.67],
   );
+  // "I sent it" gives a lead the status "sent". It was contacted then, and one answer from four is not 100%.
+  const sent = ['a', 'b', 'c'].map((id) => ({ id, status: 'sent' as const, raw: {}, disposition: 'hot' }));
+  const reached = calculateFunnelMetrics([...sent, { id: 'd', status: 'interested' as const, raw: {}, disposition: 'hot' }], [], []);
+  assert.deepEqual([reached.stages.contacted, reached.stages.replied, reached.conversions.contactedToReply], [4, 1, 25]);
   const revenue = calculateRevenueMetrics(leads, 10);
   assert.deepEqual([revenue.realizedByCurrency, revenue.revenuePer1000DiscoveredByCurrency, revenue.completeness], [{ USD: 5000 }, { USD: 500000 }, 'complete_for_won_customers']);
   assert.equal(calculateRevenueMetrics([{ ...leads[0], salesOutcome: undefined }], 10).completeness, 'partial');

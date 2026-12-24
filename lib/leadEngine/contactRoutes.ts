@@ -25,7 +25,7 @@ export function buildContactRoutes(raw: RawLeadData, enrichment?: EnrichmentOutp
   const checks = raw.contactVerification;
   const contacts = enrichment?.contactDiscovery;
 
-  const email = enrichment?.detectedEmail || raw.email;
+  const email = [enrichment?.detectedEmail, raw.email].find((value) => value && !raw.bouncedEmails?.includes(value.toLowerCase()));
   if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && checks?.email !== 'invalid' && emailBelongsToBusiness(email, raw)) {
     const source = contacts?.emails?.find((item) => item.value.toLowerCase() === email.toLowerCase())?.source || 'public_business_data';
     add('email', email, isChecked(checks?.email), source, isPersonal(email, raw.category));

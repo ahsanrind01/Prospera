@@ -753,7 +753,7 @@ export const calibrationReports = pgTable('calibration_reports', {
   windowEnd: text('window_end').notNull(),
   stats: jsonb('stats').$type<CalibrationStat[]>().notNull(),
   proposals: jsonb('proposals').$type<WeightProposal[]>().notNull(),
-  dealValueMae: real('deal_value_mae'),
+  dealValueMae: real('deal_value_mae'), // Filled by older versions.
   status: text('status').$type<'proposed' | 'applied' | 'rejected'>().notNull().default('proposed'),
   appliedAt: text('applied_at'),
   appliedBy: text('applied_by'),
@@ -765,7 +765,9 @@ export const calibrationReports = pgTable('calibration_reports', {
 export const signalWeightOverrides = pgTable('signal_weight_overrides', {
   id: text('id').primaryKey(), // wgt_...
   signalType: text('signal_type').$type<MoneySignalType | PainSignalType>().notNull(),
+  /** The points that are added to the signal's own points, for example 15 or -10. */
   weight: integer('weight').notNull(),
+  /** The second in which it was accepted. */
   version: integer('version').notNull(),
   sourceReportId: text('source_report_id').references(() => calibrationReports.id),
   appliedBy: text('applied_by').notNull(),

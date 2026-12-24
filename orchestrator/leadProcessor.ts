@@ -92,6 +92,7 @@ async function research(raw: RawLeadData, context: ProcessContext, leadId: strin
   const { runId, ensureActive = async () => {} } = context;
   const enrichment = await withAgentTelemetry('enrichment', { runId, leadId }, () =>
     runEnrichmentAgent(raw, (message, data) => say('enrichment', 'info', message, data)));
+  if (raw.bouncedEmails?.includes(enrichment.detectedEmail?.toLowerCase() || '')) enrichment.detectedEmail = null;
   await ensureActive();
   await save('enriched', { raw, enrichment });
   say('enrichment', 'completed', enrichment.summary, { websiteQuality: enrichment.websiteQuality, evidence: enrichment.evidence });
@@ -185,6 +186,21 @@ export async function continueLead(lead: LeadRecord): Promise<LeadResult> {
 }
 
 /**
+ * The email came back, so nobody at this business has read it. That address is
+ * not used again, the contact does not count, and the lead gets an email to
+ * another address or, without one, words for a call.
+ */
+export async function replaceDeadAddress(lead: LeadRecord, address: string): Promise<LeadResult> {
+  const dead = address.toLowerCase();
+  const raw = { ...structuredClone(lead.raw), bouncedEmails: [...new Set([...(lead.raw.bouncedEmails || []), dead])] };
+  await db.failOutreachAttempts(lead.id, `email:${dead}`);
+  const { say, move } = leadLog(lead.runId, lead.id, raw.name);
+  say('contact_strategy', 'info', `The email to ${dead} came back. Looking for another way to reach "${raw.name}".`);
+  const waiting = await move('nurture', { raw, sentAt: null });
+  return processLead(raw, { runId: lead.runId, goOn: true }, waiting);
+}
+
+/**
  * Checks a stored lead again. A lead that was put aside goes through every
  * step. A lead that the user works on keeps its place and its texts, and only
  * its facts and its score are renewed. It starts again when its text is not
@@ -222,7 +238,8 @@ export async function recheckLead(raw: RawLeadData, context: ProcessContext, lea
 
 /** Something happened after the last contact: a new fact, or a visit to the demo. True when there was no contact. */
 async function hasNewReason(leadId: string, harvest: SignalHarvestOutput): Promise<boolean> {
-  const contacts = (await db.listOutreachAttemptsForLead(leadId)).map((attempt) => Date.parse(String(attempt.createdAt))).filter(Number.isFinite);
+  const contacts = (await db.listOutreachAttemptsForLead(leadId))
+    .filter((attempt) => attempt.status !== 'failed').map((attempt) => Date.parse(String(attempt.createdAt))).filter(Number.isFinite);
   if (!contacts.length) return true;
   const last = Math.max(...contacts);
   return harvest.signals.some((signal) => ['change', 'engagement'].includes(signal.kind) && Date.parse(signal.observedAt) > last);

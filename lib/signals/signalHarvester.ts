@@ -1,6 +1,6 @@
 import { db } from '../../server/db/database';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
-import { getActiveWeights } from '../../server/services/calibration/weightOverrides';
+import { getActiveAdjustments } from '../../server/services/calibration/weightOverrides';
 import {
   EnrichmentOutput, HarvestedSignal, LeadGenMode, LeadTruthClaim, LeadTruthDomain, LeadTruthSourceKind, RawLeadData, SignalHarvestOutput, TemporalTrigger,
 } from '../../src/types';
@@ -96,7 +96,7 @@ export async function harvestSignals(input: {
       logger.error({ err: error?.message || String(error), leadId }, '[SignalHarvest] Could not store the evidence for the signals');
     });
 
-    const scores = scoreSignals(found, await getActiveWeights());
+    const scores = scoreSignals(found, await getActiveAdjustments());
     emitTrace({
       runId, leadId, leadName: raw.name, agent: 'signal_harvest', status: 'completed',
       message: `Found ${found.length} signal(s): demand ${scores.moneyScore}, lost inquiries ${scores.painScore}.`,

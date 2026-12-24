@@ -1,4 +1,4 @@
-import { LeadStatus } from '../../src/types';
+import type { LeadRecord, LeadStatus } from '../../src/types';
 
 export class InvalidLeadTransitionError extends Error {
   readonly code = 'INVALID_LEAD_TRANSITION';
@@ -43,13 +43,32 @@ const transitions: Record<LeadStatus, readonly LeadStatus[]> = {
   proposal_sent: ['won', 'lost', 'nurture'],
   won: [],
   lost: ['nurture'],
-  nurture: ['enriching', 'awaiting_approval', 'contacted', 'replied', 'interested', 'meeting_booked', 'lost'],
+  nurture: ['enriching', 'awaiting_approval', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'lost'],
   rejected: ['verification_required'],
   failed: ['enriching', 'verification_required'],
 };
 
 export function canTransitionLead(from: LeadStatus, to: LeadStatus): boolean {
   return from === to || transitions[from]?.includes(to) === true;
+}
+
+const CONTACTED: readonly LeadStatus[] = ['sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'];
+const ANSWERED_WELL: readonly LeadStatus[] = ['replied', 'interested', 'meeting_booked', 'proposal_sent', 'won'];
+
+/** The business got a message or a call from us. Every report counts it the same way. */
+export function wasContacted(lead: Pick<LeadRecord, 'status' | 'sentAt' | 'salesOutcome'>): boolean {
+  return CONTACTED.includes(lead.status) || Boolean(lead.sentAt || lead.salesOutcome?.contactedAt);
+}
+
+/** It answered, and the answer was not a no. It stays true when the business was lost later. */
+export function answeredWell(lead: Pick<LeadRecord, 'status' | 'salesOutcome'>): boolean {
+  const { repliedAt, meetingAt, proposalAt } = lead.salesOutcome || {};
+  return ANSWERED_WELL.includes(lead.status) || Boolean(repliedAt || meetingAt || proposalAt);
+}
+
+/** Any answer from a person, also a no. */
+export function answered(lead: Pick<LeadRecord, 'status' | 'salesOutcome'>): boolean {
+  return answeredWell(lead) || lead.status === 'not_interested';
 }
 
 export function assertLeadTransition(from: LeadStatus, to: LeadStatus): void {

@@ -25,7 +25,7 @@ interface ReplyQueueResponse {
   queue: InboundReply[];
 }
 
-export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }> = ({ onCountChange }) => {
+export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void; onOpenLead?: (leadId: string) => void }> = ({ onCountChange, onOpenLead }) => {
   const [replies, setReplies] = useState<InboundReply[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -101,7 +101,7 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
   };
 
   const categoryLabel = (category: string) =>
-    ({ not_now: 'Not now', wrong_person: 'Wrong person', not_interested: 'Not interested', unsubscribe: 'Asked to stop' } as Record<string, string>)[category] || humanize(category);
+    ({ not_now: 'Not now', referral: 'Named somebody else', wrong_person: 'Wrong person', not_interested: 'Not interested', unsubscribe: 'Asked to stop' } as Record<string, string>)[category] || humanize(category);
 
   const getCategoryBadge = (category: ReplyCategory) => {
     switch (category) {
@@ -143,7 +143,7 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Leads who wrote back. Answer them yourself, then mark each one as done.
+            Businesses that wrote back. Answer them yourself, then mark each one as done.
           </p>
         </div>
 
@@ -158,7 +158,7 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
             <option value="all">All replies ({replies.length})</option>
             <option value="interested">Interested</option>
             <option value="question">Question</option>
-            <option value="referral">Sent you to someone else</option>
+            <option value="referral">Named somebody else</option>
             <option value="not_now">Not now</option>
             <option value="wrong_person">Wrong person</option>
             <option value="not_interested">Not interested</option>
@@ -183,7 +183,7 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
         <div className="py-12 text-center text-slate-400 space-y-1">
           <CheckCircle2 className="w-8 h-8 mx-auto text-emerald-500/80 mb-2" />
           <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">No replies are waiting</p>
-          <p className="text-xs text-slate-500">When a lead writes back, it shows up here.</p>
+          <p className="text-xs text-slate-500">Answers that you write down above wait here until you have answered them.</p>
         </div>
       ) : (
         <div className="space-y-3">
@@ -195,7 +195,12 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
                 className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 hover:border-indigo-300 dark:hover:border-indigo-700 transition bg-slate-50/50 dark:bg-slate-950/40 space-y-2.5"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {reply.leadId && reply.leadName && (
+                      <button type="button" onClick={() => onOpenLead?.(reply.leadId!)} className="text-left text-sm font-semibold text-indigo-700 hover:underline dark:text-indigo-300">
+                        {reply.leadName}
+                      </button>
+                    )}
                     <span
                       className={`text-[12px] font-semibold px-2.5 py-0.5 rounded-full border ${getCategoryBadge(
                         reply.category
@@ -240,11 +245,13 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
                   </div>
                 </div>
 
-                <div className="p-3 bg-white dark:bg-slate-900 rounded-lg border border-slate-100 dark:border-slate-800/80">
-                  <p className="text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
-                    "{reply.messageText}"
-                  </p>
-                </div>
+                {reply.messageText && (
+                  <div className="p-3 bg-white dark:bg-slate-900 rounded-lg border border-slate-100 dark:border-slate-800/80">
+                    <p className="text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                      "{reply.messageText}"
+                    </p>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between text-[12px] text-slate-500 gap-2">
                   <div className="flex items-center gap-3">
@@ -257,7 +264,7 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
                   </div>
                   {reply.extractedIntent && (
                     <span className="italic text-indigo-600 dark:text-indigo-400">
-                      {humanize(reply.extractedIntent)}
+                      {reply.extractedIntent}
                     </span>
                   )}
                 </div>
@@ -275,7 +282,7 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
               <div className="flex items-center gap-2">
                 <Sparkles className="w-5 h-5 text-indigo-600" />
                 <h3 className="font-bold text-slate-900 dark:text-white text-sm">
-                  Mark as done · {categoryLabel(selectedReply.category)}
+                  {selectedReply.leadName || 'Mark as done'} · {categoryLabel(selectedReply.category)}
                 </h3>
               </div>
               <button
@@ -286,10 +293,12 @@ export const ReplySlaQueue: React.FC<{ onCountChange?: (count: number) => void }
               </button>
             </div>
 
-            <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300">
-              <p className="font-semibold text-slate-900 dark:text-white mb-1">They wrote</p>
-              <p className="italic">"{selectedReply.messageText}"</p>
-            </div>
+            {selectedReply.messageText && (
+              <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300">
+                <p className="font-semibold text-slate-900 dark:text-white mb-1">They wrote</p>
+                <p className="italic">"{selectedReply.messageText}"</p>
+              </div>
+            )}
 
             {resolveError && <p role="alert" className="text-[13px] text-rose-700 dark:text-rose-300">{resolveError}</p>}
             <form onSubmit={handleResolve} className="space-y-3">

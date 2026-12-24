@@ -39,7 +39,7 @@ export function startBackgroundJobs(): void {
   timers.push(proofAndDemoExpiryTimer);
 
   const nightlyCalibrationTimer = setInterval(() => {
-    void recomputeCalibration({ windowDays: 60 }).catch((err: any) => {
+    void recomputeCalibration().catch((err: any) => {
       logger.error({ err: err.message }, '[Calibration] Nightly proposal generation failed');
     });
   }, 24 * 60 * 60 * 1000);

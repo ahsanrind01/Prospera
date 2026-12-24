@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+/** Reading a website, the reviews and an address takes longer than a normal request. */
+export const LEAD_WORK_TIMEOUT_MS = 180_000;
+
 export class ApiError extends Error {
   status: number;
   payload: unknown;
@@ -347,15 +350,6 @@ export const providerBudgetsSchema = z.object({
 export const providerHealthSchema = z.object({
   status: z.string().optional(),
   providers: z.record(z.string(), z.any()).optional(),
-}).passthrough();
-
-export const outcomeCalibrationSchema = z.object({
-  sampleSize: z.number().optional(),
-  labeledOutcomes: z.number().optional(),
-  recommendedThreshold: z.number().nullable().optional(),
-  calibratedAt: z.string().optional(),
-  weights: z.record(z.string(), z.number()).optional(),
-  metrics: z.record(z.string(), z.any()).optional(),
 }).passthrough();
 
 export const temporalMonitorStatusSchema = z.object({
