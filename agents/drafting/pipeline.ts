@@ -37,7 +37,7 @@ export function plainMessages(brief: MessageBrief, request: Pick<DraftRequest, '
     // No problem was found, so we ask instead of telling.
     : paragraphs(brief.demand || `I looked at how customers can reach ${brief.business}.`,
       'What happens to a call when nobody can pick up?\n\nI ask because I can set up a text that goes out to the caller right away. Is that useful to you?');
-  const messages: PlainMessage[] = [{ key: 'touch1', text: opening, mention: first?.fact || null, maxWords: request.kind === 'single' ? 80 : 120 }];
+  const messages: PlainMessage[] = [{ key: 'touch1', text: opening, mention: first?.fact || null, maxWords: request.kind === 'single' ? 80 : 90 }];
   if (request.kind === 'single' || !first) return messages;
 
   messages.push({
@@ -47,7 +47,7 @@ export function plainMessages(brief: MessageBrief, request: Pick<DraftRequest, '
   if (second) {
     messages.push({
       key: 'touch3', mention: second.fact, maxWords: 90,
-      text: paragraphs(`One more thing that I noticed. ${second.fact}`, second.offer === first.offer ? 'The same fix covers that.' : second.offer, 'Is that useful to you?'),
+      text: paragraphs(`One more thing. ${second.fact}`, second.offer === first.offer ? 'The same fix covers that.' : second.offer, 'Is that useful to you?'),
     });
   } else if (request.caseStudy) {
     messages.push({ key: 'touch3', mention: request.caseStudy, maxWords: 90, text: paragraphs(request.caseStudy, example) });

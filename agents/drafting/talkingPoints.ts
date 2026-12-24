@@ -26,9 +26,9 @@ export interface MessageBrief {
   demand: string | null;
 }
 
-const TEXT_BACK = 'I can set up a small fix: when nobody can pick up, the caller gets a text right away and can answer it to ask a question or pick a time.';
-const SITE_CHAT = 'I can add a small chat to your website that answers questions, takes the details and offers a time, also while you are on a job.';
-const AFTER_HOURS = 'I can set up a small fix: people who call or write when you are closed get an answer right away, and you see what they need the next morning.';
+const TEXT_BACK = 'I can set up a small fix: when nobody can pick up, the caller gets a text right away and can ask a question or pick a time.';
+const SITE_CHAT = 'I can add a small chat to your website that answers questions and offers a time, also while you are on a job.';
+const AFTER_HOURS = 'I can set up a small fix: people who call or write when you are closed get an answer right away, and you see it in the morning.';
 const FREE_ADVICE = 'That is worth a repair, whatever you do with this email.';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -43,7 +43,7 @@ function monthOf(date: unknown, now: Date): string | null {
 function shortQuote(text: unknown): string | null {
   const words = String(text || '').replace(/["“”]/g, "'").replace(/\s+/g, ' ').trim().split(' ');
   if (words.length < 3) return null;
-  return words.length <= 30 ? words.join(' ') : `${words.slice(0, 28).join(' ').replace(/[,;:.]+$/, '')}...`;
+  return words.length <= 25 ? words.join(' ') : `${words.slice(0, 23).join(' ').replace(/[,;:.]+$/, '')}...`;
 }
 
 const NUMBER_WORDS = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
@@ -63,7 +63,7 @@ const POINTS: Record<string, (value: Facts, now: Date) => Omit<TalkingPoint, 'ty
     const from = month ? ` from ${month}` : '';
     const count = Number(value.unreachableReviewCount) || 1;
     return {
-      subject: month ? `the Google review from ${month}` : 'one of your Google reviews',
+      subject: month ? `the review from ${month}` : 'one of your reviews',
       fact: count > 1
         ? `${NUMBER_WORDS[count] || count} of your Google reviews say that nobody got back to them. One${from} says: "${quote}"`
         : `One of your Google reviews${from} says: "${quote}"`,
@@ -74,7 +74,7 @@ const POINTS: Record<string, (value: Facts, now: Date) => Omit<TalkingPoint, 'ty
   inquiry_form_broken: () => ({ subject: 'your contact page', fact: 'The contact page that your website links to does not open.', offer: `${FREE_ADVICE} ${SITE_CHAT}` }),
   form_capture_at_risk: () => ({
     subject: 'your contact form',
-    fact: 'The contact form on your website does not send the message. It opens the visitor\'s own email program, and not everyone has one set up.',
+    fact: 'The contact form on your website sends nothing by itself. It opens the visitor\'s own email program, and not everyone has one.',
     offer: `${FREE_ADVICE} ${SITE_CHAT}`,
   }),
   ads_to_weak_landing: (value) => value.problem
@@ -84,7 +84,7 @@ const POINTS: Record<string, (value: Facts, now: Date) => Omit<TalkingPoint, 'ty
     ? { subject: 'your emergency service on Google', fact: `Your website offers emergency or 24-hour service, but Google shows that you ${closedWhen(value)}.`, offer: AFTER_HOURS }
     : null,
   closed_evenings_evening_demand: (value) => closedWhen(value)
-    ? { subject: 'calls after you close', fact: `Google shows that you ${closedWhen(value)}. People who need help then may call the next number on the list.`, offer: AFTER_HOURS }
+    ? { subject: 'calls after you close', fact: `Google shows that you ${closedWhen(value)}. People who need help then may call someone else.`, offer: AFTER_HOURS }
     : null,
   no_online_booking_appointment_trade: () => ({
     subject: 'booking on your website',
@@ -104,7 +104,7 @@ const POINTS: Record<string, (value: Facts, now: Date) => Omit<TalkingPoint, 'ty
   }),
   unanswered_negative_reviews: (value) => Number(value.unansweredNegativeReviewCount) > 0
     ? {
-        subject: 'your unanswered Google reviews',
+        subject: 'your unanswered reviews',
         fact: `${NUMBER_WORDS[value.unansweredNegativeReviewCount] || value.unansweredNegativeReviewCount} critical reviews on your Google profile have no answer from you yet. When the days are that full, calls can slip through too.`,
         offer: TEXT_BACK,
       }
