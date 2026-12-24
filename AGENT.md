@@ -24,7 +24,7 @@ Prospera provides local businesses with an automated, multi-channel AI concierge
   - **Instagram & Facebook Messenger**: Outbound messages are completely blocked (`status: 'blocked'`).
 
 ### D. Single Outbound Send Path
-- All outbound messages across every channel route through `sendMessage()` in [`lib/conversation/outboundSender.ts`](file:///Users/mac/Documents/Prospera/lib/conversation/outboundSender.ts).
+- All outbound messages across every channel route through `sendMessage()` in `server/services/conversation/outboundSender.ts`.
 - `sendMessage()` verifies tenant ownership, approval status, service window policy, invokes the channel adapter, updates status (`sent` / `failed` / `blocked`), and maintains conversation timestamps.
 
 ### E. Human-in-the-Loop & Agent Modes
@@ -36,42 +36,43 @@ Prospera provides local businesses with an automated, multi-channel AI concierge
 ## 2. Directory Structure
 
 ```
-├── lib/
-│   ├── crypto/
-│   │   └── secretBox.ts                # AES-256-GCM secret encryption, decryption & redaction
-│   ├── channels/
-│   │   ├── types.ts                    # ChannelAdapter & NormalizedInbound interfaces
-│   │   ├── serviceWindow.ts            # Meta 24-hour service window policy engine
-│   │   ├── metaGraphClient.ts          # Unified Meta Graph API v21.0 HTTP client
-│   │   ├── whatsappAdapter.ts          # WhatsApp Cloud API adapter with HMAC verification
-│   │   ├── instagramAdapter.ts         # Instagram Messaging adapter
-│   │   ├── messengerAdapter.ts         # Facebook Messenger adapter
-│   │   └── registry.ts                 # Channel adapter lookup registry
-│   ├── knowledge/
-│   │   ├── types.ts                    # Structured knowledge schemas & snippets
-│   │   ├── chunker.ts                  # Semantic chunking with language & kind tags
-│   │   ├── embedder.ts                 # 768-dim embeddings via gemini-embedding-2
-│   │   └── retriever.ts                # Hybrid vector + lexical search with RRF (k=60)
-│   ├── booking/
-│   │   ├── types.ts                    # TimeSlot, BookingHoldRequest, AvailabilityQuery
-│   │   ├── availability.ts             # Business hours, breaks & overlap slot generator
-│   │   ├── holds.ts                    # Atomic temporary holds (10 min) & confirmations
-│   │   └── sweeper.ts                  # Background worker expiring stale holds
-│   ├── conversation/
-│   │   ├── tools.ts                    # Grounded tool definitions & safe executor
-│   │   ├── groundingValidator.ts       # Anti-hallucination commercial validator
-│   │   ├── outboundSender.ts           # Single outbound send path (sendMessage)
-│   │   ├── engine.ts                   # Multi-turn grounded LLM loop
-│   │   └── inboundQueueProcessor.ts    # Background worker polling inbound_events
-│   ├── conversationStateMachine.ts     # State transition matrix & assertions
-│   └── clientOnboarding.ts             # Provisioning pipeline from converted leads
 ├── server/
+│   ├── services/
+│   │   ├── crypto/secretBox.ts         # AES-256-GCM secret encryption, decryption & redaction
+│   │   ├── outreach/channels/
+│   │   │   ├── types.ts                # ChannelAdapter & NormalizedInbound interfaces
+│   │   │   ├── serviceWindow.ts        # Meta 24-hour service window policy engine
+│   │   │   ├── metaGraphClient.ts      # Meta Graph API HTTP client
+│   │   │   ├── whatsappAdapter.ts      # WhatsApp Cloud API adapter with HMAC verification
+│   │   │   ├── instagramAdapter.ts     # Instagram Messaging adapter
+│   │   │   ├── messengerAdapter.ts     # Facebook Messenger adapter
+│   │   │   └── registry.ts             # Channel adapter lookup registry
+│   │   ├── knowledge/
+│   │   │   ├── types.ts                # Structured knowledge schemas & snippets
+│   │   │   ├── chunker.ts              # Semantic chunking with language & kind tags
+│   │   │   ├── embedder.ts             # 768-dim embeddings via gemini-embedding-2
+│   │   │   ├── retriever.ts            # Hybrid vector + lexical search with RRF (k=60)
+│   │   │   └── clientOnboarding.ts     # Provisioning pipeline from converted leads
+│   │   ├── booking/
+│   │   │   ├── types.ts                # TimeSlot, BookingHoldRequest, AvailabilityQuery
+│   │   │   ├── availability.ts         # Business hours, breaks & overlap slot generator
+│   │   │   ├── holds.ts                # Atomic temporary holds (10 min) & confirmations
+│   │   │   └── sweeper.ts              # Background worker expiring stale holds
+│   │   ├── conversation/
+│   │   │   ├── tools.ts                # Grounded tool definitions & safe executor
+│   │   │   ├── groundingValidator.ts   # Anti-hallucination commercial validator
+│   │   │   ├── outboundSender.ts       # Single outbound send path (sendMessage)
+│   │   │   ├── engine.ts               # Multi-turn grounded LLM loop
+│   │   │   ├── inboundQueueProcessor.ts # Background worker polling inbound_events
+│   │   │   └── conversationStateMachine.ts # State transition matrix & assertions
+│   │   └── delivery/                   # Missed-call text, web chat, after-hours form
 │   ├── db/
-│   │   ├── schema.ts                   # Drizzle ORM schemas (10 tenant tables + pgvector)
+│   │   ├── schema.ts                   # Drizzle ORM schemas (tenant tables + pgvector)
 │   │   ├── database.ts                 # Tenant-isolated DB methods + memory fallback
 │   │   └── migrations/                 # DDL migration scripts (0005_pgvector, 0006_client_engine)
 │   └── routes/
 │       ├── webhooks.ts                 # Meta webhook verification & receiver (< 500ms ack)
+│       ├── deliveryAdapters.ts         # /api/delivery: missed call, chat message, after-hours form
 │       ├── clients.ts                  # Client CRUD, services, knowledge, bookings & metrics
 │       └── conversations.ts            # Conversation inbox, message history & operator review
 └── tests/
@@ -81,7 +82,7 @@ Prospera provides local businesses with an automated, multi-channel AI concierge
     ├── tenantIsolation.test.ts         # Multi-tenant isolation verification
     ├── bookingEngine.test.ts           # Atomic holds, concurrency prevention & hold sweeper
     ├── webhookSignature.test.ts        # Meta HMAC SHA-256 signature verification
-    └── runAllTests.ts                  # Test runner executable via npm run test:client-engine
+    └── runAllTests.ts                  # Runs every test: npm test
 ```
 
 ---
@@ -107,8 +108,8 @@ Prospera provides local businesses with an automated, multi-channel AI concierge
 # Type check and lint
 npm run lint
 
-# Execute Multi-Tenant Client Engine test suite
-npm run test:client-engine
+# All tests, client engine included
+npm test
 ```
 
 ## Product operating contract

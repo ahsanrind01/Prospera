@@ -2,6 +2,7 @@
 
 **Version:** 1.0
 **Date:** 23 August 2026
+**Updated:** 24 December 2026. §0.1 says what the code does today. No decision was changed.
 **Status:** Locked decisions + build order. Supersedes all earlier mode/offer specifications.
 **Audience:** An engineer or LLM picking this project up with no prior context.
 
@@ -20,6 +21,42 @@ Three conventions:
 If you find yourself tuning a number, first check whether it is MEASURED or PRIOR. Tuning a PRIOR before you have data is astrology.
 
 **Map of the document.** §1–§2 are context and the constraints everything else obeys. §3 is the product decision, and it is the one that determines the most. §4 is what we hunt for. §5–§7 are how leads are routed, scored and contacted — this is where the largest free gain is. §8–§9 are data. §10–§11 are outreach and sending. §12 is the build order. §13–§14 are how to know whether any of it worked. §15–§18 are the guardrails, the roadmap, and the honest list of what is still unknown. If you read only one section, read §5. If you read two, add §3.
+
+### 0.1 What is different today (24 December 2026)
+
+This document was written on 23 August 2026. **No decision in it was changed.** But many sentences describe code and services of that day. Where a row below says something else, the row is right. How the machine works now stands in `PROSPERA_TECHNICAL_SPEC.md`.
+
+| Section | The text says | Today |
+|---|---|---|
+| §1, §11.1 | Sending does not work | Still no sender, now on purpose: you send each message yourself and record it, and the follow-ups come on their day. `PRODUCTION_SENDING_ENABLED="true"` still answers 503. |
+| §2.1, §6.3, §12 no. 4 | Fees in PKR, floor "deal value ≥ fee × 3" | One place: `MONTHLY_FEE_USD` (500 to 900) in `lib/leadEngine/leadGenModes.ts`. There is no floor. The size of a job only sorts leads. |
+| §2.1, §3.3, §16.2, §16.4 | Keep the Roman-Urdu wording and the Instagram and Facebook search | Taken out: searches cover only the US and the UK, so nothing could reach them. The last version with both is commit `d2bec82`. The WhatsApp adapter and the clients' chat in Urdu are still there. |
+| §4.3 | "No messaging enabled on Google profile" | Google ended that chat in July 2024. Not used. |
+| §4.3 | "Running ads", found with the Ad Library | Found through ad tags on the website and Google's own ad boxes (SerpAPI). |
+| §4.3 | "Opened in the last 6 months" | Not detected. Only Companies House gives a date, for UK companies, and it is not used as a sign yet. |
+| §4.3 | Eleven doors | Two strong ones are new: the business is in **Google's Local Services Ads**, where Google can charge for a missed call, and the business promises emergency service but is closed then. |
+| §4.4 | Reviews come free with the Places data | They cost $0.0006 each (Apify, inside the free $5 a month). SerpAPI is the second source. |
+| §4.4, §10.3 | `containsUnsupportedClaim` in `agents/drafting/index.ts` | It is in `agents/drafting/validators.ts`, and it was not weakened. |
+| §4.5, §14 | 9,000 places a month from 9 Apify accounts | One account for each service: about 1,800 businesses found and 830 with reviews in a free month. With the realistic rate of §4.5 that is about 200 first emails. Reviews are the limit now, not businesses. |
+| §5.1, §5.2, §7 | "The current code" deletes leads without an email or a pain signal | Fixed. Nothing is deleted for missing facts. |
+| §5.4, §15 no. 4 | `lib/industryProfiles.ts` | Gone. `lib/leadEngine/trades.ts` holds about 70 trades with estimated job sizes. They are planning values, not market data, and they only sort. |
+| §6.1 | Four scores | The four values stand on each lead, and the pieces decide between hot, warm and later. The score of 100 only sorts, and the screen shows its four parts. |
+| §7 | The letters C1 to C5 | They sort email addresses first, because email is the channel: C1 one person's address, checked. C2 one person's address, not checked. C3 shared inbox. C4 contact form. C5 phone, social page or WhatsApp. C0 nothing. The idea is the same. |
+| §7 | Unverifiable addresses are thrown away | They count as "not checked" and may be used. |
+| §8 | Build change detection | Built. Not seen yet: a new address, new opening hours, a website that changed after a long time. |
+| §9.4 | Ten approved sources | In use: own past data, Companies House, PageSpeed. New: SerpAPI, Apify reviews, Tavily, Firecrawl, Hunter, QuickEmailVerification. Taken out: Yelp (its API costs money since 2024), city licences, Wayback and Census (they changed no decision). Not used: Meta Ad Library (its API shows normal ads only for the UK and the EU), OpenStreetMap, Trustpilot. |
+| §10.2 | Days 0/3/8/15 | Built. |
+| §10.3 | The first email ends with the question | Below it stand your name, your postal address and one line about how to say no. US law asks for that. |
+| §10.5 | Count who opens the page | Built. A visit counts after 3 seconds and only after your first message was recorded. It needs a public `PUBLIC_BASE_URL`. |
+| §12 | Ranked code fixes | All done, except number 2 (the sender). Number 6: the signals are in use, the AI offer choice was deleted. Number 7: up to 25 good leads a run in the form, 50 on the server. Number 8: the limit per city is gone, a waiting list took its place. |
+| §12.1 | Snov, `geoCoverage.ts`, `channelPriors.ts`, two dead settings | All gone. |
+| §13.2 | The dashboard | Built. Replies come first. |
+| §13.3, §15 no. 14 | Keep leads that were just below a limit | Every found business stays, with its reason, in the waiting list or under "later". |
+| §16.1 | Sort answers, react to changes, learn from results | Built. Learning needs about 300 contacted leads before it can say anything. |
+| §16.3 | Second AI judge, `baseDealValue`, Census | Taken out. Fixed rules decide, so there is nothing to judge. |
+| §17 no. 2 | Terms of Google Maps Platform and Yelp | Answered: Yelp costs money. Google wants a billing account and does not allow its data to be stored, so it is optional and only asks if a business is still open. |
+
+**What did not change:** §13.1. The next step is 200 emails.
 
 ---
 
@@ -351,6 +388,8 @@ At $700/month:
 
 ## 7. Contactability is a ladder, not a boolean — LOCKED
 
+> December 2026: built. The letters in the code mean something else than in this table, see §0.1.
+
 `hasEmail()` in `agents/contactStrategy/index.ts` currently means "a verifier said this address is valid." Everything else is discarded. That is the −50% leak in §5.1.
 
 | Grade | Route | Action |
@@ -429,6 +468,8 @@ Pull 200 records for **one** city × category, then measure three things:
 **If all three are under ~15%, the source is clutter. Reject it.** One hour of work; saves weeks of dedupe debt.
 
 ### 9.4 Approved sources, in build order
+
+> December 2026: §0.1 says which of these are in use.
 
 | # | Source | Cost | What it is for |
 |---|---|---|---|
@@ -566,6 +607,8 @@ Keep catch-all sends on a **separate domain** (§7) so that pool's higher bounce
 ---
 
 ## 12. Ranked code fixes
+
+> December 2026: all of this is done, except number 2. See §0.1.
 
 Do them in this order. The order is chosen so that every step makes the *next* measurement possible, rather than making the system larger.
 

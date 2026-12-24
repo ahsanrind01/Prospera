@@ -325,7 +325,7 @@ export async function finishLead(lead: ResearchedLead, decision: LeadDecision | 
 /** One page with what we found and a chat to try. The email also works without it. */
 async function proofLink(leadId: string, site: string): Promise<string | null> {
   try {
-    const demo = await buildDemoAgent({ leadId, expiresInDays: 30 }).catch(() => null);
+    const demo = await buildDemoAgent({ leadId }).catch(() => null);
     const page = await renderProofAsset({ leadId, demoUrl: demo && `${site}/demo/${demo.slug}` });
     return `${site}/proof/${page.slug}`;
   } catch (error: any) {

@@ -50,7 +50,7 @@ function factsFor(lead: LeadRecord, services: string[]): RawKnowledgeInput[] {
  * A chat that answers for one business, so that the owner can try it. It lives
  * in a client of its own (isDemo) and never knows a price, so it cannot name one.
  */
-export async function buildDemoAgent({ leadId, expiresInDays = Number(process.env.DEMO_EXPIRY_DAYS || 14) }: BuildDemoAgentOptions): Promise<DemoAgentRecord> {
+export async function buildDemoAgent({ leadId, expiresInDays = 30 }: BuildDemoAgentOptions): Promise<DemoAgentRecord> {
   const lead = await db.getLead(leadId);
   if (!lead) throw new Error(`Cannot build demo agent: Lead ${leadId} not found.`);
   const known = await db.getDemoAgentByLeadId(leadId);

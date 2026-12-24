@@ -1,50 +1,54 @@
-# Proof & Demo-Agent Playbook
+# Pages and demos
 
-## 1. Overview & Architecture
-
-The Prospera Proof & Demo-Agent Subsystem empowers sales operators to generate deterministic, verifiable proof assets and provision self-contained AI demo assistants for prospective B2B clients.
+A hot lead gets two things of its own: a page with what we found, and a chat that the owner can try. The first email links to the page.
 
 ```
-+---------------------+     +--------------------------+     +------------------------+
-|  Harvested Signals  | --> |   Proof Fact Validator   | --> |  HTML Asset Renderer   |
-| (Places, Web, Ads)  |     | (Allow-list & Estimates) |     |  (Mobile + Inline SVG) |
-+---------------------+     +--------------------------+     +------------------------+
-                                                                         |
-                                                                         v
-+---------------------+     +--------------------------+     +------------------------+
-| Prospect Lead Record| <-- | Demo Engagement Signals  | <-- | Public Demo Agent Chat |
-| (Updated Pain Score)|     | (Views, Chats, Bookings) |     | (14-day expiry, $null) |
-+---------------------+     +--------------------------+     +------------------------+
+facts on the lead ──► page /proof/… ──► button ──► demo /demo/…
+        ▲                  │                          │
+        │                  ▼                          ▼
+        └──── opened: 35, +10 points      wrote: 50, booked: 60, +20 points
 ```
 
----
+**Why:** the first number to watch is how many people open the page. It arrives in hours, an answer takes days, and a visit tells you that the subject and the first line work.
 
-## 2. Verifiable Proof Fact Rules
+## When they are made
 
-To eliminate hallucinated metrics and protect agency credibility, proof facts are strictly validated by `lib/proof/proofFactValidator.ts`:
+- Only for a hot lead, and only when `PUBLIC_BASE_URL` is an address that others can open. Set `APP_PASSWORD` first: the pages stay open to everybody, the rest of the app must not.
+- Without a public address the email offers to send an example. It is a complete email.
+- Page and demo stay open for 30 days.
 
-1. **Allow-Listed Metrics Only**: Facts must be derived from verified Place data, harvested signals, or deterministic calculations (`pageSpeed`, `reviewsNeededForTarget`, `cohortBenchmark`, `unansweredReviewCount`, etc.).
-2. **Explicit Assumptions for Estimates**: Any estimated figure (e.g. `estimatedLostRevenue`, `monthlyBookingPotential`) MUST have `isEstimate: true` accompanied by an explicit, plausible explanation string in `assumption`.
-3. **Stand-alone Responsive Rendering**: Generated HTML pages (`/proof/:id`) are self-contained with no external CSS/JS dependencies, complete with inline SVG charts and `noindex, nofollow` headers to prevent search indexing.
+## What the page may say
 
----
+1. Only facts that stand on the lead as signals, with the day when we saw them and a link to check them. (`proofAssetRenderer.ts`)
+2. The same facts as in the email. Both come from `agents/drafting/talkingPoints.ts`.
+3. **No estimates.** Older versions showed a lost amount of money that nobody had measured. The owner knows the real number, so an invented one ends the conversation.
+4. No fact, no page.
+5. Search engines are asked not to list it (`noindex`).
 
-## 3. Trial Demo Agent Invariants
+## What the demo may say
 
-Demo agents (`lib/proof/demoAgentBuilder.ts` and `/demo/:slug`) allow prospects to test drive client AI assistants on simulated WhatsApp/web interfaces:
+- It lives in a client of its own (`isDemo: true`), so it never mixes with a real client.
+- It knows what the listing and the website say: services, address, opening hours, phone.
+- **It has no price** (`price: null`) and says that the team confirms prices.
+- It has no calendar. Somebody who wants an appointment is asked for a name, a phone number and a time.
+- When the free AI requests are used up, it still takes the message.
+- At most 30 messages for each visitor and 200 for each demo.
 
-- **Isolated Demo Tenant**: Provisioned with `isDemo: true` and linked to the source lead record. Excluded by default from active client lists.
-- **Strict Price Protection**: All provisioned default services have `price: null`. The demo agent will **NEVER** hallucinate or quote arbitrary service prices.
-- **14-Day Expiry**: Automatically set with `expiresAt: now + 14 days`.
-- **Engagement Signal Loop**:
-  - `demo_viewed` (+10 pain weight): Logged when prospect opens demo.
-  - `demo_engaged` (+20 pain weight): Logged when prospect exchanges >=3 messages.
-  - `demo_booking_intent` (+35 pain weight): Logged when prospect triggers slot hold or booking intent.
+## What counts as a visit
 
----
+- The page reports itself after 3 seconds in a browser. Programs that check links in emails do not count.
+- Nothing counts before your first message was recorded as sent. Until then the only visitor is you.
+- "Open" inside the app adds `?preview`, which never counts.
+- Interest stays on the lead for 45 days and makes it hot.
 
-## 4. Operator Console Workflows
+## In the app
 
-1. **Proof Review & Preview**: Navigate to **Operator Console -> Proof & Demo** to inspect generated audit HTML and demo agent links.
-2. **Live Test Drive**: Click "Test Drive" to open the prospect's interactive chat widget.
-3. **One-Click Link Copy**: Copy verified URLs to paste directly into WhatsApp or email outreach drafts.
+**Operations > Pages and demos** lists every business with a page, the last visitor first.
+
+| It says | Do this |
+|---|---|
+| Wanted to book, or wrote to the demo | Answer them personally, today if you can |
+| Looked at least two days ago and did not write | Send one short message |
+| Not opened yet (many of them) | Change the subject line or check if your emails arrive |
+
+**Take down** closes the page and the demo at once. The link in the email then shows "Not found". Do that when an owner asks for it.
