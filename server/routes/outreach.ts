@@ -73,7 +73,7 @@ outreachRouter.post('/leads/:id/manual-outreach', outreachLimiter, async (req: R
   const contact = contactOf(lead, channel) || String(req.body?.contact || lead.raw.name).trim().slice(0, 500);
   const outcome = String(req.body?.outcome || 'sent_manually');
   const idempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || `manual:${lead.id}:${channel}:${Date.now()}`);
-  const result = await db.recordManualOutreachAttempt(idempotencyKey, `${channel}:${contact}`, lead.id, channel);
+  const result = await db.recordManualOutreachAttempt(idempotencyKey, `${channel}:${contact}`, lead.id, channel, outcome !== 'no_answer');
   if (!result.claimed) return res.status(409).json({ error: 'This manual outreach action was already recorded.', attempt: result.existing });
   // Without an answer on the phone nobody was contacted yet, so the lead stays on the list.
   if (outcome !== 'no_answer' && lead.status !== 'contacted' && lead.status !== 'sent') await recordOutcome(lead, 'contacted');

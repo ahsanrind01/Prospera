@@ -116,9 +116,12 @@ export async function checkSuppression(params: SuppressionCheckParams): Promise<
       }
     }
 
-    const cutoff = new Date(Date.now() - cooldownDays * 24 * 60 * 60 * 1000).toISOString();
+    const cutoff = Date.now() - cooldownDays * 24 * 60 * 60 * 1000;
+    // The pause holds for the business. An email, a call and a contact form have different keys, so the lead is asked for all of them.
+    const ofThisLead = params.leadId ? await db.listOutreachAttemptsForLead(params.leadId) : [];
+    let recent = ofThisLead.some((attempt) => attempt.status !== 'failed' && Date.parse(String(attempt.createdAt)) >= cutoff);
     for (const k of keys) {
-      const recent = await db.hasRecentOutreach(k, cutoff);
+      recent ||= await db.hasRecentOutreach(k, new Date(cutoff).toISOString());
       if (recent) {
         return {
           isSuppressed: true,

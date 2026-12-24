@@ -75,6 +75,8 @@ export async function testOutreachRules() {
     const noAnswer = await saveLead('qualified_no_contact', {}, { detectedEmail: undefined });
     await post(`/leads/${noAnswer.id}/manual-outreach`, { channel: 'phone', outcome: 'no_answer' });
     assert.equal((await db.getLead(noAnswer.id))!.status, 'qualified_no_contact', 'no answer: it stays on the list');
+    assert.equal((await checkSuppression({ leadId: noAnswer.id, phone: noAnswer.raw.phone })).inCooldown, false, 'nobody was reached, so the 30-day pause does not start');
+    assert.equal((await checkSuppression({ leadId: american.id, phone: american.raw.phone })).inCooldown, true, 'the pause after an email also holds for the phone');
     const byHand = await saveLead('sent');
     const recorded = await post(`/leads/${byHand.id}/manual-outreach`, { channel: 'email' });
     assert.equal(recorded.body.attempt.contactKey, `email:${byHand.enrichment!.detectedEmail}`, 'an email is recorded with the email address, not with the phone number');

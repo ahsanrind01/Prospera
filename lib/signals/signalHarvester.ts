@@ -75,8 +75,10 @@ export async function harvestSignals(input: {
   enrichment: EnrichmentOutput;
   /** Changes since an earlier check, when there was one. */
   triggers?: TemporalTrigger[];
+  /** What the business did with the page or the demo that was made for it. */
+  interest?: HarvestedSignal[];
 }): Promise<SignalHarvestOutput> {
-  const { runId, leadId, mode, raw, enrichment, triggers = [] } = input;
+  const { runId, leadId, mode, raw, enrichment, triggers = [], interest = [] } = input;
   return withAgentTelemetry('signal_harvest', { runId, leadId }, async () => {
     const signals = [
       ...detectWebsiteSignals(enrichment, raw),
@@ -84,6 +86,7 @@ export async function harvestSignals(input: {
       ...detectStructuralInquiryLoss(enrichment, raw),
       ...detectReviewSignals(enrichment, raw),
       ...triggersToSignals(triggers),
+      ...interest,
     ];
     const weakLanding = detectAdsToWeakLanding(signals, enrichment, raw.website || null);
     if (weakLanding) signals.push(weakLanding);

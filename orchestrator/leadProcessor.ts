@@ -63,6 +63,8 @@ export async function withBusiness<T>(raw: RawLeadData, work: () => Promise<T>):
 export type LeadResult = 'email_ready' | 'by_hand' | 'question' | 'later' | 'rejected' | 'failed';
 
 const FACTS_STAY_FRESH_DAYS = 7;
+/** Somebody who looked at the page long ago does not wait for a message any more. */
+const INTEREST_COUNTS_DAYS = 45;
 const DAY = 86_400_000;
 
 function factsAreOld(raw: RawLeadData): boolean {
@@ -101,7 +103,10 @@ async function research(raw: RawLeadData, context: ProcessContext, leadId: strin
     const before = { raw: existing.raw, enrichment: existing.enrichment, checkedAt: existing.signalHarvest.harvestedAt };
     for (const change of findChanges(leadId, before, { raw, enrichment })) await db.createTemporalTrigger(change);
   }
-  const harvest = await harvestSignals({ runId, leadId, mode: DEFAULT_MODE, raw, enrichment, triggers: existing ? await db.listTemporalTriggers(leadId) : [] });
+  // A visit to the page that we made is saved on the lead only, so a new look at the business cannot find it again.
+  const interest = ((await db.getLead(leadId))?.signalHarvest?.signals || [])
+    .filter((signal) => signal.kind === 'engagement' && Date.now() - Date.parse(signal.observedAt) < INTEREST_COUNTS_DAYS * DAY);
+  const harvest = await harvestSignals({ runId, leadId, mode: DEFAULT_MODE, raw, enrichment, triggers: existing ? await db.listTemporalTriggers(leadId) : [], interest });
   const decide = () => decideLead({ raw, enrichment, harvest, minScore: context.minScore, goOn: context.goOn });
   let decision = decide();
   if (decision.worthFindingEmail) {

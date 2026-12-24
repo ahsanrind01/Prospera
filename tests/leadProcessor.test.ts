@@ -4,6 +4,8 @@ import { LLMClient } from '../lib/core/llmClient';
 import { continueLead, processLead, withBusiness } from '../orchestrator/leadProcessor';
 import { db } from '../server/db/database';
 import { suppressLead } from '../server/services/outreach/suppressionAndOutcomeStore';
+import { recordPageView } from '../server/services/proof/demoEngagementSignals';
+import { renderProofAsset } from '../server/services/proof/proofAssetRenderer';
 import { recheckDueLeads, recheckLeads } from '../server/workers/recheckLeads';
 import type { LeadRecord, PublicReviewSnippet, RawLeadData, RunRecord } from '../src/types';
 import { withReviewRows } from './leadChecks.test';
@@ -141,8 +143,23 @@ export async function testLeadProcessor() {
     await db.updateLeadStatus(contacted.id, 'approved', {}, 'operator');
     await db.updateLeadStatus(contacted.id, 'sent', {}, 'operator');
     await db.recordManualOutreachAttempt('processor_1', `email:${contacted.enrichment!.detectedEmail}`, contacted.id, 'email');
-    await withReviewRows(() => [], () => recheckLeads([contacted]));
+    const check = async () => withReviewRows(() => [], async () => recheckLeads([(await db.getLead(contacted.id))!]));
+    await check();
     assert.equal((await db.getLead(contacted.id))!.status, 'sent', 'nothing new: it stays where it is');
+
+    // 11. They opened the page that the email links to. No website shows that, so a new check has to keep it, but not for ever.
+    const visits = async () => (await db.getLead(contacted.id))!.signalHarvest!.signals.filter((signal) => signal.kind === 'engagement');
+    await recordPageView((await renderProofAsset({ leadId: contacted.id })).slug);
+    const wanted = (await db.getLead(contacted.id))!;
+    await check();
+    assert.deepEqual((await visits()).map((signal) => signal.type), ['demo_viewed']);
+    assert.deepEqual([(await db.getLead(contacted.id))!.finalScore, (await db.getLead(contacted.id))!.disposition], [wanted.finalScore, 'hot']);
+    await db.updateLead(contacted.id, { signalHarvest: { ...wanted.signalHarvest!, signals: wanted.signalHarvest!.signals.map((signal) => (signal.kind === 'engagement' ? { ...signal, observedAt: daysAgo(50) } : signal)) } });
+    await check();
+    assert.deepEqual(await visits(), []);
+
+    // 12. A check of many leads takes minutes. A lead that the user changed in that time is left alone until the next check.
+    assert.equal((await withReviewRows(() => [], () => recheckLeads([wanted]))).checked, 0);
   } finally {
     globalThis.fetch = fetchBefore;
     LLMClient.generate = generate;

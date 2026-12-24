@@ -1809,29 +1809,31 @@ class DatabaseService {
     return result.rows;
   }
 
-  async recordManualOutreachAttempt(idempotencyKey: string, contactKey: string, leadId: string, channel: string): Promise<{ claimed: boolean; existing?: Record<string, unknown> }> {
+  /** `reached` is false when nobody got it, for example a call without an answer. */
+  async recordManualOutreachAttempt(idempotencyKey: string, contactKey: string, leadId: string, channel: string, reached = true): Promise<{ claimed: boolean; existing?: Record<string, unknown> }> {
     await this.init();
     const now = new Date().toISOString();
+    const status = reached ? 'manual_recorded' : 'failed';
     if (this.useMemoryFallback || !this.pool) {
       const existing = this.memoryFallback.outreachAttempts.find((attempt) => attempt.idempotencyKey === idempotencyKey);
       if (existing) return { claimed: false, existing };
-      const attempt = { idempotencyKey, contactKey, leadId, channel, status: 'manual_recorded', createdAt: now };
+      const attempt = { idempotencyKey, contactKey, leadId, channel, status, createdAt: now };
       this.memoryFallback.outreachAttempts.push(attempt);
       return { claimed: true, existing: attempt };
     }
     const result = await this.pool.query(
       `INSERT INTO outreach_attempts (idempotency_key, contact_key, lead_id, channel, status, created_at)
-       VALUES ($1, $2, $3, $4, 'manual_recorded', $5)
+       VALUES ($1, $2, $3, $4, $6, $5)
        ON CONFLICT (idempotency_key) DO NOTHING
        RETURNING idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt"`,
-      [idempotencyKey, contactKey, leadId, channel, now]
+      [idempotencyKey, contactKey, leadId, channel, now, status]
     );
     if (result.rowCount) return { claimed: true, existing: result.rows[0] };
     const existing = await this.pool.query('SELECT idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt" FROM outreach_attempts WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey]);
     return { claimed: false, existing: existing.rows[0] };
   }
 
-  /** The email came back, so nobody got it. It does not count for the 30-day pause, the follow-ups or the reports. */
+  /** The email came back, so nobody got it. Such an attempt does not count for the 30-day pause, the follow-ups or the reports. */
   async failOutreachAttempts(leadId: string, contactKey: string): Promise<void> {
     await this.init();
     if (this.useMemoryFallback || !this.pool) {

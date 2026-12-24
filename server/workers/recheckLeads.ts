@@ -57,6 +57,8 @@ export async function recheckLeads(leads: LeadRecord[]): Promise<RecheckResult> 
       const minScore = (await db.getRun(lead.runId))?.minQualifyingScore ?? undefined;
       const startedAt = new Date().toISOString();
       const done = await withBusiness(raw, async () => {
+        // The user changed it since this check began. It stays due, so the next check takes it.
+        if ((await db.getLead(lead.id))?.updatedAt !== lead.updatedAt) return null;
         await recheckLead(raw, { runId: lead.runId, minScore }, lead);
         return true;
       });
