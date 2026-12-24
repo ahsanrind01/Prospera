@@ -56,7 +56,7 @@ const PROVIDER_LABELS: Record<string, { label: string; description: string }> = 
   tavily: { label: 'Tavily', description: 'Web search' },
   pagespeed: { label: 'Google PageSpeed', description: 'Tests how fast websites load' },
   firecrawl: { label: 'Firecrawl', description: 'Reads website pages' },
-  serpapi: { label: 'SerpAPI', description: 'Finds businesses on Google Maps' },
+  serpapi: { label: 'SerpAPI', description: 'Finds businesses on Google Maps, shows who pays Google, reads reviews' },
   hunter: { label: 'Hunter.io', description: 'Finds email addresses' },
   quickemailverification: { label: 'QuickEmailVerification', description: 'Checks if an email address works (100 free a day)' },
   zerobounce: { label: 'ZeroBounce', description: 'Checks if an email address works' },

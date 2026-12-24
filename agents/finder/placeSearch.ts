@@ -1,8 +1,6 @@
 import { runGoogleMapsSearch } from '../../lib/budget/apifyClient';
-import { meteredLookup, readAnswer } from '../../lib/budget/meteredLookup';
-import { canSpend } from '../../lib/budget/providerBudgetTracker';
 import type { SearchPlace } from '../../lib/leadEngine/place';
-import { serpApiKey } from '../../lib/search/webSearch';
+import { askSerpApi, canSearchForNewBusinesses, KEPT_FOR_LEADS_REASON, rowsOf, serpApiKey, textOf, type Row } from '../../lib/search/serpApi';
 import type { LeadSourceObservation, RawLeadData } from '../../src/types';
 import { exampleBusinesses } from './examples';
 import { fromApify, fromSerpApi } from './placeMapping';
@@ -28,31 +26,23 @@ export interface PlaceSearchResult {
   problems: string[];
 }
 
-type Row = Record<string, unknown>;
-
 const PAGE = 20;
 /** After page six Google repeats itself, says SerpAPI. */
 const MAX_PLACES = 120;
-/** SerpAPI gives 250 free searches a month. This many stay for checks of single leads. */
-const KEPT_FOR_LEADS = 100;
 
-async function askSerpApi(words: string, limit: number, shouldCancel?: () => Promise<boolean>): Promise<{ rows: Row[]; searchId: string | null; problem: string | null }> {
+async function readPages(words: string, limit: number, shouldCancel?: () => Promise<boolean>): Promise<{ rows: Row[]; searchId: string | null; problem: string | null }> {
   const rows: Row[] = [];
   let searchId: string | null = null;
   let mapArea: string | null = null;
   for (let start = 0; start < Math.min(limit, MAX_PLACES); start += PAGE) {
     if (await shouldCancel?.()) return { rows, searchId, problem: 'the search was cancelled' };
-    if (!canSpend('serpapi', KEPT_FOR_LEADS + 1)) return { rows, searchId, problem: `the last ${KEPT_FOR_LEADS} free searches of this month are kept for checks of single leads` };
-    const page = await meteredLookup('serpapi', async () => {
-      const query = new URLSearchParams({ engine: 'google_maps', type: 'search', q: words, hl: 'en', start: String(start), ...(mapArea ? { ll: mapArea } : {}), api_key: serpApiKey() || '' });
-      const response = await fetch(`https://serpapi.com/search.json?${query}`, { signal: AbortSignal.timeout(45_000) });
-      return { value: await readAnswer('serpapi', response), units: 1 };
-    });
+    if (!canSearchForNewBusinesses()) return { rows, searchId, problem: KEPT_FOR_LEADS_REASON };
+    const page = await askSerpApi('google_maps', { type: 'search', q: words, hl: 'en', start: String(start), ...(mapArea ? { ll: mapArea } : {}) });
     if (page.status !== 'completed') return { rows, searchId, problem: page.reason };
-    const found: Row[] = Array.isArray(page.value?.local_results) ? page.value.local_results.filter((row: unknown) => row && typeof row === 'object') : [];
+    const found = rowsOf(page.value?.local_results);
     rows.push(...found);
-    searchId ||= page.value?.search_metadata?.id || null;
-    const next = String(page.value?.serpapi_pagination?.next || '');
+    searchId ||= textOf(page.value?.search_metadata?.id) || null;
+    const next = textOf(page.value?.serpapi_pagination?.next);
     if (!next || found.length < PAGE) break;
     // The next page has to look at the same part of the map.
     mapArea = URL.canParse(next) ? new URL(next).searchParams.get('ll') : null;
@@ -77,7 +67,7 @@ export async function searchPlaces({ term, place, category = term, limit = 60, s
 
   if (serpApiKey()) {
     onProgress?.(`Searching Google Maps for "${words}".`);
-    const { rows, searchId, problem } = await askSerpApi(words, limit, shouldCancel);
+    const { rows, searchId, problem } = await readPages(words, limit, shouldCancel);
     if (problem) problems.push(`SerpAPI: ${problem}`);
     // An answer without businesses is an answer. Paying another source for it changes nothing.
     if (rows.length || !problem) {

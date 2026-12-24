@@ -12,7 +12,7 @@ import { detectReviewSignals } from './reviewSignals';
 import { scoreSignals } from './signalClusters';
 import { painCauseOf } from './signalList';
 import { detectStructuralInquiryLoss } from './structuralInquiryLoss';
-import { detectAdsToWeakLanding, detectWebsiteSignals } from './websiteSignals';
+import { detectAdsToWeakLanding, detectGoogleAds, detectWebsiteSignals } from './websiteSignals';
 
 /**
  * Turns the facts about one business into signals and adds them up. No network:
@@ -21,7 +21,7 @@ import { detectAdsToWeakLanding, detectWebsiteSignals } from './websiteSignals';
  */
 
 const SOURCE_KIND: Record<string, LeadTruthSourceKind> = {
-  local_html: 'website', psi_api: 'website', places_api: 'directory', apify_maps: 'directory', operator: 'operator',
+  local_html: 'website', psi_api: 'website', places_api: 'directory', apify_maps: 'directory', google_search: 'search', operator: 'operator',
 };
 
 /** Each signal is stored as a claim with its source, so that every sentence about a lead can be checked. */
@@ -80,6 +80,7 @@ export async function harvestSignals(input: {
   return withAgentTelemetry('signal_harvest', { runId, leadId }, async () => {
     const signals = [
       ...detectWebsiteSignals(enrichment, raw),
+      ...detectGoogleAds(raw),
       ...detectStructuralInquiryLoss(enrichment, raw),
       ...detectReviewSignals(enrichment, raw),
       ...triggersToSignals(triggers),

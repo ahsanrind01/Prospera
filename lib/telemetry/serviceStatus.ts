@@ -59,7 +59,8 @@ export function getServiceStatus(): { services: ServiceGroup[]; warnings: string
 
   const services: ServiceGroup[] = [
     { job: 'Finding businesses', steps: [step('SerpAPI (Google Maps)', 'serpapi'), apify('Apify Google Maps', 'maps_discovery')] },
-    { job: 'Reading their reviews', steps: [apify('Apify Google reviews', 'lead_reviews')] },
+    { job: 'Seeing who pays Google', steps: [step('SerpAPI (Google ads)', 'serpapi')] },
+    { job: 'Reading their reviews', steps: [apify('Apify Google reviews', 'lead_reviews'), step('SerpAPI (Google reviews)', 'serpapi')] },
     { job: 'Reading a website', steps: [browser, { name: 'Plain request', state: 'ready', detail: 'free' }, step('Firecrawl', 'firecrawl')] },
     { job: 'Looking up one business', steps: [step('Tavily', 'tavily'), step('Firecrawl', 'firecrawl'), step('SerpAPI', 'serpapi'), step('DuckDuckGo', 'duckduckgo')] },
     { job: 'Finding an email', steps: [{ name: 'Their website', state: 'ready', detail: 'free' }, { name: 'Web search', state: 'ready', detail: 'one search per lead' }, step('Hunter', 'hunter')] },
@@ -78,7 +79,9 @@ export function getServiceStatus(): { services: ServiceGroup[]; warnings: string
   if (!isProviderConfigured('serpapi') && !getApifyAccountTokens().length) {
     warnings.push('No service can search Google Maps yet, so no business can be found. Add SERPAPI_KEY (250 free searches every month) or APIFY_API_TOKEN ($5 free every month) to .env.');
   } else if (!getApifyAccountTokens().length) {
-    warnings.push('Reviews cannot be read without APIFY_API_TOKEN. A review that says "nobody answered" is the best reason to write to a business.');
+    warnings.push('Without APIFY_API_TOKEN the reviews of each business cost one of the 250 free SerpAPI searches, so a month ends early. Apify adds $5 free every month.');
+  } else if (!isProviderConfigured('serpapi')) {
+    warnings.push('Without SERPAPI_KEY the app cannot see who pays Google for calls. Those businesses lose money with each missed call, so they are the best ones to write to. SerpAPI gives 250 free searches every month.');
   }
   if (configuredSender().mode === 'not_configured') {
     warnings.push('Your name is missing, so no message can be approved. Set OUTREACH_SENDER_MODE and OUTREACH_PERSONAL_NAME or OUTREACH_AGENCY_NAME in .env.');

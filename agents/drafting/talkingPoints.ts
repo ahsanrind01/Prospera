@@ -112,6 +112,8 @@ const POINTS: Record<string, (value: Facts, now: Date) => Omit<TalkingPoint, 'ty
 };
 
 const DEMAND: Record<string, (value: Facts) => string> = {
+  // Google's own rule: "How leads work", support.google.com/localservices/answer/7195435, read in December 2026.
+  local_services_ads: () => 'You also advertise in Google\'s Local Services Ads, where Google can charge for a call that you miss during business hours if the caller waits more than 20 seconds.',
   google_ads_active: () => 'You also run ads on Google, so you pay for some of the people who try to reach you.',
   google_ads_pixel: () => 'Your website also counts clicks from Google Ads, so you may pay for some of the people who try to reach you.',
   meta_pixel: () => 'Your website also counts clicks from Facebook ads, so you may pay for some of the people who try to reach you.',
@@ -138,7 +140,7 @@ export function buildBrief(raw: RawLeadData, signals: HarvestedSignal[], now = n
   }
   // The ads are already in the first sentence there.
   const saidAds = points[0]?.type === 'ads_to_weak_landing';
-  const demand = strongest.find((signal) => signal.kind === 'money' && DEMAND[signal.type] && !(saidAds && /ads|pixel/.test(signal.type)));
+  const demand = strongest.find((signal) => signal.kind === 'money' && DEMAND[signal.type] && !(saidAds && /google_ads|pixel/.test(signal.type)));
   const owner = raw.decisionMakerResearch?.name?.trim().split(/\s+/)[0] || null;
   return {
     business: raw.name,

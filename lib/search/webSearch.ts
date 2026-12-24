@@ -2,6 +2,7 @@ import type { SearchProviderName } from '../../src/types';
 import { type LookupOutcome, meteredLookup, readAnswer } from '../budget/meteredLookup';
 import { isProviderConfigured } from '../budget/providerBudgetTracker';
 import { pauseProvider, providerCircuitOpen, recordProviderFailure, recordProviderSuccess } from '../budget/providerCircuitBreaker';
+import { askSerpApi } from './serpApi';
 
 /**
  * One web search about one business: its website, or a page with its email
@@ -51,13 +52,10 @@ const askFirecrawl = (query: string) => meteredLookup('firecrawl', async () => {
   return { value: toResults(payload?.data?.web, (item) => ({ ...item, snippet: item.description || item.snippet })), units: Number(payload?.creditsUsed) || 2 };
 });
 
-export const serpApiKey = () => (process.env.SERPAPI_KEY || process.env.SERPAPI_API_KEY)?.trim();
-
-const askSerpApi = (query: string) => meteredLookup('serpapi', async () => {
-  const parameters = new URLSearchParams({ engine: 'google', q: query, api_key: serpApiKey() || '' });
-  const payload = await readAnswer('serpapi', await fetch(`https://serpapi.com/search.json?${parameters}`, { signal: AbortSignal.timeout(ANSWER_WITHIN_MS) }));
-  return { value: toResults(payload?.organic_results, (item) => ({ ...item, url: item.link })), units: 1 };
-});
+const askSerp = async (query: string): Promise<LookupOutcome<WebResult[]>> => {
+  const answer = await askSerpApi('google', { q: query }, ANSWER_WITHIN_MS);
+  return answer.status === 'completed' ? { ...answer, value: toResults(answer.value?.organic_results, (item) => ({ ...item, url: item.link })) } : answer;
+};
 
 const plainText = (html: string) => html
   .replace(/<[^>]+>/g, '')
@@ -108,7 +106,7 @@ async function askDuckDuckGo(query: string): Promise<LookupOutcome<WebResult[]>>
 
 /** Best first. */
 export const SEARCH_SERVICES: Array<{ provider: SearchProviderName; ask: (query: string) => Promise<LookupOutcome<WebResult[]>> }> = [
-  { provider: 'tavily', ask: askTavily }, { provider: 'firecrawl', ask: askFirecrawl }, { provider: 'serpapi', ask: askSerpApi }, { provider: 'duckduckgo', ask: askDuckDuckGo },
+  { provider: 'tavily', ask: askTavily }, { provider: 'firecrawl', ask: askFirecrawl }, { provider: 'serpapi', ask: askSerp }, { provider: 'duckduckgo', ask: askDuckDuckGo },
 ];
 
 const answers = new Map<string, { at: number; answer: WebSearch }>();

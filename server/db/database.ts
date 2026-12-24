@@ -2322,8 +2322,8 @@ class DatabaseService {
 
   /**
    * Keeps what a search found, and returns how many businesses are new. One that
-   * waits already gets the newer facts and moves to this search. One that was
-   * worked on stays done.
+   * waits already gets the newer facts, moves to this search and keeps the reviews
+   * that were paid for. One that was worked on stays done.
    */
   async saveFoundBusinesses(cellId: string, found: Array<Omit<FoundBusiness, 'status'>>): Promise<number> {
     await this.init();
@@ -2333,7 +2333,9 @@ class DatabaseService {
         const known = this.memoryFallback.discoveredBusinesses[business.id];
         if (known?.status === 'done') continue;
         if (!known) added++;
-        this.memoryFallback.discoveredBusinesses[business.id] = structuredClone({ ...business, cellId, status: 'waiting' as const });
+        const paid = known?.raw.reviewMonitoring && !business.raw.reviewMonitoring
+          ? { reviewMonitoring: known.raw.reviewMonitoring, publicReviewSnippets: known.raw.publicReviewSnippets } : {};
+        this.memoryFallback.discoveredBusinesses[business.id] = structuredClone({ ...business, raw: { ...business.raw, ...paid }, cellId, status: 'waiting' as const });
       }
       return added;
     }
@@ -2341,7 +2343,10 @@ class DatabaseService {
     for (const { id, raw, score } of found) {
       const result = await this.pool.query(
         `INSERT INTO discovered_businesses (id, cell_id, raw, score, status, found_at, updated_at) VALUES ($1,$2,$3::jsonb,$4,'waiting',$5,$5)
-         ON CONFLICT (id) DO UPDATE SET cell_id = EXCLUDED.cell_id, raw = EXCLUDED.raw, score = EXCLUDED.score, updated_at = EXCLUDED.updated_at
+         ON CONFLICT (id) DO UPDATE SET cell_id = EXCLUDED.cell_id, score = EXCLUDED.score, updated_at = EXCLUDED.updated_at,
+           raw = EXCLUDED.raw || CASE WHEN discovered_businesses.raw ? 'reviewMonitoring' AND NOT EXCLUDED.raw ? 'reviewMonitoring'
+             THEN jsonb_build_object('reviewMonitoring', discovered_businesses.raw->'reviewMonitoring', 'publicReviewSnippets', discovered_businesses.raw->'publicReviewSnippets')
+             ELSE '{}'::jsonb END
            WHERE discovered_businesses.status = 'waiting'
          RETURNING (xmax = 0) AS added`,
         [id, cellId, JSON.stringify(raw), score, now],

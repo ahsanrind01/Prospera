@@ -1,4 +1,5 @@
 import { EnrichmentOutput, HarvestedSignal, RawLeadData, SiteToolKind } from '../../src/types';
+import { ageDaysFromTimestamp } from './recency';
 
 /** What the business's own website shows, from the facts stored when it was read. No network. */
 export function detectWebsiteSignals(enrichment: EnrichmentOutput, raw: RawLeadData): HarvestedSignal[] {
@@ -43,6 +44,21 @@ export function detectWebsiteSignals(enrichment: EnrichmentOutput, raw: RawLeadD
     if (paths?.mobileStatus === 'degraded') add('pain', 'inquiry_path_mobile_failure', 'medium', 20, 'The site is not set up for phone screens.');
   }
   return signals;
+}
+
+/** An ad that was seen longer ago may have ended. */
+const AD_IS_CURRENT_DAYS = 90;
+
+/** An ad that Google showed. A tag on the website can be years old; an ad costs money today. */
+export function detectGoogleAds(raw: RawLeadData): HarvestedSignal[] {
+  const ad = raw.googleAds;
+  if (!ad || (ageDaysFromTimestamp(ad.observedAt) ?? 0) > AD_IS_CURRENT_DAYS) return [];
+  const local = ad.kind === 'local_services';
+  return [{
+    kind: 'money', type: local ? 'local_services_ads' : 'google_ads_active', strength: 'strong', weight: local ? 50 : 45,
+    detail: ad.detail, value: { kind: ad.kind || 'search' },
+    source: ad.kind === 'maps' ? 'apify_maps' : 'google_search', sourceUrl: ad.sourceUrl, observedAt: ad.observedAt, corroborated: false,
+  }];
 }
 
 const PAID_TRAFFIC = new Set(['google_ads_active', 'google_ads_pixel', 'meta_pixel', 'tiktok_pixel']);

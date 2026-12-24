@@ -131,12 +131,13 @@ export const LeadQualityPanel: React.FC<LeadQualityPanelProps> = ({ lead, review
         <div className="flex flex-wrap gap-1.5">
           {open ? <Badge tone={open.tone}>{open.text}</Badge> : <Badge>Open or closed: not known</Badge>}
           {raw.procurementModel === 'franchise' && <Badge tone="warn">Part of a chain</Badge>}
-          {raw.googleAds && <Badge tone="good">Pays for Google ads</Badge>}
+          {raw.googleAds && <Badge tone="good">{raw.googleAds.kind === 'local_services' ? 'Pays Google for each lead' : 'Pays for Google ads'}</Badge>}
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[12.5px]">
           {([
             ['Rating', raw.rating ? `${raw.rating} from ${raw.userRatingsTotal ?? 'an unknown number of'} reviews` : null],
             ['Listed as', raw.category],
+            ['Google ads', raw.googleAds ? <>{raw.googleAds.detail} {raw.googleAds.sourceUrl && <a href={raw.googleAds.sourceUrl} target="_blank" rel="noreferrer" className={link}>Look at it <ExternalLink className="h-3 w-3 shrink-0" /></a>}</> : null],
             ['Found with', raw.discoveryQuery ? `"${raw.discoveryQuery}"${raw.searchCityContext ? ` in ${raw.searchCityContext}` : ''}` : null],
             ['Books online', raw.bookingLink ? <a href={raw.bookingLink} target="_blank" rel="noreferrer" className={link}>Open the booking page <ExternalLink className="h-3 w-3 shrink-0" /></a> : null],
             ['On the map', raw.googleMapsUrl ? <a href={raw.googleMapsUrl} target="_blank" rel="noreferrer" className={link}>Open in Google Maps <ExternalLink className="h-3 w-3 shrink-0" /></a> : null],

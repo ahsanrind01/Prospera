@@ -24,6 +24,8 @@ import { testProviderCalls } from './providerCalls.test';
 import { testWebSearch } from './webSearch.test';
 import { testPlaceSearch } from './placeSearch.test';
 import { testFoundBusinesses } from './foundBusinesses.test';
+import { testGoogleAds } from './googleAds.test';
+import { testGoogleReviews } from './googleReviews.test';
 import { testModelQuota } from './modelQuota.test';
 import { testReviewComplaints } from './reviewComplaints.test';
 import { testSiteFacts } from './siteFacts.test';
@@ -68,6 +70,8 @@ async function runAllTests() {
     { name: 'Best-First Web Search', fn: testWebSearch },
     { name: 'Finding Businesses On Google Maps', fn: testPlaceSearch },
     { name: 'Keeping Every Found Business', fn: testFoundBusinesses },
+    { name: 'Who Pays Google To Be Found', fn: testGoogleAds },
+    { name: 'Google Reviews From Two Sources', fn: testGoogleReviews },
     { name: 'Provider Requests', fn: testProviderCalls },
     { name: 'Apify Budget Per Account And Purpose', fn: testApifyBudget },
     { name: 'Service Status & Measured Facts', fn: testServiceStatus },

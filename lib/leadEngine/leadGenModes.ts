@@ -21,7 +21,7 @@ export const INQUIRY_LOSS_SIGNALS: PainSignalType[] = [
 
 /** Proof that the business spends money to win or serve customers, or has many of them. */
 export const DEMAND_SIGNALS: MoneySignalType[] = [
-  'google_ads_active', 'google_ads_pixel', 'meta_pixel', 'tiktok_pixel',
+  'local_services_ads', 'google_ads_active', 'google_ads_pixel', 'meta_pixel', 'tiktok_pixel',
   'call_tracking', 'field_service_software', 'booking_saas', 'aggregator_listing', 'ecommerce_platform',
   'high_review_volume',
 ];

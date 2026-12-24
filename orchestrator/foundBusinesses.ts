@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { businessKeys } from '../agents/finder/businessKeys';
 import { firstScore } from '../agents/finder/firstScore';
+import { findAdvertisers, markAdvertisers } from '../agents/finder/googleAds';
 import { leftOutReason } from '../agents/finder/hardFacts';
 import { searchPlaces } from '../agents/finder/placeSearch';
 import { readPlace } from '../lib/leadEngine/place';
 import { findTrade } from '../lib/leadEngine/trades';
-import { addGoogleReviews } from '../lib/reviews/googleReviews';
+import { addGoogleReviews, lookForMissedCalls } from '../lib/reviews/googleReviews';
 import { withAgentTelemetry } from '../lib/telemetry/agentTelemetry';
 import { db } from '../server/db/database';
-import type { DiscoveryCell, RawLeadData, RunRecord, SearchedPlace } from '../src/types';
+import type { DiscoveryCell, GoogleAdvertiser, RawLeadData, RunRecord, SearchedPlace } from '../src/types';
 import { withBusiness } from './leadProcessor';
 import { emitTrace } from './telemetryEvents';
 
@@ -90,6 +91,21 @@ export function openCell(run: RunRecord, ensureActive: () => Promise<void>) {
     return result;
   }
 
+  /**
+   * Marks the businesses that pay Google to be found, so that they are worked on
+   * first. Google is asked once a month for one trade in one place, and the
+   * answer serves the other searches there too. Returns it when it is a new one.
+   */
+  async function markThoseWhoPay(found: RawLeadData[], now: string): Promise<GoogleAdvertiser[] | undefined> {
+    const asked = recentSearches(await db.getDiscoveryCell(cell.id)).find((search) => search.advertisers);
+    const { advertisers, problem: missing } = asked ? { advertisers: asked.advertisers!, problem: null } : await findAdvertisers(cell.category, place);
+    if (missing) say(`We may not know everybody who pays Google for "${cell.category}" in ${place.label}: ${missing}.`);
+    if (missing && !advertisers.length) return undefined;
+    const marked = markAdvertisers(found, advertisers, { term: cell.category, place, observedAt: asked?.at || now });
+    say(`${marked} of these businesses pay Google to be found. They come first.`);
+    return asked ? undefined : advertisers;
+  }
+
   /** Asks Google Maps. Returns false when that is not possible or not useful now. */
   async function search(): Promise<boolean> {
     const term = nextTerm(cell.category, await db.getDiscoveryCell(cell.id), (await db.listFoundBusinesses(cell.id)).map(({ raw }) => raw));
@@ -110,9 +126,11 @@ export function openCell(run: RunRecord, ensureActive: () => Promise<void>) {
       if (reason) leftOut.push({ name: raw.name, reason });
       else kept.push(raw);
     }
+    const at = new Date(Date.now()).toISOString();
+    const advertisers = kept.length && result.source !== 'examples' ? await markThoseWhoPay(kept, at) : undefined;
     const added = await db.saveFoundBusinesses(cell.id, kept.map((raw) => ({ id: raw.placeId, raw, score: firstScore(raw) })));
     const { id, category, city, country } = cell;
-    await db.addDiscoverySearch({ id, category, city, country }, { term, at: new Date(Date.now()).toISOString(), found: result.businesses.length, added });
+    await db.addDiscoverySearch({ id, category, city, country }, { term, at, found: result.businesses.length, added, ...(advertisers && { advertisers }) });
     say(`Google Maps showed ${result.businesses.length} businesses for "${term} in ${place.label}". ${added} are new${leftOut.length ? `, ${leftOut.length} cannot be clients` : ''}.`, { source: result.source, leftOut, problems: result.problems });
     await ensureActive();
     return true;
@@ -124,13 +142,20 @@ export function openCell(run: RunRecord, ensureActive: () => Promise<void>) {
     try {
       const { added, costUsd } = await addGoogleReviews(without, 'lowest', control);
       await recordCost('apify', costUsd, added, 'Google reviews');
-      // Saved at once, so a restart of the app does not pay for them again.
-      await db.saveFoundBusinesses(cell.id, without.filter((raw) => raw.reviewMonitoring).map((raw) => ({ id: raw.placeId, raw, score: firstScore(raw) })));
     } catch (error: any) {
       const text = `Google reviews could not be read: ${error?.message || error}`;
-      if (!report.problems.includes(text)) say(`${text}. The search goes on with what Google Maps shows.`);
+      if (!report.problems.includes(text)) say(`${text}. The search goes on with what it has.`);
       problem(text);
     }
+    const read = without.filter((raw) => raw.reviewMonitoring);
+    // Saved at once, so a restart of the app does not pay for them again.
+    const save = (changed: RawLeadData[]) => db.saveFoundBusinesses(cell.id, changed.map((raw) => ({ id: raw.placeId, raw, score: firstScore(raw) })));
+    await save(read);
+    await ensureActive();
+    const { asked, found, problem: missing } = await lookForMissedCalls(read, control);
+    if (asked) say(`${asked} businesses have more bad reviews than we read. A search in all of them found "nobody answered" at ${found.length}.`);
+    if (missing) say(`We could not search in all reviews of the businesses that have many bad ones: ${missing}.`);
+    await save(found);
     await ensureActive();
   }
 

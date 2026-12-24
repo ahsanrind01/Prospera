@@ -252,10 +252,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="p-3.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] space-y-1.5">
                 <span className="text-[11px] text-[#857C70] block">Google reviews</span>
-                <span className={`${configStatus?.hasApifyKey ? 'text-[#5B7F63]' : 'text-[#A8763F]'} font-medium flex items-center gap-1`}>
-                  {configStatus?.hasApifyKey ? <><Check className="h-3.5 w-3.5" /> Connected</> : <><AlertCircle className="h-3.5 w-3.5" /> Not set</>}
+                <span className={`${configStatus?.hasApifyKey || configStatus?.hasSerpApiKey ? 'text-[#5B7F63]' : 'text-[#A8763F]'} font-medium flex items-center gap-1`}>
+                  {configStatus?.hasApifyKey || configStatus?.hasSerpApiKey ? <><Check className="h-3.5 w-3.5" /> Connected</> : <><AlertCircle className="h-3.5 w-3.5" /> Not set</>}
                 </span>
-                <span className="text-[12px] text-[#736B60] block">{configStatus?.hasApifyKey ? 'Apify' : 'Needs a free key'}</span>
+                <span className="text-[12px] text-[#736B60] block">
+                  {[configStatus?.hasApifyKey && 'Apify', configStatus?.hasSerpApiKey && 'SerpAPI'].filter(Boolean).join(', then ') || 'Needs a free key'}
+                </span>
               </div>
             </div>
 

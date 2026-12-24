@@ -105,7 +105,7 @@ function toLead(listing: Listing, { term, place, category, observation }: FoundB
     openingHours: listing.hours.length ? listing.hours : undefined,
     businessStatus: listing.status,
     procurementModel: CHAINS.test(name) ? 'franchise' : undefined,
-    googleAds: listing.isAd ? { detail: `Google Maps showed it as an advertisement for "${term} in ${place.label}"`, sourceUrl: mapsUrl || null, observedAt: observation.observedAt } : null,
+    googleAds: listing.isAd ? { kind: 'maps', detail: `Google Maps showed it as an advertisement for "${term} in ${place.label}"`, sourceUrl: mapsUrl || null, observedAt: observation.observedAt } : null,
     googleMapsUrl: mapsUrl || undefined,
     // Google keeps the listing, with a name, a place and reviews. The research checks the rest.
     verificationStatus: 'directory_verified',

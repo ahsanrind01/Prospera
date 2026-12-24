@@ -432,8 +432,8 @@ export interface RawLeadData {
   bookingLink?: string | null;
   /** A page of links (Linktree and the like) that Google lists in place of a website. */
   linkPage?: string | null;
-  /** Proof that the business pays Google to be seen. */
-  googleAds?: { detail: string; sourceUrl: string | null; observedAt: string } | null;
+  /** An ad of this business that Google showed. Missing means only that none was seen. */
+  googleAds?: { kind?: 'local_services' | 'search' | 'maps'; detail: string; sourceUrl: string | null; observedAt: string } | null;
   /** The service that found it, for example `serpapi` or `apify_google_maps`. */
   discoverySource?: string;
   discoverySources?: string[];
@@ -598,7 +598,7 @@ export interface PublicReviewSnippet {
   collectedAt?: string;
   textHash?: string;
   sourceUrl?: string | null;
-  source?: 'apify_google_maps' | 'website' | 'search' | 'operator';
+  source?: 'apify_google_maps' | 'serpapi_google_maps' | 'website' | 'search' | 'operator';
 }
 
 /** The last time that reviews were read for this lead. */
@@ -636,7 +636,7 @@ export interface ReviewIntelligence {
   themes: ReviewTheme[];
   injectionWarnings: number;
   observedAt: string;
-  source: 'apify_google_maps' | 'website' | 'search' | 'operator' | 'google_reviews';
+  source: 'apify_google_maps' | 'serpapi_google_maps' | 'website' | 'search' | 'operator' | 'google_reviews';
   languageCoverage: 'english' | 'mixed' | 'non_english_or_unknown';
   coverageConfidence: number;
   /** Share of the public review corpus represented in the analyzed evidence. */
@@ -970,6 +970,17 @@ export interface InboundReply {
   createdAt: string;
 }
 
+/** A business that Google showed as an advertiser. Local Services Ads show a phone number, other ads show a website. */
+export interface GoogleAdvertiser {
+  kind: 'local_services' | 'search';
+  name: string;
+  host: string;
+  phone: string | null;
+  rating: number | null;
+  reviews: number | null;
+  sourceUrl: string | null;
+}
+
 /** One trade in one place, and the searches that Google Maps was asked for it. */
 export interface DiscoveryCell {
   id: string;
@@ -977,7 +988,8 @@ export interface DiscoveryCell {
   /** The way the user reads it: "Austin, TX". */
   city: string;
   country: string;
-  searches: Array<{ term: string; at: string; found: number; added: number }>;
+  /** `advertisers`: who paid Google to be found there. Looked up with the first search of a month, so most searches have none. */
+  searches: Array<{ term: string; at: string; found: number; added: number; advertisers?: GoogleAdvertiser[] }>;
 }
 
 /** What the user sees about a place that was searched. */
@@ -1045,7 +1057,7 @@ export interface HarvestedSignal {
   weight: number;              // contribution to moneyScore/painScore
   detail: string;              // human-readable, shown to operator
   value?: unknown;             // structured payload (e.g. { activeAdCount: 4 })
-  source: 'local_html' | 'places_api' | 'psi_api' | 'apify_maps' | 'operator' | 'temporal_change';
+  source: 'local_html' | 'places_api' | 'psi_api' | 'apify_maps' | 'google_search' | 'operator' | 'temporal_change';
   sourceUrl?: string | null;
   observedAt: string;          // ISO
   corroborated: boolean;       // true when ≥2 independent sources agree

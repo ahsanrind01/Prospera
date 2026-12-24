@@ -131,6 +131,24 @@ async function searchesAgain() {
   }));
 }
 
+/** The app stopped after it had bought reviews, and a later search shows the same businesses again. */
+async function keepsPaidReviews() {
+  const row = town('g', 'Plano');
+  const other = { categoryName: 'Water heater repair service' };
+  const answers: Record<string, Row[]> = {
+    plumber: [...Array.from({ length: 6 }, (_, n) => row(n)), row(6, other), row(7, other)],
+    'water heater repair service': [row(6, { ...other, totalScore: 4.2 }), row(7, other), row(20, other)],
+  };
+  await withProviders(APIFY, () => withMapsRows(provider((term) => answers[term] || []), async ({ inputs }) => {
+    assert.equal((await openCell(await newRun('plumber', 'Plano, TX'), active).next(8)).length, 8);
+    const round = await openCell(await newRun('plumber', 'Plano, TX'), active).next(12);
+    assert.deepEqual([round.length, terms(inputs).length], [9, 2]);
+    assert.deepEqual(inputs.filter(isReviewRun).map((input) => (input.placeIds as string[]).length), [8, 1], 'only the new one needs reviews');
+    const again = round.find((raw) => raw.placeId === row(6).placeId)!;
+    assert.deepEqual([again.rating, again.publicReviewSnippets?.length], [4.2, 1], 'it has the newer facts and the reviews from before');
+  }));
+}
+
 async function sharesWithOthers() {
   const row = town('d', 'Odessa');
   await withProviders(APIFY, () => withMapsRows(provider(() => [row(1), row(2), row(3)]), async () => {
@@ -223,6 +241,7 @@ export async function testFoundBusinesses() {
   await keepsEverything();
   await oneOwnerOneLead();
   await searchesAgain();
+  await keepsPaidReviews();
   await sharesWithOthers();
   await saysWhatIsMissing();
   await wholeRun();

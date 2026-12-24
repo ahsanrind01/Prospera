@@ -26,7 +26,8 @@ export function firstScore(raw: RawLeadData): number {
   if (raw.phone) score += 8;
   if (!raw.website && !raw.phone) score -= 40;
 
-  if (raw.googleAds) score += 10;
+  // They pay for the calls that we help them to answer, in Local Services Ads even for some that they miss.
+  if (raw.googleAds) score += raw.googleAds.kind === 'local_services' ? 25 : 15;
   if (raw.procurementModel === 'franchise') score -= 15;
   return score;
 }

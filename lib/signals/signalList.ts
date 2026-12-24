@@ -11,6 +11,7 @@ interface SignalInfo {
 /** Every signal that the app can find. The types, the scores, the reports and the screens all read this list. */
 export const SIGNALS = {
   // Money: the business pays to win or serve customers, or has many of them.
+  local_services_ads: { kind: 'money', label: 'Pays Google for each lead' },
   google_ads_active: { kind: 'money', label: 'Runs Google ads now' },
   google_ads_pixel: { kind: 'money', label: 'Has Google Ads tracking' },
   meta_pixel: { kind: 'money', label: 'Has Facebook ad tracking' },

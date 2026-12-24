@@ -23,8 +23,11 @@ export async function testServiceStatus() {
     assert.match(warnings(), /postal address is missing/);
     process.env.SERPAPI_KEY = 'test-key';
     process.env.TAVILY_API_KEY = 'test-key';
-    assert.match(warnings(), /Reviews cannot be read without APIFY_API_TOKEN/);
-    Object.assign(process.env, { APIFY_API_TOKEN: 'test-token', OUTREACH_SENDER_MODE: 'personal', OUTREACH_PERSONAL_NAME: 'Test Sender', OUTREACH_POSTAL_ADDRESS: '1 Test Street, Austin, TX 78701' });
+    assert.match(warnings(), /Without APIFY_API_TOKEN the reviews/);
+    process.env.APIFY_API_TOKEN = 'test-token';
+    delete process.env.SERPAPI_KEY;
+    assert.match(warnings(), /Without SERPAPI_KEY the app cannot see who pays Google/);
+    Object.assign(process.env, { SERPAPI_KEY: 'test-key', OUTREACH_SENDER_MODE: 'personal', OUTREACH_PERSONAL_NAME: 'Test Sender', OUTREACH_POSTAL_ADDRESS: '1 Test Street, Austin, TX 78701' });
     assert.equal(warnings(), '');
     process.env.PUBLIC_BASE_URL = 'https://leads.example.com';
     assert.match(warnings(), /This app has no login/);
@@ -33,6 +36,7 @@ export async function testServiceStatus() {
     // Best first, and the free credit of Apify is shown in money.
     assert.deepEqual(steps('Finding businesses').map((step) => [step.name, step.state]), [['SerpAPI (Google Maps)', 'ready'], ['Apify Google Maps', 'ready']]);
     assert.match(steps('Reading their reviews')[0].detail!, /^\$\d+\.\d\d of \$\d+\.\d\d this month$/);
+    assert.deepEqual([steps('Reading their reviews')[1].state, steps('Seeing who pays Google')[0].state], ['ready', 'ready']);
     assert.deepEqual(steps('Looking up one business').map((step) => step.name), ['Tavily', 'Firecrawl', 'SerpAPI', 'DuckDuckGo']);
     assert.deepEqual(steps('Reading a website').map((step) => step.name), ['Built-in browser', 'Plain request', 'Firecrawl']);
     pauseProvider('tavily', 60_000, 'Plan limit reached');
