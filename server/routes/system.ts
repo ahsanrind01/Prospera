@@ -7,7 +7,6 @@ import { getUnifiedBudgetSnapshot } from '../../lib/budget/budgetManager';
 import { getApifyAccountTokens, getBudgetSnapshot as getApifyBudgetSnapshot } from '../../lib/budget/apifyBudgetTracker';
 import { getProviderBudgetSnapshot } from '../../lib/budget/providerBudgetTracker';
 import { requireAdminAuth } from '../middleware/auth';
-import { OutreachChannel } from '../../src/types';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
 import { recheckState, startRecheck } from '../workers/recheckLeads';
 

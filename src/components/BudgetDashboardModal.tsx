@@ -5,15 +5,10 @@ import {
   X,
   Layers,
   Server,
-  ShieldCheck,
-  CheckCircle2,
   AlertTriangle,
   Zap,
-  TrendingUp,
-  Activity,
   DollarSign,
   Radio,
-  Lock,
 } from 'lucide-react';
 import { apiClient, providerBudgetsSchema } from '../lib/apiClient';
 import { useDocumentVisibility } from '../lib/useDocumentVisibility';

@@ -593,6 +593,12 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         )}
       </div>
 
+      {selectedRun?.error && (
+        <p role="status" className="mb-3 rounded-xl border border-[#EAD9BE] bg-[#FBF3E6] px-3 py-2 text-[12.5px] text-[#7A5525] dark:border-[#30363d] dark:bg-[rgba(210,153,34,0.1)] dark:text-[#e3b341]">
+          {selectedRun.status === 'failed' ? 'This search stopped.' : 'This search had a problem.'} {selectedRun.error}
+        </p>
+      )}
+
       {/* Filter Chips Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 mb-4 border-b border-[#F0EBE0] text-[12px]">
         <div className="flex flex-wrap items-center gap-2">
@@ -790,6 +796,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               ? 'Clear the filters to see everything again.'
               : selectedRunId === 'all'
               ? 'Choose an industry and a city, then press “Find leads”.'
+              : selectedRun && selectedRun.status !== 'running'
+              ? 'It is finished. The places you searched, with what still waits there, are in the reports.'
               : 'If it is still running, leads appear here one by one.'}
           </p>
           {activeFilterCount > 0 ? (

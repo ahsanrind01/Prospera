@@ -60,7 +60,6 @@ function unreadSite(facts: Partial<ScrapedSignals> & Pick<ScrapedSignals, 'websi
     detectedAdSpend: false,
     detectedEcommercePlatform: null,
     hiringSignal: false,
-    socialPlatformCount: 0,
     ...facts,
   };
 }

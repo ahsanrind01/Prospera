@@ -64,7 +64,6 @@ export interface ScrapedSignals {
   detectedAdSpend: boolean;
   detectedEcommercePlatform: string | null;
   hiringSignal: boolean;
-  socialPlatformCount: number;
   /** Every page that was read. */
   pages?: Array<{ url: string; kind: string; words: number }>;
   accessibilityScore?: number;

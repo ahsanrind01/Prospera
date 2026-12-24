@@ -14,13 +14,10 @@ import {
   Award,
   ChevronLeft,
   ChevronRight,
-  Globe,
   Phone,
   Mail,
-  MessageSquare,
   ShieldCheck,
   AlertTriangle,
-  Clock,
   ExternalLink,
   ClipboardCheck,
   RefreshCw,
@@ -53,7 +50,6 @@ import {
   truthClaimsListSchema,
   humanReviewRecordSchema,
   outreachControlSchema,
-  ApiError,
 } from '../lib/apiClient';
 
 interface LeadDetailModalProps {

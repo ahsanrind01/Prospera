@@ -401,13 +401,6 @@ export const rejectionFeedbackSchema = z.object({
   }).passthrough().nullable().optional(),
 }).passthrough();
 
-export const securityPostureSchema = z.object({
-  controls: z.array(z.object({
-    control: z.string(),
-    status: z.string(),
-  }).passthrough()).optional(),
-}).passthrough();
-
 export const humanReviewRecordSchema = z.object({
   id: z.string(),
   leadId: z.string().optional(),

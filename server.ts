@@ -5,6 +5,7 @@ import { createServer as createViteServer } from 'vite';
 import { LLMClient } from './lib/core/llmClient';
 import { logger } from './lib/core/logger';
 import { assertSecretBoxConfiguration } from './server/services/crypto/secretBox';
+import { forwardAsyncErrors } from './server/middleware/asyncErrors';
 import { isConfiguredSecret, requireAdminAuth, requireAppAccess, apiLimiter } from './server/middleware/auth';
 
 // Feature & Domain Routers
@@ -120,6 +121,8 @@ async function startServer() {
     res.status(status).json({ error: status === 500 ? 'Internal server error' : (err?.message || 'Request failed'), code: err?.code || (status === 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR'), requestId });
   });
 
+  forwardAsyncErrors(app);
+
   // Vite Integration (Development vs Production)
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -173,4 +176,12 @@ async function startServer() {
   process.on('SIGINT', shutdown);
 }
 
-startServer();
+// Work in the background that fails must not take the app and the running searches with it.
+process.on('unhandledRejection', (reason: any) => {
+  logger.error({ err: reason?.message || String(reason), stack: reason?.stack }, 'Background work failed');
+});
+
+startServer().catch((error) => {
+  logger.fatal({ err: error?.message || String(error) }, 'The app could not start');
+  process.exit(1);
+});

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { db } from '../db/database';
 import { logger } from '../../lib/core/logger';
 import { analyzeReviewIntelligence } from '../services/reviews/reviewIntelligence';
-import { assessClaimCorroboration } from '../../lib/leadEngine/leadTruth';
+import { activeTruthClaims, assessClaimCorroboration } from '../../lib/leadEngine/leadTruth';
 import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
 import { continueLead, withBusiness } from '../../orchestrator/leadProcessor';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
@@ -111,10 +111,7 @@ leadsRouter.get('/leads/:id/truth', async (req: Request, res: Response) => {
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
   const claims = await db.listTruthClaims(req.params.id);
   const activeOnly = req.query.activeOnly !== 'false';
-  const now = Date.now();
-  const filtered = activeOnly
-    ? claims.filter((claim) => claim.status === 'active' && (!claim.expiresAt || Date.parse(claim.expiresAt) >= now))
-    : claims;
+  const filtered = activeOnly ? activeTruthClaims(claims) : claims;
   res.json({ leadId: req.params.id, claims: filtered, total: filtered.length, activeOnly });
 });
 

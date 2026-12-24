@@ -2,7 +2,6 @@ import { db } from '../../db/database';
 import {
   CalibrationReport,
   CalibrationStat,
-  LeadRecord,
   MoneySignalType,
   PainSignalType,
   WeightProposal,

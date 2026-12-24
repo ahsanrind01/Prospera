@@ -60,16 +60,10 @@ import {
   InboundEventRecord,
   EscalationRecord,
   ClientStatus,
-  AgentMode,
   ChannelPlatform,
-  ChannelStatus,
   ConversationState,
-  MessageDirection,
-  MessageRole,
-  MessageStatus,
   BookingStatus,
   KnowledgeKind,
-  BusinessHours,
   ProofAssetRecord,
   DemoAgentRecord,
   DemoAgentStatus,
@@ -77,9 +71,6 @@ import {
   CampaignStatus,
   CalibrationReport,
   CaseStudySnippet,
-  ProofFact,
-  WeightProposal,
-  CalibrationStat,
   MoneySignalType,
   PainSignalType,
   InboundReply,
@@ -123,6 +114,9 @@ function cosineSimilarityHelper(a: number[], b: number[]): number {
   if (normA === 0 || normB === 0) return 0;
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
+
+/** The library puts the whole query with all values into the message, and the real reason behind it. */
+const reasonOf = (err: any): string => err?.cause?.message || err?.message || String(err);
 
 const connectionString =
   process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/prospera';
@@ -213,10 +207,11 @@ class DatabaseService {
     return this.useMemoryFallback || !this.db ? 'memory_fallback' : 'postgresql';
   }
 
-  private throwOnProductionPersistenceFailure(operation: string, err: any): never {
-    const message = err?.message || String(err);
-    logger.error({ operation, err: message }, 'Durable database write failed');
-    throw new Error(`${operation} failed because durable PostgreSQL persistence is unavailable: ${message}`);
+  /** A failure is said. Keeping a lead in memory only would lose it at the next restart, and an empty list would look like "no leads". */
+  private throwPersistenceFailure(operation: string, err: any): never {
+    const reason = reasonOf(err);
+    logger.error({ operation, err: reason }, 'The database did not do it');
+    throw new Error(`${operation} failed: ${reason}`);
   }
 
   constructor() {
@@ -249,8 +244,11 @@ class DatabaseService {
     try {
       this.pool = new pg.Pool({
         connectionString,
-        connectionTimeoutMillis: 3000,
+        // A free cloud database sleeps when nobody uses it and needs a few seconds to wake up.
+        connectionTimeoutMillis: 10_000,
       });
+      // A database that restarts closes the connections that wait here. Without a listener Node stops the app.
+      this.pool.on('error', (err) => logger.warn({ err: err.message }, 'A database connection was closed; the next query opens a new one'));
 
       this.db = drizzle(this.pool);
 
@@ -1168,10 +1166,7 @@ class DatabaseService {
       });
       return run;
     } catch (err: any) {
-      logger.error({ err: err.message, runId: run.id }, 'Error creating run in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Run creation', err);
-      this.memoryFallback.runs[run.id] = { ...run };
-      return run;
+      return this.throwPersistenceFailure('Run creation', err);
     }
   }
 
@@ -1353,7 +1348,8 @@ class DatabaseService {
   }
 
   async isRunCancelled(runId: string): Promise<boolean> {
-    const run = await this.getRun(runId);
+    // A search goes on when the database does not answer for a moment.
+    const run = await this.getRun(runId).catch(() => null);
     return run?.status === 'cancelled';
   }
 
@@ -1367,8 +1363,7 @@ class DatabaseService {
       const [row] = await this.db.select().from(runs).where(eq(runs.id, runId)).limit(1);
       return row ? runFromRow(row) : null;
     } catch (err: any) {
-      logger.error({ err: err.message, runId }, 'Error getting run from PostgreSQL');
-      return this.memoryFallback.runs[runId] || null;
+      return this.throwPersistenceFailure('Reading a search', err);
     }
   }
 
@@ -1408,11 +1403,7 @@ class DatabaseService {
       return await this.getRun(runId);
     } catch (err: any) {
       logger.error({ err: err.message, runId }, 'Error updating run in PostgreSQL');
-      const existing = this.memoryFallback.runs[runId];
-      if (!existing) return null;
-      const updated = { ...existing, ...updates };
-      this.memoryFallback.runs[runId] = updated;
-      return updated;
+      return null;
     }
   }
 
@@ -1428,10 +1419,7 @@ class DatabaseService {
       const results = await this.db.select().from(runs).orderBy(desc(runs.startedAt));
       return results.map(runFromRow);
     } catch (err: any) {
-      logger.error({ err: err.message }, 'Error listing runs from PostgreSQL');
-      return Object.values(this.memoryFallback.runs).sort(
-        (a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()
-      );
+      return this.throwPersistenceFailure('Listing the searches', err);
     }
   }
 
@@ -1461,7 +1449,7 @@ class DatabaseService {
       return { ...lead, placeId, tier, possibleDuplicateUnresolved, priority: lead.priority || lead.scoring?.priority };
     } catch (err: any) {
       logger.error({ err: err.message, leadId: lead.id }, 'Error creating lead in PostgreSQL');
-      throw new Error(`Lead persistence failed: ${err.message}`);
+      throw new Error(`Lead persistence failed: ${reasonOf(err)}`);
     }
   }
 
@@ -1485,7 +1473,7 @@ class DatabaseService {
       return claims;
     } catch (err: any) {
       logger.error({ err: err.message, leadId: claims[0]?.leadId }, 'Error persisting lead truth claims');
-      throw new Error(`Truth claim persistence failed: ${err.message}`);
+      throw new Error(`Truth claim persistence failed: ${reasonOf(err)}`);
     }
   }
 
@@ -1513,8 +1501,7 @@ class DatabaseService {
         status: row.status as LeadTruthClaim['status'],
       }));
     } catch (err: any) {
-      logger.error({ err: err.message, leadId }, 'Error listing lead truth claims');
-      return Object.values(this.memoryFallback.truthClaims).filter((claim) => claim.leadId === leadId);
+      return this.throwPersistenceFailure('Reading the stored facts of a lead', err);
     }
   }
 
@@ -1558,7 +1545,7 @@ class DatabaseService {
       );
     } catch (err: any) {
       logger.error({ err: err.message, leadId }, 'Error saving lead signals');
-      throw new Error(`Lead signal persistence failed: ${err.message}`);
+      throw new Error(`Lead signal persistence failed: ${reasonOf(err)}`);
     }
   }
 
@@ -1602,8 +1589,7 @@ class DatabaseService {
       }
       return MODES.map((mode) => buckets[mode]);
     } catch (err: any) {
-      logger.error({ err: err.message }, 'Error computing mode metrics');
-      return MODES.map((mode) => buckets[mode]);
+      return this.throwPersistenceFailure('Counting the leads', err);
     }
   }
 
@@ -1618,9 +1604,7 @@ class DatabaseService {
       if (results.length === 0) return null;
       return leadFromRow(validatePersistedLead(results[0]));
     } catch (err: any) {
-      logger.error({ err: err.message, leadId }, 'Error getting lead from PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Lead lookup', err);
-      return this.memoryFallback.leads[leadId] || null;
+      return this.throwPersistenceFailure('Lead lookup', err);
     }
   }
 
@@ -1647,7 +1631,7 @@ class DatabaseService {
       return await this.getLead(leadId);
     } catch (err: any) {
       logger.error({ err: err.message, leadId }, 'Error updating lead in PostgreSQL');
-      throw new Error(`Lead update failed: ${err.message}`);
+      throw new Error(`Lead update failed: ${reasonOf(err)}`);
     }
   }
 
@@ -2145,7 +2129,7 @@ class DatabaseService {
       return results.map((row) => leadFromRow(validatePersistedLead(row)));
     } catch (err: any) {
       logger.error({ err: err.message }, 'Error listing leads from PostgreSQL');
-      throw new Error(`Lead listing failed: ${err.message}`);
+      throw new Error(`Lead listing failed: ${reasonOf(err)}`);
     }
   }
 
@@ -2461,9 +2445,7 @@ class DatabaseService {
         for (const event of eventList) await this.addTraceEventsBatch([event]).catch(() => undefined);
         return;
       }
-      logger.error({ err: err.message, count: eventList.length }, 'Error batch adding trace events to PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Trace events batch persistence', err);
-      this.memoryFallback.events.push(...eventList);
+      this.throwPersistenceFailure('Saving the activity', err);
     }
   }
 
@@ -2512,11 +2494,7 @@ class DatabaseService {
         }))
         .reverse();
     } catch (err: any) {
-      logger.error({ err: err.message, runId }, 'Error listing events from PostgreSQL');
-      if (runId) {
-        return this.memoryFallback.events.filter((e) => e.runId === runId).slice(-limit);
-      }
-      return this.memoryFallback.events.slice(-limit);
+      return this.throwPersistenceFailure('Reading the activity', err);
     }
   }
 
@@ -2575,7 +2553,7 @@ class DatabaseService {
       return record;
     } catch (err: any) {
       logger.error({ err: err.message, clientId: id }, 'Error creating client in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create client', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Create client', err);
       this.memoryFallback.clients[id] = record as any;
       return record;
     }
@@ -2676,7 +2654,7 @@ class DatabaseService {
       return updated;
     } catch (err: any) {
       logger.error({ err: err.message, clientId }, 'Error updating client in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update client', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Update client', err);
       this.memoryFallback.clients[clientId] = updated as any;
       return updated;
     }
@@ -2786,7 +2764,7 @@ class DatabaseService {
       return record;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, channelId: id }, 'Error creating client channel in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create client channel', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Create client channel', err);
       this.memoryFallback.clientChannels[id] = record;
       return record;
     }
@@ -2912,7 +2890,7 @@ class DatabaseService {
       return updated;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, channelId }, 'Error updating client channel in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update client channel', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Update client channel', err);
       this.memoryFallback.clientChannels[channelId] = updated;
       return updated;
     }
@@ -3020,7 +2998,7 @@ class DatabaseService {
       return record;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, serviceId: id }, 'Error creating client service in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create client service', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Create client service', err);
       this.memoryFallback.clientServices[id] = record;
       return record;
     }
@@ -3156,7 +3134,7 @@ class DatabaseService {
       return updated;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, serviceId }, 'Error updating client service in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update client service', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Update client service', err);
       this.memoryFallback.clientServices[serviceId] = updated;
       return updated;
     }
@@ -3220,7 +3198,7 @@ class DatabaseService {
       return record;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, resourceId: id }, 'Error creating client resource in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create client resource', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Create client resource', err);
       this.memoryFallback.clientResources[id] = record;
       return record;
     }
@@ -3329,7 +3307,7 @@ class DatabaseService {
       return updated;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, resourceId }, 'Error updating client resource in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update client resource', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Update client resource', err);
       this.memoryFallback.clientResources[resourceId] = updated;
       return updated;
     }
@@ -3390,7 +3368,7 @@ class DatabaseService {
       return record;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, knowledgeId: id }, 'Error creating client knowledge in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create client knowledge', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Create client knowledge', err);
       this.memoryFallback.clientKnowledge[id] = record;
       return record;
     }
@@ -3534,7 +3512,7 @@ class DatabaseService {
       return updated;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, knowledgeId }, 'Error updating client knowledge in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update client knowledge', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Update client knowledge', err);
       this.memoryFallback.clientKnowledge[knowledgeId] = updated;
       return updated;
     }
@@ -3730,7 +3708,7 @@ class DatabaseService {
       return record;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, conversationId: id }, 'Error creating conversation in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create conversation', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Create conversation', err);
       this.memoryFallback.conversations[id] = record;
       return record;
     }
@@ -3895,7 +3873,7 @@ class DatabaseService {
       return updated;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, conversationId }, 'Error updating conversation in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update conversation', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Update conversation', err);
       this.memoryFallback.conversations[conversationId] = updated;
       return updated;
     }
@@ -4069,7 +4047,7 @@ class DatabaseService {
         }
       }
       logger.error({ err: err.message, clientId, messageId: id }, 'Error creating message in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create message', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Create message', err);
       this.memoryFallback.messages[id] = record;
       return record;
     }
@@ -4257,7 +4235,7 @@ class DatabaseService {
       return updated;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, messageId }, 'Error updating message in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Update message', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Update message', err);
       this.memoryFallback.messages[messageId] = updated;
       return updated;
     }
@@ -4886,7 +4864,7 @@ class DatabaseService {
       return record;
     } catch (err: any) {
       logger.error({ err: err.message, clientId, escalationId: id }, 'Error creating escalation in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create escalation', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Create escalation', err);
       this.memoryFallback.escalations[id] = record;
       return record;
     }
@@ -5023,10 +5001,7 @@ class DatabaseService {
       });
       return record;
     } catch (err: any) {
-      logger.error({ err: err.message, demoAgentId: id }, 'Error creating demo agent in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create demo agent', err);
-      this.memoryFallback.demoAgents[id] = record;
-      return record;
+      return this.throwPersistenceFailure('Create demo agent', err);
     }
   }
 
@@ -5255,10 +5230,7 @@ class DatabaseService {
       });
       return record;
     } catch (err: any) {
-      logger.error({ err: err.message, proofAssetId: id }, 'Error creating proof asset in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create proof asset', err);
-      this.memoryFallback.proofAssets[id] = record;
-      return record;
+      return this.throwPersistenceFailure('Create proof asset', err);
     }
   }
 
@@ -5861,7 +5833,7 @@ class DatabaseService {
       return record;
     } catch (err: any) {
       logger.error({ err: err.message, id }, 'Error creating calibration report in PostgreSQL');
-      if (process.env.NODE_ENV === 'production') this.throwOnProductionPersistenceFailure('Create calibration report', err);
+      if (process.env.NODE_ENV === 'production') this.throwPersistenceFailure('Create calibration report', err);
       this.memoryFallback.calibrationReports[id] = record;
       return record;
     }

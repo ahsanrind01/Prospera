@@ -10,7 +10,7 @@ const PipelineDataFlowModal = lazy(() => import('./components/PipelineDataFlowMo
 const BudgetDashboardModal = lazy(() => import('./components/BudgetDashboardModal').then((module) => ({ default: module.BudgetDashboardModal })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })));
 const OperatorWorkspace = lazy(() => import('./components/console/OperatorWorkspace').then((module) => ({ default: module.OperatorWorkspace })));
-import { LeadRecord, LeadStatus, RunRecord, TraceEvent, SalesOutcomeStatus } from './types';
+import { LeadRecord, RunRecord, TraceEvent, SalesOutcomeStatus } from './types';
 import { ShieldAlert, Search, Activity, X, Square, Headset, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { z } from 'zod';
 import {
@@ -21,7 +21,6 @@ import {
   runListSchema,
   configStatusSchema,
   humanReviewRecordSchema,
-  ApiError,
   traceEventsSchema,
   authSessionSchema,
   runDetailsSchema,
@@ -974,6 +973,12 @@ export default function App() {
             <strong className="font-medium text-[#A8763F]">Demo mode.</strong>{' '}
             These are sample leads, because no business-search key is set up yet. Approving and sending are turned off.
           </span>
+        </div>
+      )}
+
+      {configStatus?.persistenceMode === 'memory_fallback' && (
+        <div role="alert" className="mx-4 mt-3 rounded-xl border border-[#EAD9BE] bg-[#FBF3E6] px-4 py-3 text-[13px] text-[#7A5525] dark:border-[#30363d] dark:bg-[rgba(210,153,34,0.1)] dark:text-[#e3b341]">
+          <strong className="font-semibold">Nothing is being saved.</strong> The app is not connected to its database, so all leads are lost when it stops. Start the database (DATABASE_URL in your .env file), then restart the app.
         </div>
       )}
 

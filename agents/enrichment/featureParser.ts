@@ -435,7 +435,6 @@ export async function parseFeaturesAndSignals(
     bookingProvider,
     detectedSocials: socials,
     detectedSocialUrls: socialLinks.map((item) => item.url),
-    socialPlatformCount: socials.length,
     detectedEmail,
     contactDiscovery: {
       emails: [...emails.values()],

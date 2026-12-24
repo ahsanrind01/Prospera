@@ -40,6 +40,7 @@ import { testLeadChecks } from './leadChecks.test';
 import { testLeadProcessor } from './leadProcessor.test';
 import { testUntrustedPages } from './untrustedPages.test';
 import { testRecords } from './records.test';
+import { testRequestErrors } from './requestErrors.test';
 import { db } from '../server/db/database';
 
 // The .env file holds the real keys. A test must never use up free credits or send anything out.
@@ -83,6 +84,7 @@ async function runAllTests() {
     { name: 'One Lead From Start To End', fn: testLeadProcessor },
     { name: 'Pages That Block Us Or Give Orders To The AI', fn: testUntrustedPages },
     { name: 'Statuses, Reports And Words On The Screens', fn: testRecords },
+    { name: 'A Failed Request Does Not Stop The App', fn: testRequestErrors },
     { name: 'Older Faults Stay Fixed', fn: testProsperaFixes },
     { name: 'SecretBox AES-256-GCM', fn: testSecretBox },
     { name: 'Meta 24-Hour Service Window Policy', fn: testServiceWindow },

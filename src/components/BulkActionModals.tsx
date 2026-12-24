@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, XCircle, RotateCcw, X, ShieldAlert, Sparkles, Send, Trash2, Check } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RotateCcw, X, Send, Trash2, Check } from 'lucide-react';
 import { LeadRecord } from '../types';
 import { priorityLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';

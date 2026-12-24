@@ -15,7 +15,6 @@ import {
   SalesOutcome,
   AgentRole,
   TraceEventStatus,
-  LeadTruthClaim,
   VisualAuditOutput,
   DiscoveryCell,
   LeadGenMode,
