@@ -82,6 +82,8 @@ export function detectAdsToWeakLanding(signals: HarvestedSignal[], enrichment: E
     kind: 'pain', type: 'ads_to_weak_landing', strength: weight >= 40 ? 'strong' : 'medium', weight,
     detail: `The business advertises, but ${problem}.`,
     value: { paidTraffic: paid.map((signal) => signal.type), pageSpeedScore: speed ?? null, problem },
-    source: 'local_html', sourceUrl: websiteUrl, observedAt: new Date().toISOString(), corroborated: true,
+    source: 'local_html', sourceUrl: websiteUrl, observedAt: new Date().toISOString(),
+    // The page is one source. An ad that Google showed is the second one.
+    corroborated: paid.some((signal) => signal.source !== 'local_html'),
   };
 }

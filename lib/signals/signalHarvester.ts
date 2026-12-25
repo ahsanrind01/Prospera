@@ -45,13 +45,16 @@ function claimFor(leadId: string, signal: HarvestedSignal): LeadTruthClaim {
   });
 }
 
+/** Different signals that say the same thing about a business. */
+const SAME_FACT: Record<string, string> = { google_ads_pixel: 'google_ads', google_ads_active: 'google_ads' };
+
 /**
  * A signal is confirmed when a second, different source says the same thing:
- * the same signal, or another signal with the same cause. Two unrelated
- * problems do not confirm each other.
+ * the same signal, another problem with the same cause, or another proof of the
+ * same ads. Two unrelated signals do not confirm each other.
  */
 function markCorroboration(signals: HarvestedSignal[]): void {
-  const meaning = (signal: HarvestedSignal) => signal.kind === 'pain' ? painCauseOf(signal.type) || signal.type : signal.kind;
+  const meaning = (signal: HarvestedSignal) => (signal.kind === 'pain' && painCauseOf(signal.type)) || SAME_FACT[signal.type] || signal.type;
   for (const signal of signals) {
     signal.corroborated ||= signals.some((other) => other.source !== signal.source && meaning(other) === meaning(signal));
   }

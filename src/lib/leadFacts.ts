@@ -1,0 +1,158 @@
+import type { EnrichmentOutput, HarvestedSignal, InquiryPathStatus, LeadRecord, RawLeadData, SiteToolKind, UnreadReason } from '../types';
+import { channelLabel, formatValue, humanize, websiteLabel, type Tone } from './labels';
+
+/**
+ * Turns the stored facts of a lead into the words that the screens show. Only
+ * wording and sorting happens here, so a test can check that a screen never
+ * says more than what the app found out.
+ */
+
+/** What changed about the business since an earlier check, while that still counts, or null. */
+export function newsOf(lead: LeadRecord, now = Date.now()): string | null {
+  const changes = (lead.signalHarvest?.signals || [])
+    .filter((signal) => signal.kind === 'change' && !(signal.expiresAt && Date.parse(signal.expiresAt) < now))
+    .sort((a, b) => b.weight - a.weight);
+  return changes[0]?.detail || null;
+}
+
+export interface WayIn {
+  name: string;
+  words: string;
+  tone: Tone | 'none';
+  url: string | null;
+}
+
+/**
+ * How a customer can reach the business through its website. A phone number that
+ * stands on a page is "listed": nobody called it, so it is not "working".
+ */
+export function waysIn(site?: EnrichmentOutput | null): WayIn[] {
+  const audit = site?.inquiryPathAudit;
+  if (!audit) return [];
+  const online: Record<InquiryPathStatus, string> = { working: 'Yes', broken: 'Link does not work', uncertain: 'Not known', missing: 'Not found', not_applicable: 'Not needed' };
+  const phone: Record<InquiryPathStatus, string> = { ...online, working: 'Listed, not called', broken: 'Number cannot exist' };
+  const tones: Record<InquiryPathStatus, WayIn['tone']> = { working: 'good', broken: 'bad', uncertain: 'none', missing: 'warn', not_applicable: 'none' };
+  const way = (name: string, status: InquiryPathStatus, words: string, kind: string): WayIn =>
+    ({ name, words, tone: tones[status], url: audit.checks?.find((check) => check.kind === kind && check.url)?.url || null });
+  return [
+    way('Book online', audit.bookingStatus, online[audit.bookingStatus], 'booking'),
+    way('Send a form', audit.formStatus, online[audit.formStatus], 'inquiry_form'),
+    ...(audit.quoteStatus === 'working' ? [way('Ask for a price', 'working', online.working, 'quote')] : []),
+    way('Phone', audit.phoneStatus, phone[audit.phoneStatus], 'phone'),
+    ...(audit.whatsappStatus === 'working' ? [way('WhatsApp', 'working', online.working, 'whatsapp')] : []),
+  ];
+}
+
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+/** Google's opening hours. Days that follow each other with the same hours stand in one row. */
+export function openingTimes(hours: RawLeadData['openingHours']): Array<{ days: string; hours: string }> {
+  const place = (day: string) => {
+    const index = DAYS.findIndex((name) => name.slice(0, 3).toLowerCase() === String(day).trim().slice(0, 3).toLowerCase());
+    return index === -1 ? DAYS.length : index;
+  };
+  const groups: Array<{ first: number; last: number; names: string[]; hours: string }> = [];
+  for (const { day, hours: text } of [...(hours || [])].filter((item) => item?.day && item.hours).sort((a, b) => place(a.day) - place(b.day))) {
+    const index = place(day);
+    const last = groups.at(-1);
+    if (last && last.hours === text && index === last.last + 1) { last.last = index; last.names.push(DAYS[index] || day); }
+    else groups.push({ first: index, last: index, names: [DAYS[index] || day], hours: text });
+  }
+  return groups.map(({ names, hours: text }) => ({
+    days: names.length === 7 ? 'Every day' : names.length > 2 ? `${names[0]} to ${names.at(-1)}` : names.join(', '),
+    hours: text,
+  }));
+}
+
+const NOT_READ: Record<UnreadReason, string> = {
+  gone: 'The address leads nowhere: the page or the whole site does not exist.',
+  server_error: 'Their server answered with an error, so customers may see one too.',
+  robots: 'The site asks robots not to read it, so only you can look at it.',
+  blocked: 'The site keeps programs out, so only you can look at it.',
+  certificate: 'The security certificate is not valid, so a browser warns visitors before the site opens.',
+  no_answer: 'The site did not answer. It may work again later.',
+};
+/** Why no page of the website could be read, or null when it was read. */
+export const whyNotRead = (reason?: UnreadReason | null): string | null => (reason ? NOT_READ[reason] || null : null);
+
+const TOOLS: Record<SiteToolKind, string> = {
+  text_back: 'texts back missed calls', call_tracking: 'call tracking', field_service: 'job software', lead_marketplace: 'lead marketplace',
+  chat: 'website chat', booking: 'online booking', form: 'form service', payments: 'payments',
+};
+/** The software that their website loads, each with what it does. */
+export const siteToolNames = (site?: EnrichmentOutput | null): string[] =>
+  (site?.siteTools || []).map((tool) => `${tool.name} (${TOOLS[tool.kind] || humanize(tool.kind).toLowerCase()})`);
+
+/** These sentences repeat what the lead window already shows in its own rows. */
+const SHOWN_ELSEWHERE = /^(?:Email on the site|Tools found on the site|Customers cannot book online|No contact or quote form|The site has no HTTPS|The page is not set up for phone|The footer still says|The site says the business is hiring|Advertising tags found|The business profile lists no website|A website with this name exists)/;
+/** What else we noticed on the website. */
+export const otherSiteNotes = (site?: EnrichmentOutput | null): string[] => (site?.signals || []).filter((note) => !SHOWN_ELSEWHERE.test(note));
+
+const SOCIAL = [['facebook.com', 'facebook'], ['instagram.com', 'instagram'], ['linkedin.com', 'linkedin'], ['tiktok.com', 'tiktok'], ['youtube.com', 'youtube'], ['twitter.com', 'x'], ['x.com', 'x']] as const;
+
+/** Every social page of the business, once. */
+export function socialPages(lead: LeadRecord): Array<{ platform: string; url: string }> {
+  const { raw } = lead;
+  const urls = [
+    ...(raw.socialLinks || []).map((link) => link.url),
+    ...(lead.enrichment?.detectedSocialUrls || []),
+    ...[raw.socialProfile, ...(raw.socialProfiles || [])].map((profile) => profile?.canonicalUrl || profile?.profileUrl),
+  ].filter((url): url is string => /^https?:\/\//i.test(url || ''));
+  const pages = new Map<string, { platform: string; url: string }>();
+  for (const url of urls) {
+    let host = '';
+    let key = '';
+    try { const parsed = new URL(url); host = parsed.hostname.toLowerCase(); key = `${host.replace(/^(?:www|m|web)\./, '')}${parsed.pathname.replace(/\/+$/, '').toLowerCase()}`; } catch { continue; }
+    const platform = SOCIAL.find(([domain]) => host === domain || host.endsWith(`.${domain}`))?.[1];
+    if (!pages.has(key)) pages.set(key, { platform: platform ? channelLabel(platform === 'x' ? 'X' : platform) : host.replace(/^www\./, ''), url });
+  }
+  return [...pages.values()];
+}
+
+const SIGNAL_SOURCES: Record<HarvestedSignal['source'], string> = {
+  local_html: 'Their website', psi_api: 'Google speed test', places_api: 'Google Maps', apify_maps: 'Google Maps', google_search: 'Google search',
+  operator: 'The page you sent them', temporal_change: 'Compared with the last check',
+};
+const FROM_REVIEWS = new Set(['customer_reported_unreachable', 'unanswered_negative_reviews', 'directional_review_pain', 'rating_below_threshold', 'high_review_volume']);
+/** Where a signal comes from, in the words of the user and not of the code. */
+export const signalSource = (signal: Pick<HarvestedSignal, 'type' | 'source'>): string =>
+  FROM_REVIEWS.has(signal.type) && signal.source === 'apify_maps' ? 'Google reviews' : SIGNAL_SOURCES[signal.source] || humanize(signal.source);
+
+const FACT_NAMES: Record<string, string> = {
+  official_website: 'Website', website_existence: 'Does the website open?', website_quality: 'Website in one word', website_audit_score: 'Website score',
+  website_crawl_coverage: 'Pages that we read', business_name: 'Business name', business_address: 'Address', phone_number: 'Phone', email_address: 'Email',
+  business_category: 'Trade', commercial_eligibility: 'Fits the search rules', review_intelligence: 'Complaints in reviews', registered_company: 'Company register',
+  decision_maker: 'Owner', booking_capability: 'Online booking', ssl_status: 'Secure connection', mobile_optimization: 'Phone screens',
+  detected_social_platforms: 'Social pages', marketing_instrumentation: 'Advertising', hiring_signal: 'Hiring', contact_form: 'Contact form', whatsapp_link: 'WhatsApp',
+};
+const FACT_WORDS: Record<string, Record<string, string>> = {
+  website_existence: {
+    exists: 'Yes', none: 'There is no website', free_subdomain: 'Yes, at a free website-builder address', legacy_hosting: 'Yes, on very old hosting',
+    inaccessible: 'No', suspicious_domain: 'No, the address is for sale or parked', js_rendered_uncertain: 'Not known, we could not read it',
+  },
+  booking_capability: { detected: 'Found', not_detected: 'Not found on the pages that we read' },
+  ssl_status: { https: 'Yes', https_invalid_certificate: 'No, the certificate is not valid', http_only: 'No', none: 'No', unknown: 'Not known' },
+  mobile_optimization: { responsive: 'The site fits phone screens', not_detected: 'The site is not set up for phone screens', uncertain: 'Not known' },
+  commercial_eligibility: { eligible: 'Yes', excluded: 'No', needs_review: 'Not sure' },
+};
+const YES_NO_FACTS = new Set(['marketing_instrumentation', 'hiring_signal']);
+
+/** One stored fact as a name and a value that a person can read. */
+export function factInWords(claim: { predicate: string; value: unknown; observation?: string | null }): { name: string; text: string } {
+  const { predicate, value, observation } = claim;
+  const name = FACT_NAMES[predicate] || humanize(predicate.replace(/^signal_/, ''));
+  if (predicate.startsWith('signal_') || YES_NO_FACTS.has(predicate)) return { name, text: observation || formatValue(value) };
+  if (predicate === 'website_quality') return { name, text: websiteLabel(String(value)) };
+  if (predicate === 'website_audit_score') return { name, text: `${formatValue(value)} of 100` };
+  if (predicate === 'website_crawl_coverage') {
+    const crawl = (value || {}) as { pagesInspected?: number; pageTypes?: string[] };
+    return { name, text: `${crawl.pagesInspected ?? 0}${crawl.pageTypes?.length ? ` (${crawl.pageTypes.join(', ')})` : ''}` };
+  }
+  if (predicate === 'review_intelligence' && Array.isArray(value)) {
+    return { name, text: value.map((theme) => `${humanize(theme?.theme)}: ${theme?.count} ${theme?.count === 1 ? 'review' : 'reviews'}`).join('. ') };
+  }
+  const words = typeof value === 'string' ? FACT_WORDS[predicate]?.[value] : undefined;
+  if (words) return { name, text: words };
+  if (value && typeof value === 'object' && !Array.isArray(value)) return { name, text: observation || formatValue(value) };
+  return { name, text: formatValue(value) };
+}

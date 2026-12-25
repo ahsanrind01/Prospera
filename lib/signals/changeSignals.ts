@@ -140,7 +140,7 @@ export function triggersToSignals(triggers: TemporalTrigger[] = []): HarvestedSi
       source: 'temporal_change',
       sourceUrl: null,
       observedAt: trigger.detectedAt || new Date().toISOString(),
-      corroborated: trigger.confidence >= 0.8,
+      corroborated: false,
     };
   });
 }

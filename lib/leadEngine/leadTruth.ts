@@ -132,13 +132,6 @@ export function activeTruthClaims(claims: LeadTruthClaim[], now = new Date()): L
   return claims.filter((claim) => claim.status === 'active' && (!claim.expiresAt || new Date(claim.expiresAt).getTime() >= now.getTime()));
 }
 
-const corroborationRules: Record<string, { minSources: number; sourceTypes: LeadTruthSourceKind[] }> = {
-  phone_number: { minSources: 2, sourceTypes: ['directory', 'website', 'social'] },
-  official_website: { minSources: 2, sourceTypes: ['directory', 'website', 'social', 'search'] },
-  business_name: { minSources: 2, sourceTypes: ['directory', 'website', 'social', 'search'] },
-  business_address: { minSources: 2, sourceTypes: ['directory', 'website', 'operator'] },
-};
-
 function sameClaimValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
@@ -151,10 +144,8 @@ function sourceGroup(claim: LeadTruthClaim): string {
   return `${claim.source.kind}:${claim.source.locator || 'unknown'}`;
 }
 
-/** Reports corroboration without treating copied sources as independent. */
+/** Which other sources say the same as this claim. Two pages of one website are one source. */
 export function assessClaimCorroboration(claim: LeadTruthClaim, allClaims: LeadTruthClaim[]) {
-  const rule = corroborationRules[claim.predicate];
-  if (!rule) return { required: false, corroborated: true, supportingClaims: [], confidence: claim.confidence.score ?? 0.5 };
   const sources = new Set<string>([sourceGroup(claim)]);
   const now = Date.now();
   const supportingClaims = allClaims.filter((candidate) =>
@@ -163,14 +154,11 @@ export function assessClaimCorroboration(claim: LeadTruthClaim, allClaims: LeadT
     (!candidate.expiresAt || Date.parse(candidate.expiresAt) >= now) &&
     candidate.predicate === claim.predicate &&
     sameClaimValue(candidate.value, claim.value) &&
-    rule.sourceTypes.includes(candidate.source.kind) &&
     !sources.has(sourceGroup(candidate))
   );
   supportingClaims.forEach((candidate) => sources.add(sourceGroup(candidate)));
-  const corroborated = sources.size >= rule.minSources;
   return {
-    required: true,
-    corroborated,
+    corroborated: sources.size >= 2,
     supportingClaims,
     confidence: Math.min(0.99, (claim.confidence.score ?? 0.5) + Math.max(0, sources.size - 1) * 0.15),
   };
