@@ -62,7 +62,7 @@ export const SERVICES: readonly Service[] = [
     id: 'website', name: 'Business website or landing page', short: 'Website', fromUsd: 200,
     includes: 'Up to five pages or sections, made for phones, with a contact form.',
     signals: {
-      no_website_or_dead: 1, no_secure_connection: 0.85, website_complaint: 1, ads_to_weak_landing: 1, inquiry_path_mobile_failure: 1,
+      no_website_or_dead: 1, no_secure_connection: 0.9, website_complaint: 1, ads_to_weak_landing: 1, inquiry_path_mobile_failure: 1,
       website_not_maintained: 0.8, form_capture_at_risk: 0.7, booking_path_broken: 0.5, inquiry_form_broken: 0.5,
     },
     offer: 'I can build you a simple new website that opens safely on every phone, shows what you do and lets people write to you at any time.',

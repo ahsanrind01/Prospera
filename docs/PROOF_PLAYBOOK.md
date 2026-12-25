@@ -1,6 +1,6 @@
 # Pages and demos
 
-A hot lead gets two things of its own: a page with what we found, and a chat that the owner can try. The first email links to the page.
+A hot lead gets a page of its own with what we found. When we offer the AI assistant, it also gets a chat that the owner can try. For another service a chat would show the wrong thing. The first email links to the page.
 
 ```
 facts on the lead ──► page /proof/… ──► button ──► demo /demo/…

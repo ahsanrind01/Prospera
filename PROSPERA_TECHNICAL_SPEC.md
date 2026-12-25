@@ -2,7 +2,7 @@
 
 How the machine works, and why it works that way.
 
-- **Date:** 24 December 2026. It replaces v1.0 of 24 August 2026. The old text is still in git: `git show 2e6ce98:PROSPERA_TECHNICAL_SPEC.md`.
+- **Date:** 25 December 2026. It replaces v1.0 of 24 August 2026. The old text is still in git: `git show 2e6ce98:PROSPERA_TECHNICAL_SPEC.md`.
 - **Companion:** `PROSPERA_SYSTEM_SPEC.md` says what we sell, to whom, and why. This document says how the app does it. Where the two disagree, the system spec wins on intent and this one wins on mechanism.
 - **For:** an engineer or an LLM who has to extend or repair the app without knowing its history. Every decision stands next to its reason. When the reason is gone, the decision can go too.
 
@@ -83,9 +83,11 @@ Every weight and limit of the score (§5, §6) is a **PRIOR**. Tuning a PRIOR be
  a round of 4 to 12, best first ── reviews for this round    lib/reviews/googleReviews.ts
    │
    ▼                      (8 at the same time)               orchestrator/leadProcessor.ts
- read the website, the register, the reviews                 agents/enrichment
+ read the website, the app, the register, the reviews        agents/enrichment
    ▼
- signals: demand, lost inquiries, changes, interest          lib/signals
+ signals: demand, problems, changes, interest                lib/signals
+   ▼
+ which of the nine services solves the best problem          lib/leadEngine/services.ts
    ▼
  decision ── stop ──► left out                               lib/leadEngine/leadDecision.ts
    │
@@ -154,7 +156,7 @@ This order is made before anything is paid for one business.
 | Customers call in the evening, and it is closed then | +6 or +12 |
 | Reviews: 10 / 30 / 100 or more | +5 / +10 / +15 |
 | Rating under 4.6 / under 4.2 | +12 / +18 |
-| Has a website / a phone / neither | +12 / +8 / −40 |
+| Has a website, or none but a phone and 10 or more reviews / a phone / neither | +12 / +8 / −40 |
 | Shown in Local Services Ads / in other Google ads | +25 / +15 |
 | Crowded trade (gets sales emails every day) | −15 |
 | Part of a chain | −15 |
@@ -165,7 +167,7 @@ Crowded trades are the ones the system spec wants last: plumber, heating and coo
 
 Two SerpAPI searches per new cell show the ads and, in the US, everybody in the Local Services Ads of that trade. The answer is kept for 30 days.
 
-This is the best sign of demand we know: Google can charge a Local Services advertiser for a call that was missed during business hours when the caller waits more than 20 seconds. So a missed call costs this business twice.
+For the AI assistant this is the best sign of demand we know: Google can charge a Local Services advertiser for a call that was missed during business hours when the caller waits more than 20 seconds. So a missed call costs this business twice.
 
 An ad that was not seen proves nothing (Law 2). Nobody is ever marked "does not advertise".
 
@@ -173,7 +175,7 @@ An ad that was not seen proves nothing (Law 2). Nobody is ever marked "does not 
 
 - For the round that is worked on: the 10 lowest rated reviews of each business, about $0.006 (Apify). When Apify cannot, SerpAPI reads them, one search per business.
 - A business with 4.95 or better and fewer than 60 reviews has no bad review, so nothing is bought.
-- When all ten are bad and none says that nobody answers, one more search looks through all its reviews for the word "call".
+- When all ten are bad and none shows a problem that one of our services solves, one more search looks through all its reviews for the word "call". Google takes one word, and calls are what people complain about most.
 - Reviews are saved with the business at once, so a restart does not pay for them again. Up to 100 are kept.
 - The name of the reviewer is not stored.
 
@@ -204,7 +206,9 @@ No AI takes part here, so nothing is a guess.
 5. **UK only:** Companies House: is it registered, does it still trade, who is the director.
 6. **The owner:** from the site, then from signed replies to reviews, then from the register.
 7. **Speed on a phone:** Google PageSpeed, free.
-8. **Reviews:** fixed patterns find "nobody answered", "never called back" and similar (`complaintPatterns.ts`). Praise with the word "never" in it is praise.
+8. **Reviews:** fixed patterns find "nobody answered", "they lost my paperwork", "I wish they had an app", "the website is wrong" and similar (`complaintPatterns.ts`). Praise with the word "never" in it is praise. A wish for an app counts in a good review too.
+9. **Software and handwork** (`siteFacts.ts`, from the pages that are read anyway): paper forms to download, Google Forms, forms that go back by email, a job advert for the office, a customer login at their own address, links to an app, the version of WordPress.
+10. **Their app** (`server/services/externalSources/appStore.ts`): when the site links to an app in the App Store, Apple tells us its rating, its last update and the newest reviews. Free, no key, at most two questions for one app. An app counts as theirs only when the publisher carries their name. When a booking company publishes it, we cannot repair it. Google Play has no free list like this, so of an app there we only know that it exists.
 
 Why a site could not be read matters:
 
@@ -236,22 +240,43 @@ A signal is one observed fact with a weight, a source, a date and a stored piece
 | Online shop / is hiring | 15 / 15 |
 | 40 / 100 / 300 or more reviews | 15 / 30 / 40 |
 
-**Lost inquiries** (a customer who wants to buy cannot get through):
+`detectSignals` in `signalHarvester.ts` is the only list of detectors. The search and the tests both use it.
+
+**Problems: a customer who wants to buy cannot get through**
 
 | Signal | Weight |
 |---|---|
 | Customers say nobody answers: 1 / 2 / 3 or more reviews | 45 / 50 / 55 |
 | Booking link broken / contact page broken | 45 / 45 |
-| Website gone / no website on the listing | 45 / 30 |
+| Website gone / no website on the listing | 45 / 40 |
 | Pays for ads that lead to a page without a way in / a very slow page | 45, 40 / 20 |
 | Appointment trade without online booking | 40 |
 | Promises emergency service, but is closed then | 40 |
 | Closed when its customers call | 30 |
-| Rating under 4.0 | 30 |
 | Bad reviews without an answer (3 or more) | 25 |
 | Only a phone number / a form that needs the visitor's own email program | 25 / 25 |
 | No online booking / not made for phones | 20 / 20 |
-| Another trouble in a customer's words | 15 |
+
+**Problems: handwork, old software, no software**
+
+| Signal | Weight |
+|---|---|
+| Certificate not valid / no HTTPS at all | 40 / 35 |
+| Customers ask for an app: 1 / 2 or more reviews | 40 / 50 |
+| App reviews about faults: 1 / 2 or more | 40 / 45 |
+| App reviews that say it is hard to use: 1 / 2 or more | 35 / 40 |
+| Paper forms / forms that go back by email / Google Forms | 35 / 30 / 25 |
+| Customers say the office lost or mixed up something: 1 / 2 or more | 35 / 45 |
+| Customers complain about the website: 1 / 2 or more | 35 / 45 |
+| Customers say booking is hard: 1 / 2 or more | 30 / 40 |
+| WordPress of two years ago or older / an old year in the footer | 30 / 15 |
+| App rating under 3.5 (20 or more ratings) / app without an update for 18 months | 30 / 30 |
+| Looks for office staff (hint) | 20 |
+| 200 or more reviews in a trade with weekly customers, and no app (hint) | 20 |
+
+**Own app or customer login** (25) counts as demand, and it is the clue for an AI feature.
+
+**Shown, but without points:** a rating under 4.0, and trouble that no service of ours repairs, such as rude staff. It stands on the lead under "Also wrong".
 
 **Changes** since the last check (45 days, the weight falls with time): website disappeared 45, new complaint 45, more complaints 40, new bad review 40, rating fell by 0.2 or more 35, booking removed 35, booking or contact page broke 35, ads appeared 30, reviews rose 30, hiring 20, new website 20. A change counts only when the fact was known both times.
 
@@ -265,7 +290,38 @@ A signal is one observed fact with a weight, a source, a date and a stored piece
 
 No AI and no network. The same facts always give the same answer.
 
-Three pieces make a lead: **a problem** that loses inquiries, **demand**, and **an email address that may be used**.
+### 6.1 Which service (`services.ts`)
+
+`SERVICES` holds the nine services of swarmforge.agency with name, price, scope and the clues for each. It is the only place that knows a service: decision, score, email, words for a call, page, filters and reports read it. **Change it when the website changes.**
+
+```
+ every clue ─► its weight × how well this service solves it (0 to 1)
+                 │
+                 ▼
+ per service: the best clue in full + 35% of the others
+                 │
+                 ▼
+ best clue 30 or more: clear │ 14 or more: worth a question │ less: not this service
+                 │
+                 ▼
+ the highest one is the service of the lead, the others are "Also fits"
+```
+
+| Example | Best clue | Service |
+|---|---|---|
+| Site without HTTPS, good otherwise | 35 × 1 = 35 | Maintenance. A new website for that alone would be too much |
+| The same, and not made for phones | Website 35 × 0.9 + 7 = 39, maintenance 35 | Website |
+| One review: "They lost my paperwork" | 35 × 1 = 35 | Web app |
+| Nobody answers, and paper forms | 45 × 1 against 35 × 1 | AI assistant. Web app stands under "Also fits" |
+
+- **The strongest clue decides, not the number of clues.** Three guesses do not beat one fact.
+- **You can choose another service** on the lead (`POST /api/leads/:id/service`), until you contact it. No fact is looked up again: the score and the texts are made again. Your choice always wins.
+- **AI app development has no clue.** Nothing public shows that somebody has an idea.
+- The factors and the 35% are **PRIORS**.
+
+### 6.2 Hot, warm or later
+
+Three pieces make a lead: **a problem** that the service solves, **demand**, and **an email address that may be used**.
 
 | Pieces | Result | What you get |
 |---|---|---|
@@ -275,18 +331,20 @@ Three pieces make a lead: **a problem** that loses inquiries, **demand**, and **
 | Who the business is stays unclear | **Question** | One question for you |
 | Closed for good, directory, public body | **Stop** | Nothing |
 
-"Clear" means: the problem scores 30 or more, and demand 25 or more (or the problem 40 with one sign of demand). A lead that used its page or demo is hot as well.
+A problem counts from 25 points. Below that it is a hint: good for a question, not for a claim.
+
+"Clear" means: the problems score 30 or more, and demand 25 or more (or the problem 40 with one sign of demand). A lead that used its page or demo is hot as well.
 
 **The score** only sorts leads. It does not decide between hot and warm.
 
 | Part | Points | From |
 |---|---|---|
-| Lost inquiries | 40 | Problem points, full at 60 |
+| Problem | 40 | Problem points, full at 60. Only a hint: at most 20. No clue for the chosen service: 0 |
 | Worth of a customer | 30 | Demand 18, trade 12 |
 | Email | 20 | C1 20, C2 16, C3 12, C4 5, C5 3 |
 | Proof | 10 | Who it is, website read, reviews read, two sources or a customer's words, address checked |
 
-Then: page opened +10, demo used +20, something changed +5, already has a text-back tool −15, chain −10, crowded trade −5.
+Then: page opened +10, demo used +20, something changed +5, already has a text-back tool −15 (only when we offer the AI assistant), chain −10, crowded trade −5.
 
 **The contact ladder** (`contactRoutes.ts`):
 
@@ -299,17 +357,19 @@ Then: page opened +10, demo used +20, something changed +5, already has a text-b
 | C5 | Phone, social page or WhatsApp |
 | C0 | Nothing |
 
-**One business, five situations** (from the real code, 24 December 2026):
+**One business, five situations** (from the real code, 25 December 2026). All five get the AI assistant:
 
 | Septic service in Austin, 4.3 stars, info@ address | Score | Result |
 |---|---|---|
 | 210 reviews, one says "Called three times and nobody picked up", in Local Services Ads | 40 + 28 + 12 + 9 = **89** | Hot, 4 emails |
 | The same without ads and with 30 reviews | 40 + 10 + 12 + 9 = **71** | Warm, one email |
-| The first one, but only a contact form | 40 + 28 + 5 + 8 = **81** | Warm, by hand |
+| The first one, but only a contact form | 40 + 28 + 5 + 9 = **82** | Warm, by hand |
 | No complaint, no ads, 30 reviews | 13 + 10 + 12 + 8 = **43** | Later |
 | The first one as a plumber (crowded trade) | 89 − 5 = **84** | Hot, 4 emails |
 
-The third line shows why the score does not decide: 81 points, but no email address, so no email.
+The third line shows why the score does not decide: 82 points, but no email address, so no email.
+
+A driving school with 210 reviews, no complaint and an enrolment form to print gets 37 + 15 + 12 + 8 = **72**, hot, with the web app as the offer. Before December 2026 its paper form was not even seen.
 
 ---
 
@@ -339,7 +399,8 @@ An address that came back once is never used again.
 ```
 
 - **Hot:** first email (up to 90 words), then day 3, 8 and 15. The third one is written only when there is a second fact or a client story. **Warm:** one email, up to 80 words.
-- **Order:** the fact, why it matters to them, what we can do, one easy question.
+- **One message, one service** (§6.1). A second fact comes in only when the same service solves it.
+- **Order:** the fact, why it matters to them, what we can do, one easy question. Without a fact the message only asks.
 - **The checks** (`validators.ts`): every number, name and quote stands in the facts of this lead; no promise, no "%", no "$", no "guarantee"; no phrase from mass emails; the text ends with a question. **Do not weaken `containsUnsupportedClaim`.** Write the text differently.
 - **The end** of each email: name, postal address, and 'Not interested? Reply "no" and I will not write again.' US law asks for the address and a way to say no. (v1.0 wanted a first name only. The law wins.)
 - A message without a sender name cannot be approved.
@@ -388,7 +449,7 @@ Only a chat message (WhatsApp and others) is sorted by the app: clear words firs
 
 ## 11. Page and demo for a hot lead (`server/services/proof`)
 
-A hot lead gets one page with what we found and a chat to try, but only when `PUBLIC_BASE_URL` is an address that others can open. More in `docs/PROOF_PLAYBOOK.md`.
+A hot lead gets one page with what we found, and a chat to try when we offer the AI assistant. Both only when `PUBLIC_BASE_URL` is an address that others can open. More in `docs/PROOF_PLAYBOOK.md`.
 
 - The page shows only stored facts. Nothing is estimated.
 - The demo knows the public facts of the business. It has no prices, and it says so.
@@ -487,8 +548,11 @@ Rule: a fact stands once, with its source. A box without data is left out, and w
 |---|---|---|
 | Front page | Numbers at the top | `lib/boardFilters.ts`: the leads in the stages "Needs you" and "Approved or later", from all searches |
 | | Columns, filters, text search | `lib/boardFilters.ts`. Every status stands in exactly one column (tested). Hot, warm and later come from `disposition`; there is no second filter for the priority, because it is worked out from the same value |
+| | Category of a lead | `serviceOf` in `lib/leadEngine/services.ts`: your choice, else the service of the decision. The numbers on the buttons add up to all leads. "Also where it is the second choice" adds the leads where the service stands under "Also fits" |
+| | More filters | One clue, trade, website, contact, evidence, address, age, permission, something new |
 | | "Something new" | `newsOf` in `lib/leadFacts.ts`: a stored change signal that has not expired |
 | Lead window | Why this lead | `decisionSummary`, `signalHarvest` |
+| | What to offer | `buildBrief` in `agents/drafting/talkingPoints.ts`, the same as in the message, and `servicesOf` for "Also fits" |
 | | Score | `scoring` (four parts) and corrections by hand |
 | | Contact | `raw`, `enrichment.contactResearch`, `contactabilityGrade` |
 | | The business | `raw` (Google), company register, opening hours |
@@ -497,7 +561,7 @@ Rule: a fact stands once, with its source. A box without data is left out, and w
 | | Evidence | Signals with source and date, search for the address, stored facts (`/api/leads/:id/review-packet`), history |
 | Operations | Summary | `/api/operator-overview` |
 | | Replies, Follow-ups | `/api/replies/queue`, `/api/outreach/follow-ups` |
-| | What works, Improve scoring | `lib/telemetry/results.ts`, `/api/calibration` |
+| | What works, Improve scoring | `lib/telemetry/results.ts` (by service, by reason, by trade), `/api/calibration` |
 | | Clients, Conversations, AI replies | `/api/clients`, `/api/conversations`. These pages show up with the first client. The app has no form for a new client yet: `POST /api/clients` makes one |
 | Settings | Services | `/api/providers/health` |
 | | Reports | `/api/sales/metrics`, `/api/signal-emissions`, `/api/provider-budgets`, `/api/trace-events` |
@@ -517,6 +581,7 @@ Rule of the project: a service stays only when it makes leads better **and** its
 | QuickEmailVerification | 100 a day | Is the address alive | ZeroBounce (100 a month) |
 | Hunter | 50 a month | An address when the site shows none | Usual names, then by hand |
 | Companies House | Free | UK companies and directors | Unknown |
+| Apple App Store | Free, no key | Rating, last update and reviews of the business's own app | The app is only known to exist |
 | PageSpeed | Free | Speed on a phone | Not measured |
 | Google Places | Optional, wants a billing account; stops at 1,000 calls | Is it still open | Apify and SerpAPI say it too |
 | Gemini, Gemma | Free limits per model | Wording, sorting answers, chat | Next model in the list, then Groq |
@@ -598,7 +663,9 @@ The standing rule of the system spec (§13.1) stays: **before 200 emails are sen
 
 **4. A date for "not now",** and a new contact person after "wrong person".
 
-**5. More proof of demand:** marketplace listings (Angi, Thumbtack, Checkatrade), Google's ad library per lead, job adverts for a receptionist (`google_jobs` of SerpAPI; we expect few hits for small firms).
+**5. More proof of demand:** marketplace listings (Angi, Thumbtack, Checkatrade), Google's ad library per lead, job adverts outside the website (`google_jobs` of SerpAPI; it costs searches that ads and reviews need, and we expect few hits for small firms).
+
+**6. Clues for AI apps:** people who look for a developer for their idea do not stand on Google Maps. The monthly "Seeking freelancer" thread of Hacker News can be read free of charge, but that is another kind of lead and another search.
 
 ---
 
@@ -637,9 +704,11 @@ npm test             all tests; no keys, no internet and no database needed
 3. Does the real answer of SerpAPI for closed places, ads and review searches look as its documentation says? It was tested with copies of the documented answers only.
 4. Does the email provider that you use allow cold email? Read its terms first.
 5. Are the job sizes in `trades.ts` right? They are estimates and only sort leads.
+6. Which service gets answers? Nine services share the same emails, so the table "By service" needs months, or one or two services at a time (system spec §3.0).
+7. Does Apple's answer look the same for a real local business? The format was checked with real apps, the way through the app only with copies.
 
 ---
 
 ## 23. In one paragraph
 
-The app looks for local businesses in the US and the UK whose customers cannot reach them. It takes every business that Google Maps shows for a trade in a place, puts those first that pay Google for customers, reads the worst reviews, the website and the opening hours, and looks for three things: a problem that loses inquiries, demand, and an address. All three make a hot lead, two a warm one, and everything else waits with a date and a reason. Fixed rules decide, stored facts carry every sentence, AI only smooths the wording, and you send every message yourself. The next step is not another feature. It is 200 emails.
+The app looks for local businesses in the US and the UK that have a problem which one of our nine services solves. It takes every business that Google Maps shows for a trade in a place, puts those first that pay Google for customers, reads the worst reviews, the website, the opening hours and their own app, chooses the service that solves the best proven problem, and looks for three things: that problem, demand, and an address. All three make a hot lead, two a warm one, and everything else waits with a date and a reason. Fixed rules decide, stored facts carry every sentence, AI only smooths the wording, and you send every message yourself. The next step is not another feature. It is 200 emails.

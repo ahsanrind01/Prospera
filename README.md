@@ -1,15 +1,17 @@
 # Prospera
 
-Finds local businesses in the US and the UK that lose customers because nobody answers, and writes the first email to them. You check it and send it.
+Finds local businesses in the US and the UK that have a problem you can solve, says which of your nine services solves it, and writes the first email. You check it and send it.
 
 ```
 trade + city ─► businesses on Google Maps ─► who pays Google for customers comes first
                                                        │
      ┌─────────────────────────────────────────────────┘
      ▼
- reviews · website · opening hours · company register
+ reviews · website · app · opening hours · company register
      ▼
- a problem that loses customers?  demand?  an email address?
+ which service solves the best proven problem?
+     ▼
+ a problem?  demand?  an email address?
      ▼
  all three: hot, 4 emails │ two: warm, 1 email or words for a call │ else: later, with a date
      ▼
@@ -18,7 +20,9 @@ trade + city ─► businesses on Google Maps ─► who pays Google for custome
 
 Fixed rules decide, and every sentence stands on a stored fact. AI only makes the wording sound natural.
 
-The same app also runs what you sell: a chat that answers a client's customers, booking, and a text after a missed call. One part of that is missing: the app cannot receive the caller's answer to the text yet (`PROSPERA_TECHNICAL_SPEC.md` §19).
+**One lead, one service.** The services, their prices and the clues for each stand in `lib/leadEngine/services.ts`, as on swarmforge.agency. Change them there when the website changes. The board has a filter for each service, and you can choose another one on a lead.
+
+The same app also runs the first of these services: a chat that answers a client's customers, booking, and a text after a missed call. One part of that is missing: the app cannot receive the caller's answer to the text yet (`PROSPERA_TECHNICAL_SPEC.md` §19).
 
 ## Start
 
