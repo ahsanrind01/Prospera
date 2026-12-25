@@ -1,6 +1,5 @@
 import { db } from '../../db/database';
 import { LLMClient } from '../../../lib/core/llmClient';
-import { MODEL } from '../../../lib/models';
 import { logger } from '../../../lib/core/logger';
 
 /**
@@ -67,7 +66,8 @@ Respond concisely and professionally (1-3 sentences maximum).`;
 
   try {
     const replyText = await LLMClient.generateRawText('web_chat_widget', prompt, {
-      model: MODEL.CHEAP,
+      tier: 'CHAT',
+      maxWaitMs: 3000,
       temperature: 0.2,
     });
 

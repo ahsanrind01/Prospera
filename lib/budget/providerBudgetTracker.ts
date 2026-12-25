@@ -1,12 +1,12 @@
 import fs from 'node:fs';
-import path from 'node:path';
+import { dataFile } from '../core/dataFile';
 import { logger } from '../core/logger';
 
-export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'snov' | 'zerobounce' | 'twilio' | 'veriphone' | 'lobstr' | 'places' | 'pagespeed' | 'whoisxml' | 'browserless';
+export type MeteredProvider = 'tavily' | 'firecrawl' | 'serpapi' | 'hunter' | 'quickemailverification' | 'zerobounce' | 'places' | 'pagespeed';
 
 type BudgetFile = Record<string, Partial<Record<MeteredProvider, number>>>;
 
-const FILE = path.join(process.cwd(), 'data', 'provider_budget.json');
+const budgetFile = () => dataFile('provider_budget.json');
 const reservations = new Map<string, { provider: MeteredProvider; units: number }>();
 
 function monthKey(): string {
@@ -19,21 +19,12 @@ function cap(provider: MeteredProvider): number {
     tavily: 1000,
     firecrawl: 1000,
     serpapi: 250,
-    browserless: 1000,
-    // These are optional final-mile providers. A key is still required, and
-    // the lead score gate in contactResearch.ts prevents broad usage.
-    hunter: 100,
-    snov: 100,
+    hunter: 50,
+    quickemailverification: 3000, // 100 free checks every day
     zerobounce: 100,
-    twilio: 100,
-    veriphone: 100,
-    lobstr: 100,
-    // New signal-harvest external providers. Ceilings are monthly call counts
-    // sized conservatively so the free credits (Places ~$200/mo, PSI free tier,
-    // WhoisXML free tier) cannot be overrun. Override with *_MONTHLY_CREDIT_CAP.
-    places: 5000,
+    // Free calls per month. Override any of these with <PROVIDER>_MONTHLY_CREDIT_CAP.
+    places: 1000,
     pagespeed: 10000,
-    whoisxml: 500,
   };
   const envName = `${provider.toUpperCase()}_MONTHLY_CREDIT_CAP`;
   const parsed = Number(process.env[envName]);
@@ -42,7 +33,7 @@ function cap(provider: MeteredProvider): number {
 
 function read(): BudgetFile {
   try {
-    return fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8')) || {} : {};
+    return fs.existsSync(budgetFile()) ? JSON.parse(fs.readFileSync(budgetFile(), 'utf8')) || {} : {};
   } catch (err: any) {
     logger.warn({ err: err?.message || String(err) }, '[ProviderBudget] Could not read budget file');
     return {};
@@ -51,8 +42,7 @@ function read(): BudgetFile {
 
 function write(data: BudgetFile): void {
   try {
-    fs.mkdirSync(path.dirname(FILE), { recursive: true });
-    fs.writeFileSync(FILE, JSON.stringify(data, null, 2), 'utf8');
+    fs.writeFileSync(budgetFile(), JSON.stringify(data, null, 2), 'utf8');
   } catch (err: any) {
     logger.error({ err: err?.message || String(err) }, '[ProviderBudget] Could not persist budget file');
   }
@@ -63,33 +53,23 @@ function isUsableToken(value: string | undefined): boolean {
 }
 
 export function isProviderConfigured(provider: MeteredProvider): boolean {
-  if (provider === 'browserless') {
-    const keys = [
-      'BROWSERLESS_API_KEY',
-      'BROWSERLESS_API_TOKEN',
-      ...Array.from({ length: 20 }, (_, i) => `BROWSERLESS_NAME${i + 1}_API_TOKEN`),
-      ...Array.from({ length: 20 }, (_, i) => `BROWSERLESS_API_KEY_${i + 1}`),
-    ];
-    return keys.some((k) => isUsableToken(process.env[k]));
-  }
+  if (provider === 'tavily' && process.env.TAVILY_ENABLED === 'false') return false;
+  if (provider === 'firecrawl' && process.env.FIRECRAWL_ENABLED === 'false') return false;
 
-  const envMap: Record<Exclude<MeteredProvider, 'browserless'>, string[]> = {
+  const has = (...names: string[]) => names.some((name) => isUsableToken(process.env[name]));
+  if (provider === 'pagespeed') return has('PAGESPEED_API_KEY') || (process.env.PAGESPEED_INSIGHTS_ENABLED === 'true' && has('PAGESPEED_INSIGHTS_API_KEY'));
+
+  const envMap: Record<Exclude<MeteredProvider, 'pagespeed'>, string[]> = {
     tavily: ['TAVILY_API_KEY'],
     firecrawl: ['FIRECRAWL_API_KEY'],
-    serpapi: ['SERPAPI_API_KEY'],
-    pagespeed: ['PAGESPEED_API_KEY', 'PAGESPEED_INSIGHTS_API_KEY', 'GOOGLE_API_KEY'],
+    serpapi: ['SERPAPI_KEY', 'SERPAPI_API_KEY'],
     hunter: ['HUNTER_API_KEY'],
-    snov: ['SNOV_API_KEY', 'SNOV_API_USER_ID'],
+    quickemailverification: ['QUICKEMAILVERIFICATION_API_KEY'],
     zerobounce: ['ZEROBOUNCE_API_KEY'],
-    twilio: ['TWILIO_AUTH_TOKEN', 'TWILIO_API_KEY'],
-    veriphone: ['VERIPHONE_API_KEY'],
-    lobstr: ['LOBSTR_API_KEY'],
     places: ['GOOGLE_PLACES_API_KEY', 'GOOGLE_MAPS_API_KEY'],
-    whoisxml: ['WHOISXML_API_KEY'],
   };
 
-  const keys = (envMap as any)[provider] || [];
-  return keys.some((k: string) => isUsableToken(process.env[k]));
+  return has(...envMap[provider]);
 }
 
 export function getProviderUsage(provider: MeteredProvider): number {
@@ -101,16 +81,11 @@ export function getProviderBudgetSnapshot(includeAll = false) {
     'tavily',
     'firecrawl',
     'serpapi',
-    'browserless',
     'pagespeed',
     'hunter',
-    'snov',
+    'quickemailverification',
     'zerobounce',
-    'twilio',
-    'veriphone',
-    'lobstr',
     'places',
-    'whoisxml',
   ];
 
   // In testing or when explicit, include all. In standard usage, filter out unconfigured phantom providers.

@@ -95,6 +95,19 @@ export function finishAgentTelemetry(context: AgentTelemetryContext, outcome: 's
   void db.recordAgentTelemetry(record).catch(() => undefined);
 }
 
+/** Runs one step of the pipeline and records how long it took, what it cost and if it failed. */
+export async function withAgentTelemetry<T>(agent: string, ids: { runId?: string; leadId?: string }, work: () => Promise<T>): Promise<T> {
+  const context = beginAgentTelemetry(agent, 1, 1, ids.runId, ids.leadId);
+  try {
+    const result = await runInAgentTelemetryContext(context, work);
+    finishAgentTelemetry(context, 'success');
+    return result;
+  } catch (error) {
+    finishAgentTelemetry(context, 'failure', error);
+    throw error;
+  }
+}
+
 export function percentile(values: number[], p: number): number | null {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);

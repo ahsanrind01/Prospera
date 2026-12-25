@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { db } from '../../db/database';
 import { logger } from '../../../lib/core/logger';
-import { normalizeE164Phone } from '../../../lib/leadEngine/dedupe';
+import { normalizeE164Phone } from '../../../lib/leadEngine/phone';
+import { isOwnedBusinessWebsite, websiteHost } from '../../../agents/enrichment/lib/websiteUrl';
+import type { LeadRecord } from '../../../src/types';
 
 export const DEFAULT_COOLDOWN_DAYS = 30;
-export const DEFAULT_STALENESS_DAYS = 90;
 
 export interface SuppressionCheckParams {
   leadId?: string | null;
@@ -36,28 +37,28 @@ export interface SuppressionRecord {
   updatedAt: string;
 }
 
-export interface RouteOutcomeRecord {
-  id: string;
-  leadId: string | null;
-  businessName: string | null;
-  channel: string;
-  destination: string | null;
-  outcome: 'replied' | 'no_response' | 'interested' | 'do_not_contact' | 'bounced' | 'sent';
-  notes: string | null;
-  loggedAt: string;
-}
-
 // In-Memory Fallback and Fast Lookup Cache
 const MEMORY_SUPPRESSIONS = new Map<string, SuppressionRecord>();
-const MEMORY_OUTCOME_LOGS: RouteOutcomeRecord[] = [];
 
 export function clearSuppressionStoreForTesting(): void {
   MEMORY_SUPPRESSIONS.clear();
-  MEMORY_OUTCOME_LOGS.length = 0;
 }
 
 function normalizeKey(val: string): string {
-  return val.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/\/+$/, '');
+  return val.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+}
+
+/**
+ * A no holds for the whole website of a business, whatever page we know. On a
+ * platform such as Facebook it holds for that one page, because the address in
+ * front of it belongs to thousands of businesses.
+ */
+function websiteKeys(website: string): string[] {
+  const page = normalizeKey(website);
+  if (isOwnedBusinessWebsite(website)) return [...new Set([websiteHost(website), page])];
+  // Facebook pages without a name differ only in this number.
+  const id = /[?&]id=(\d+)/.exec(website)?.[1];
+  return [id ? `${page}?id=${id}` : page];
 }
 
 function extractEntityKeys(params: { leadId?: string | null; phone?: string | null; email?: string | null; website?: string | null }): string[] {
@@ -65,17 +66,10 @@ function extractEntityKeys(params: { leadId?: string | null; phone?: string | nu
   if (params.leadId?.trim()) keys.push(`id:${normalizeKey(params.leadId)}`);
   if (params.phone?.trim()) {
     const normPhone = normalizeE164Phone(params.phone) || params.phone.replace(/\D/g, '');
-    if (normPhone.length >= 7) {
-      keys.push(`phone:${normPhone}`);
-      keys.push(`whatsapp:${normPhone.replace(/\D/g, '')}`);
-    }
+    if (normPhone.length >= 7) keys.push(`phone:${normPhone}`);
   }
   if (params.email?.trim()) keys.push(`email:${normalizeKey(params.email)}`);
-  if (params.website?.trim()) {
-    const normalized = normalizeKey(params.website);
-    keys.push(`web:${normalized.split(/[/?#]/)[0]}`);
-    if (normalized.includes('/')) keys.push(`web:${normalized}`);
-  }
+  if (params.website?.trim()) keys.push(...websiteKeys(params.website).map((key) => `web:${key}`));
   return keys;
 }
 
@@ -136,9 +130,12 @@ export async function checkSuppression(params: SuppressionCheckParams): Promise<
       }
     }
 
-    const cutoff = new Date(Date.now() - cooldownDays * 24 * 60 * 60 * 1000).toISOString();
+    const cutoff = Date.now() - cooldownDays * 24 * 60 * 60 * 1000;
+    // The pause holds for the business. An email, a call and a contact form have different keys, so the lead is asked for all of them.
+    const ofThisLead = params.leadId ? await db.listOutreachAttemptsForLead(params.leadId) : [];
+    let recent = ofThisLead.some((attempt) => attempt.status !== 'failed' && Date.parse(String(attempt.createdAt)) >= cutoff);
     for (const k of keys) {
-      const recent = await db.hasRecentOutreach(k, cutoff);
+      recent ||= await db.hasRecentOutreach(k, new Date(cutoff).toISOString());
       if (recent) {
         return {
           isSuppressed: true,
@@ -164,9 +161,16 @@ export async function checkSuppression(params: SuppressionCheckParams): Promise<
   return { isSuppressed: false, inCooldown: false, doNotContact: false };
 }
 
-/**
- * Marks a lead as "Do Not Contact" (permanent suppression).
- */
+/** The block works until the next restart only. Whoever asked for it must hear that, because we promised never to write again. */
+export class BlockNotSaved extends Error {
+  readonly code = 'BLOCK_NOT_SAVED';
+  readonly statusCode = 503;
+  constructor() {
+    super('The do-not-contact entry could not be saved, because the database did not answer. Try again in a minute.');
+  }
+}
+
+/** Marks a business as "do not contact" for good. Throws when that is not safely in the database. */
 export async function markDoNotContact(params: {
   leadId?: string | null;
   phone?: string | null;
@@ -176,29 +180,30 @@ export async function markDoNotContact(params: {
 }): Promise<void> {
   const keys = extractEntityKeys(params);
   const now = new Date().toISOString();
+  const unsaved: string[] = [];
 
   for (const k of keys) {
-    const record: SuppressionRecord = {
-      id: randomUUID(),
-      entityKey: k,
-      channel: 'all',
-      lastContactedAt: null,
-      doNotContact: true,
-      reason: params.reason,
-      createdAt: now,
-      updatedAt: now,
-    };
-    MEMORY_SUPPRESSIONS.set(k, record);
+    MEMORY_SUPPRESSIONS.set(k, {
+      id: randomUUID(), entityKey: k, channel: 'all', lastContactedAt: null, doNotContact: true, reason: params.reason, createdAt: now, updatedAt: now,
+    });
+    // One key that fails does not keep the others out.
+    try {
+      await db.suppressOutreachContact(k, 'all', params.reason);
+      if (!(await db.getOutreachControl(k))?.suppressed) unsaved.push(k);
+    } catch (error: any) {
+      logger.error({ err: error?.message }, '[SuppressionStore] A do-not-contact entry could not be saved');
+      unsaved.push(k);
+    }
   }
-  if (!keys.length) throw new Error('No contact identity to suppress');
-  // Attempt every key even if one write fails. A cache hit is not persistence.
-  const results = await Promise.allSettled(keys.map(async key => {
-    await db.suppressOutreachContact(key, 'all', params.reason);
-    if (!(await db.getOutreachControl(key))?.suppressed) throw new Error('Suppression read-back failed');
-  }));
-  if (results.some(result => result.status === 'rejected')) throw new Error('Suppression could not be confirmed for every identity');
+  if (unsaved.length) throw new BlockNotSaved();
+  logger.info({ entries: keys.length, reason: params.reason }, '[SuppressionStore] Added to the do-not-contact list');
+}
 
-  logger.info({ keyCount: keys.length, reason: params.reason }, '[SuppressionStore] Flagged entity as do_not_contact');
+/** The business said no. Blocks its email address, phone and website, so a later search cannot bring it back either. */
+export async function suppressLead(lead: Pick<LeadRecord, 'id' | 'raw' | 'enrichment'>, reason: string): Promise<void> {
+  await markDoNotContact({
+    leadId: lead.id, phone: lead.raw.phone, email: lead.enrichment?.detectedEmail || lead.raw.email, website: lead.raw.website, reason,
+  });
 }
 
 /**
@@ -246,70 +251,4 @@ export async function recordOutreachAttempt(params: {
       logger.warn({ err: err.message, leadId: params.leadId }, '[SuppressionStore] Could not persist outreach cooldown record');
     }
   }
-
-  // Also append to outcome logs
-  await recordRouteOutcome({
-    leadId: params.leadId || null,
-    businessName: params.businessName || null,
-    channel,
-    destination: params.destination || null,
-    outcome: 'sent',
-    notes: 'Outreach attempt initiated',
-  });
-}
-
-/**
- * Records an outreach outcome (replied, no_response, interested, do_not_contact, bounced).
- */
-export async function recordRouteOutcome(params: {
-  leadId?: string | null;
-  businessName?: string | null;
-  channel: string;
-  destination?: string | null;
-  outcome: 'replied' | 'no_response' | 'interested' | 'do_not_contact' | 'bounced' | 'sent';
-  notes?: string | null;
-  phone?: string | null;
-  email?: string | null;
-  website?: string | null;
-}): Promise<void> {
-  const now = new Date().toISOString();
-  const record: RouteOutcomeRecord = {
-    id: randomUUID(),
-    leadId: params.leadId || null,
-    businessName: params.businessName || null,
-    channel: params.channel,
-    destination: params.destination || null,
-    outcome: params.outcome,
-    notes: params.notes || null,
-    loggedAt: now,
-  };
-
-  MEMORY_OUTCOME_LOGS.unshift(record);
-
-  if (params.outcome === 'do_not_contact') {
-    await markDoNotContact({
-      leadId: params.leadId,
-      phone: params.phone,
-      email: params.email,
-      website: params.website,
-      reason: params.notes || 'Contact indicated do-not-contact / opted out.',
-    });
-  }
-
-  logger.info(
-    { leadId: params.leadId, channel: params.channel, outcome: params.outcome },
-    '[SuppressionStore] Recorded route outcome'
-  );
-}
-
-/**
- * Retrieves recent outcome logs for manual review and pattern analysis.
- */
-export async function getOutcomeLogs(limit: number = 100): Promise<RouteOutcomeRecord[]> {
-  return MEMORY_OUTCOME_LOGS.slice(0, limit);
-}
-
-export function checkLeadSuppression(lead: import('../../../src/types').LeadRecord, cooldownDays?: number) {
-  return checkSuppression({ leadId: lead.id, website: lead.raw.website, phone: lead.raw.phone,
-    email: lead.enrichment?.detectedEmail || lead.raw.email, cooldownDays });
 }

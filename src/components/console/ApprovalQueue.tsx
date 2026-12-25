@@ -1,19 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { CheckCircle2, XCircle, Clock, AlertTriangle, MessageSquare, ShieldCheck, Sparkles, Send, Edit3 } from 'lucide-react';
-import { apiClient } from '../../lib/apiClient';
-import { MessageRecord } from '../../types';
+import { Notice } from './Notice';
+import { PendingApproval, conversationApi } from '../../lib/conversationApi';
+import { humanize } from '../../lib/labels';
 import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
-
-interface PendingApprovalItem {
-  clientId: string;
-  clientName: string;
-  conversationId: string;
-  customerPhone?: string;
-  message: MessageRecord;
-  inboundContext?: string;
-  receivedAt: string;
-}
 
 interface ApprovalQueueProps {
   clientId?: string;
@@ -21,7 +12,9 @@ interface ApprovalQueueProps {
 }
 
 export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onActionComplete }) => {
-  const [items, setItems] = useState<PendingApprovalItem[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [items, setItems] = useState<PendingApproval[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editedText, setEditedText] = useState<string>('');
@@ -29,43 +22,11 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onAction
   const isVisible = useDocumentVisibility();
 
   const fetchPending = async () => {
-    setLoading(true);
     try {
-      if (clientId) {
-        const messages = await apiClient.get<MessageRecord[]>(`/api/clients/${clientId}/messages/pending`);
-        const client = await apiClient.get<any>(`/api/clients/${clientId}`);
-        setItems(
-          messages.map((m) => ({
-            clientId,
-            clientName: client?.businessName || 'Client',
-            conversationId: m.conversationId,
-            message: m,
-            receivedAt: m.createdAt,
-          }))
-        );
-      } else {
-        const clients = await apiClient.get<any[]>('/api/clients');
-        const allPending: PendingApprovalItem[] = [];
-        for (const c of clients) {
-          try {
-            const msgs = await apiClient.get<MessageRecord[]>(`/api/clients/${c.id}/messages/pending`);
-            for (const m of msgs) {
-              allPending.push({
-                clientId: c.id,
-                clientName: c.businessName,
-                conversationId: m.conversationId,
-                message: m,
-                receivedAt: m.createdAt,
-              });
-            }
-          } catch {
-            // ignore individual client error
-          }
-        }
-        setItems(allPending);
-      }
+      setItems(await conversationApi.pendingApprovals(clientId));
+      setLoadError(null);
     } catch (err) {
-      console.error('Failed to fetch approval queue:', err);
+      setLoadError(err instanceof Error && err.message ? `Could not load approval queue. ${err.message}` : 'Could not load approval queue.');
     } finally {
       setLoading(false);
     }
@@ -78,76 +39,78 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onAction
     return () => clearInterval(interval);
   }, [clientId, isVisible]);
 
-  const handleApprove = async (item: PendingApprovalItem, customText?: string) => {
+  const handleApprove = async (item: PendingApproval, customText?: string) => {
     setActionInProgress(item.message.id);
     try {
-      await apiClient.post(`/api/clients/${item.clientId}/messages/${item.message.id}/approve`, {
-        operatorId: 'operator',
-        overrideBody: customText || (editingId === item.message.id ? editedText : undefined),
-      });
+      await conversationApi.approve(item.clientId, item.conversationId, item.message.id, customText);
       setItems((prev) => prev.filter((i) => i.message.id !== item.message.id));
       setEditingId(null);
       onActionComplete?.();
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to approve message:', err);
+      setActionError(err instanceof Error && err.message ? `Could not approve message. ${err.message}` : 'Could not approve message.');
     } finally {
       setActionInProgress(null);
     }
   };
 
-  const handleReject = async (item: PendingApprovalItem) => {
+  const handleReject = async (item: PendingApproval) => {
     setActionInProgress(item.message.id);
     try {
-      await apiClient.post(`/api/clients/${item.clientId}/messages/${item.message.id}/reject`, {
-        operatorId: 'operator',
-      });
+      await conversationApi.reject(item.clientId, item.conversationId, item.message.id);
       setItems((prev) => prev.filter((i) => i.message.id !== item.message.id));
       onActionComplete?.();
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to reject message:', err);
+      setActionError(err instanceof Error && err.message ? `Could not reject message. ${err.message}` : 'Could not reject message.');
     } finally {
       setActionInProgress(null);
     }
   };
 
-  const getElapsedSeconds = (iso: string) => {
-    return Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  const waitedFor = (iso: string) => {
+    const minutes = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+    if (minutes < 1) return 'less than a minute';
+    if (minutes < 60) return `${minutes} min`;
+    const hours = Math.floor(minutes / 60);
+    return hours < 48 ? `${hours} h` : `${Math.floor(hours / 24)} days`;
   };
 
   return (
     <div className="space-y-4">
+      <Notice message={actionError || loadError} onDismiss={actionError ? () => setActionError(null) : undefined} />
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <ShieldCheck className="w-6 h-6 text-indigo-600 dark:text-indigo-400" />
-            Human-in-the-Loop Approval Queue
+            AI replies to approve
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Review and authorize AI-generated client responses before outbound dispatch.
+            The AI wrote these answers to your clients’ customers. Nothing is sent until you approve it.
           </p>
         </div>
         <span className="px-3 py-1 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 font-semibold rounded-full text-xs border border-indigo-200 dark:border-indigo-800">
-          {items.length} Pending
+          {items.length} waiting
         </span>
       </div>
 
       {loading && items.length === 0 ? (
         <div className="p-8 text-center bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-400">
           <Clock className="w-8 h-8 mx-auto mb-2 animate-spin text-indigo-500" />
-          Loading pending approvals...
+          Loading…
         </div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 ? loadError ? null : (
         <div className="p-8 text-center bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800">
           <CheckCircle2 className="w-10 h-10 mx-auto mb-2 text-emerald-500" />
-          <h3 className="font-semibold text-slate-800 dark:text-slate-200">Queue is Clear!</h3>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">All AI customer messages have been approved or dispatched.</p>
+          <h3 className="font-semibold text-slate-800 dark:text-slate-200">Nothing to approve</h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">New AI answers will show up here.</p>
         </div>
       ) : (
         <div className="space-y-4">
           <AnimatePresence>
             {items.map((item) => {
-              const elapsedSec = getElapsedSeconds(item.receivedAt);
-              const isUrgent = elapsedSec > 60;
+              const isUrgent = Date.now() - new Date(item.message.createdAt).getTime() > 10 * 60000;
+              const windowClosed = Boolean(item.serviceWindowExpiresAt) && new Date(item.serviceWindowExpiresAt!).getTime() < Date.now();
               const isEditing = editingId === item.message.id;
 
               return (
@@ -169,7 +132,7 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onAction
                       </span>
                       <span className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
                         <MessageSquare className="w-3.5 h-3.5" />
-                        Thread #{item.conversationId.slice(0, 8)}
+                        to {item.customerName || 'a website visitor'}
                       </span>
                     </div>
 
@@ -177,20 +140,20 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onAction
                       {isUrgent && (
                         <span className="flex items-center gap-1 text-xs font-semibold px-2 py-0.5 bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border border-amber-300 dark:border-amber-800 rounded">
                           <AlertTriangle className="w-3 h-3" />
-                          Wait time: {elapsedSec}s
+                          Waiting {waitedFor(item.message.createdAt)}
                         </span>
                       )}
-                      <span className="text-xs px-2 py-0.5 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 rounded font-medium">
-                        Service Window: Active
-                      </span>
+                      {windowClosed && (
+                        <span className="text-xs font-medium text-rose-700 dark:text-rose-300">Too late to send: the customer wrote over 24 hours ago</span>
+                      )}
                     </div>
                   </div>
 
                   {/* Proposed Draft */}
                   <div className="mb-4">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1 flex items-center gap-1">
+                    <div className="text-xs font-semibold text-slate-500 mb-1 flex items-center gap-1">
                       <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
-                      AI Proposed Response
+                      AI answer
                     </div>
                     {isEditing ? (
                       <textarea
@@ -211,11 +174,11 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onAction
                   {item.message.groundedFacts && item.message.groundedFacts.length > 0 && (
                     <div className="mb-4 p-2.5 bg-indigo-50/50 dark:bg-indigo-950/20 rounded-lg border border-indigo-100 dark:border-indigo-900/40">
                       <div className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 mb-1">
-                        Grounded Knowledge Facts:
+                        Based on these saved facts
                       </div>
                       <ul className="text-xs text-slate-600 dark:text-slate-300 list-disc list-inside space-y-0.5">
                         {item.message.groundedFacts.map((fact, idx) => (
-                          <li key={idx}>{fact}</li>
+                          <li key={idx}>{humanize(fact.kind)}: {fact.value}</li>
                         ))}
                       </ul>
                     </div>
@@ -228,11 +191,11 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onAction
                         <>
                           <button
                             onClick={() => handleApprove(item, editedText)}
-                            disabled={actionInProgress === item.message.id}
+                            disabled={actionInProgress === item.message.id || !editedText.trim()}
                             className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm transition"
                           >
                             <Send className="w-3.5 h-3.5" />
-                            Save & Send
+                            Save and send
                           </button>
                           <button
                             onClick={() => setEditingId(null)}
@@ -245,12 +208,12 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onAction
                         <button
                           onClick={() => {
                             setEditingId(item.message.id);
-                            setEditedText(item.message.body);
+                            setEditedText(item.message.body || '');
                           }}
                           className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
-                          Edit Copy
+                          Edit
                         </button>
                       )}
                     </div>
@@ -272,7 +235,7 @@ export const ApprovalQueue: React.FC<ApprovalQueueProps> = ({ clientId, onAction
                           className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm transition"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          Approve & Send
+                          Approve and send
                         </button>
                       )}
                     </div>

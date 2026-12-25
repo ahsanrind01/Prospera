@@ -1,111 +1,52 @@
-import { db } from '../../db/database';
-import { CalibrationReport, MoneySignalType, PainSignalType } from '../../../src/types';
 import { logger } from '../../../lib/core/logger';
+import type { CalibrationReport } from '../../../src/types';
+import { db } from '../../db/database';
 
-let cachedWeights: Record<string, number> | null = null;
-let cacheExpiresAt = 0;
-const CACHE_TTL_MS = 60_000;
+/**
+ * The points that the user accepted, by signal. They are added to the signal's
+ * own points, so the levels of a signal stay apart: a business with 400
+ * reviews still counts for more than one with 60.
+ */
+let known: { points: Record<string, number>; until: number } | null = null;
+const KEEP_MS = 60_000;
 
-export async function getActiveWeights(): Promise<Record<string, number>> {
-  const now = Date.now();
-  if (cachedWeights && now < cacheExpiresAt) {
-    return cachedWeights;
-  }
-
+export async function getActiveAdjustments(): Promise<Record<string, number>> {
+  if (known && Date.now() < known.until) return known.points;
   try {
-    const rows = await db.getActiveSignalWeightOverrides();
-    const map: Record<string, number> = {};
-    for (const r of rows) {
-      map[r.signalType] = r.weight;
-    }
-    cachedWeights = map;
-    cacheExpiresAt = now + CACHE_TTL_MS;
-    return map;
+    const points = Object.fromEntries((await db.getActiveSignalWeightOverrides()).map((row) => [row.signalType, row.weight]));
+    known = { points, until: Date.now() + KEEP_MS };
+    return points;
   } catch (err: any) {
-    logger.warn({ err: err.message }, 'Failed to fetch signal weight overrides; using defaults');
+    logger.warn({ err: err.message }, 'Could not load the accepted scoring changes, so the standard points are used');
     return {};
   }
 }
 
-export function invalidateWeightCache(): void {
-  cachedWeights = null;
-  cacheExpiresAt = 0;
+export class ReportDecidedError extends Error {}
+
+/** Puts the picked changes of one report into use. Nothing is ever applied without a name and a choice. */
+export async function applyReport(input: { reportId: string; appliedBy: string; acceptedSignalTypes: string[] }): Promise<CalibrationReport | null> {
+  const report = await db.getCalibrationReport(input.reportId);
+  if (!report) return null;
+  if (report.status !== 'proposed') throw new ReportDecidedError('This report was already decided. Press "Check again" for a new one.');
+  const picked = report.proposals.filter((proposal) => input.acceptedSignalTypes.includes(proposal.signalType));
+  const before = Object.fromEntries((await db.getActiveSignalWeightOverrides()).map((row) => [row.signalType, row.weight]));
+  await db.replaceSignalWeightOverrides(picked.map((proposal) => ({
+    signalType: proposal.signalType, weight: (before[proposal.signalType] || 0) + proposal.proposedWeight - proposal.currentWeight,
+    sourceReportId: report.id, appliedBy: input.appliedBy,
+  })));
+  known = null;
+  const decided = await db.updateCalibrationReport(report.id, { status: 'applied', appliedAt: new Date().toISOString(), appliedBy: input.appliedBy });
+  logger.info({ reportId: report.id, signals: picked.map((proposal) => proposal.signalType) }, 'The user accepted scoring changes');
+  return decided;
 }
 
-/**
- * Applies proposed weight overrides from an operator-approved calibration report.
- * Invariant: Must never auto-apply; explicit operator identity is required.
- */
-export async function applyReport(input: {
-  reportId: string;
-  appliedBy: string;
-  acceptedSignalTypes: Array<MoneySignalType | PainSignalType>;
-}): Promise<void> {
-  const { reportId, appliedBy, acceptedSignalTypes } = input;
-  if (!appliedBy || typeof appliedBy !== 'string' || appliedBy.trim().length === 0) {
-    throw new Error('Operator name is required to approve and apply calibration weights.');
-  }
-
-  const report = await db.getCalibrationReport(reportId);
-  if (!report) {
-    throw new Error(`Calibration report ${reportId} not found.`);
-  }
-
-  if (report.status === 'applied') return;
-  if (!Array.isArray(acceptedSignalTypes)) throw new Error('An explicit acceptedSignalTypes list is required.');
-  if (acceptedSignalTypes.length === 0) {
-    logger.info({ reportId, appliedBy }, 'Calibration apply skipped because no proposals were selected');
-    return;
-  }
-
-  const accepted = new Set(acceptedSignalTypes);
-  const proposals = (report.proposals || []).filter((proposal) => accepted.has(proposal.signalType));
-  if (proposals.length > 0) {
-    const signalTypes = proposals.map((p) => p.signalType);
-    await db.deactivateSignalWeightOverrides(signalTypes);
-
-    const version = Date.now();
-    for (const p of proposals) {
-      await db.createSignalWeightOverride({
-        signalType: p.signalType as MoneySignalType | PainSignalType,
-        weight: p.proposedWeight,
-        version,
-        sourceReportId: report.id,
-        appliedBy,
-      });
-    }
-  }
-
-  const now = new Date().toISOString();
-  await db.updateCalibrationReport(reportId, {
-    status: 'applied',
-    appliedAt: now,
-    appliedBy,
-  });
-
-  invalidateWeightCache();
-  logger.info({ reportId, appliedBy, count: proposals.length }, 'Applied calibration report weights');
+/** Back to the signal's own points. */
+export async function undoAdjustment(signalType: string): Promise<void> {
+  await db.deactivateSignalWeightOverrides([signalType]);
+  known = null;
 }
 
-/** Backward-compatible helper for existing internal callers; new callers must
- * use applyReport so an operator explicitly selects each proposal. */
-export async function applyCalibrationReport(reportId: string, appliedBy: string): Promise<CalibrationReport> {
-  if (!appliedBy || !appliedBy.trim()) throw new Error('Operator name is required to approve and apply calibration weights.');
-  const report = await db.getCalibrationReport(reportId);
-  if (!report) throw new Error(`Calibration report ${reportId} not found.`);
-  if ((report.proposals || []).length === 0) {
-    const now = new Date().toISOString();
-    return (await db.updateCalibrationReport(reportId, { status: 'applied', appliedAt: now, appliedBy })) || report;
-  }
-  await applyReport({ reportId, appliedBy, acceptedSignalTypes: (report.proposals || []).map((p) => p.signalType) });
-  return (await db.getCalibrationReport(reportId)) || report;
-}
-
-export async function rejectCalibrationReport(reportId: string, rejectedBy: string): Promise<CalibrationReport> {
-  const updated = await db.updateCalibrationReport(reportId, {
-    status: 'rejected',
-    appliedBy: rejectedBy,
-    appliedAt: new Date().toISOString(),
-  });
-  return updated!;
+export async function rejectCalibrationReport(reportId: string, rejectedBy: string): Promise<CalibrationReport | null> {
+  return db.updateCalibrationReport(reportId, { status: 'rejected', appliedBy: rejectedBy, appliedAt: new Date().toISOString() });
 }

@@ -77,7 +77,7 @@ LLMClient.setRateLimitNotifier((agentName, waitTimeMs, reason) => {
       runId: activeExecutingRunId,
       agent: (agentName as AgentRole) || 'human_gate',
       status: 'rate_limited',
-      message: `Pacing LLM calls to stay within free-tier quota (${seconds}s wait · ${reason || 'RPM limiter'}). Execution will resume automatically.`,
+      message: `Waiting ${seconds}s for the AI model's per-minute limit${reason ? ` (${reason})` : ''}. Continues by itself.`,
       data: { waitTimeMs, reason },
     });
   }

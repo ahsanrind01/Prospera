@@ -1,4 +1,5 @@
-import { HarvestedSignal, PainCause, PainClusterBreakdown, PainSignalType } from '../../src/types';
+import { HarvestedSignal, PainCause, PainClusterBreakdown } from '../../src/types';
+import { canSolve, painCauseOf, signalLabel } from './signalList';
 
 /**
  * R4/W5 — Cause-cluster scoring.
@@ -14,74 +15,27 @@ import { HarvestedSignal, PainCause, PainClusterBreakdown, PainSignalType } from
  * (independent causes genuinely compound). Money/change signals are unaffected.
  */
 
-/** Maps each pain signal type to the single underlying cause it evidences. */
-export const PAIN_CAUSE_OF: Partial<Record<PainSignalType, PainCause>> = {
-  // no_digital_capture — one cause, several structural views.
-  no_website_or_dead: 'no_digital_capture',
-  no_booking_capability: 'no_digital_capture',
-  no_online_booking_appointment_trade: 'no_digital_capture',
-  phone_only_no_digital_capture: 'no_digital_capture',
-  wa_link_in_bio: 'no_digital_capture',
-  dm_to_order_language: 'no_digital_capture',
-
-  // unresponsive — an inquiry arrived and nobody handled it.
-  customer_reported_unreachable: 'unresponsive',
-  unanswered_phone: 'unresponsive',
-  unanswered_price_comments: 'unresponsive',
-  unanswered_negative_reviews: 'unresponsive',
-  missing_response_badge: 'unresponsive',
-  slow_response_badge: 'unresponsive',
-  measured_capture_failure: 'unresponsive',
-  unanswered_public_questions: 'unresponsive',
-  closed_evenings_evening_demand: 'unresponsive',
-
-  // directional (thin-coverage) review pain shares the reputation cause.
-  directional_review_pain: 'reputation_decline',
-
-  // reputation_decline.
-  recent_negative_trend: 'reputation_decline',
-  rating_below_threshold: 'reputation_decline',
-  stalled_review_velocity: 'reputation_decline',
-
-  // broken_path.
-  booking_path_broken: 'broken_path',
-  inquiry_form_broken: 'broken_path',
-  inquiry_path_mobile_failure: 'broken_path',
-  inquiry_path_missing: 'broken_path',
-  form_action_broken: 'broken_path',
-  form_delivery_unverified: 'broken_path',
-  form_capture_at_risk: 'broken_path',
-  embedded_widget_broken: 'broken_path',
-  inquiry_form_mobile_broken: 'broken_path',
-
-  // ad_leak.
-  ads_to_weak_landing: 'ad_leak',
-
-  // low_demand_footprint.
-  low_review_volume_vs_cohort: 'low_demand_footprint',
-};
-
 export const PAIN_CAUSE_LABEL: Record<PainCause, string> = {
-  no_digital_capture: 'No digital capture path',
-  unresponsive: 'Inquiries go unanswered',
-  reputation_decline: 'Reputation declining / unmanaged',
-  broken_path: 'Broken inquiry path',
-  ad_leak: 'Paid demand leaking',
-  low_demand_footprint: 'Thin demand footprint',
+  no_digital_capture: 'No way to book or write online',
+  unresponsive: 'Customers do not get an answer',
+  reputation_decline: 'Reviews are poor or getting worse',
+  broken_path: 'A link or form does not work',
+  ad_leak: 'Paid visitors are lost',
+  weak_website: 'The website drives visitors away',
+  neglected: 'Nobody looks after the website or the app',
+  manual_work: 'The office works by hand',
+  wants_app: 'Regular customers have no app',
+  app_trouble: 'The app does not work well',
 };
 
-/**
- * Resolve the effective weight of a pain signal, applying any override and its
- * freshness decay (R7/W9 — recency weighting). Non-recency signals default to
- * freshness 1 so their behavior is unchanged.
- */
-export function effectivePainWeight(
-  signal: HarvestedSignal,
-  weightOverrides?: Record<string, number>
-): number {
-  const base = weightOverrides?.[signal.type] ?? signal.weight;
-  const freshness = typeof signal.freshness === 'number' ? signal.freshness : 1;
-  return base * freshness;
+/** The points of a signal after the changes that the user accepted. No signal drops out, and none outweighs everything else. */
+export function adjustedWeight(weight: number, points = 0): number {
+  return points ? Math.max(5, Math.min(60, weight + points)) : weight;
+}
+
+/** What a signal is worth now: old facts count less. */
+export function effectivePainWeight(signal: HarvestedSignal, adjustments?: Record<string, number>): number {
+  return adjustedWeight(signal.weight, adjustments?.[signal.type]) * (signal.freshness ?? 1);
 }
 
 /**
@@ -91,15 +45,15 @@ export function effectivePainWeight(
  */
 export function clusterPainSignals(
   painSignals: HarvestedSignal[],
-  weightOverrides?: Record<string, number>
+  adjustments?: Record<string, number>
 ): { total: number; breakdown: PainClusterBreakdown[] } {
   const byCause = new Map<string, { cause: PainCause | string; types: Map<string, number> }>();
 
   for (const signal of painSignals) {
     if (signal.kind !== 'pain') continue;
-    const mapped = PAIN_CAUSE_OF[signal.type as PainSignalType];
+    const mapped = painCauseOf(signal.type);
     const cause: PainCause | string = mapped ?? `self:${signal.type}`;
-    const weight = effectivePainWeight(signal, weightOverrides);
+    const weight = effectivePainWeight(signal, adjustments);
     let bucket = byCause.get(cause);
     if (!bucket) {
       bucket = { cause, types: new Map() };
@@ -127,7 +81,7 @@ export function clusterPainSignals(
     breakdown.push({
       cause: bucket.cause,
       label: isSelf
-        ? causeKey.replace('self:', '').replace(/_/g, ' ')
+        ? signalLabel(dominantType) || causeKey.replace('self:', '').replace(/_/g, ' ')
         : PAIN_CAUSE_LABEL[bucket.cause as PainCause] ?? causeKey,
       contribution: Math.round(contribution),
       signalTypes: [...bucket.types.keys()],
@@ -137,4 +91,22 @@ export function clusterPainSignals(
 
   breakdown.sort((a, b) => b.contribution - a.contribution);
   return { total: Math.min(100, Math.round(total)), breakdown };
+}
+
+/** The money, pain and change totals (0-100 each). A signal that was found twice counts once. Pain counts only what we could solve. */
+export function scoreSignals(
+  signals: HarvestedSignal[],
+  adjustments?: Record<string, number>
+): { moneyScore: number; painScore: number; changeScore: number; painClusters: PainClusterBreakdown[] } {
+  const strongest = new Map<string, HarvestedSignal>();
+  for (const signal of signals) {
+    const known = strongest.get(signal.type);
+    if (!known || signal.weight > known.weight) strongest.set(signal.type, signal);
+  }
+  const unique = [...strongest.values()];
+  const total = (kind: HarvestedSignal['kind'], decays: boolean) => Math.min(100, Math.round(unique
+    .filter((signal) => signal.kind === kind)
+    .reduce((sum, signal) => sum + adjustedWeight(signal.weight, adjustments?.[signal.type]) * (decays ? signal.freshness ?? 1 : 1), 0)));
+  const pain = clusterPainSignals(unique.filter((signal) => canSolve(signal.type)), adjustments);
+  return { moneyScore: total('money', false), painScore: pain.total, changeScore: total('change', true), painClusters: pain.breakdown };
 }

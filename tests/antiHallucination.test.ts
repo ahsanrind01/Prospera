@@ -21,6 +21,8 @@ export async function testAntiHallucination() {
     escalationPhone: '+923001234567',
     businessHours: { days: {}, timezone: 'Asia/Karachi' },
     notes: 'Test Client',
+    sourceLeadId: null,
+    escalationEmail: null,
   });
 
   const svc1 = await db.createClientService(client.id, {

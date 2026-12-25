@@ -1,5 +1,5 @@
 {
-  "name": "react-example",
+  "name": "prospera",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -9,12 +9,8 @@
     "start": "NODE_ENV=production node dist/server.cjs",
     "start:production": "NODE_ENV=production node dist/server.cjs",
     "lint": "tsc --noEmit",
-    "eval": "tsx eval/runEval.ts",
-    "eval:golden": "tsx eval/validateGoldenDataset.ts",
-    "eval:funnel": "node --import tsx eval/testFunnelMetrics.ts",
-    "eval:finder": "tsx eval/testFinderPrecision.ts",
-    "eval:enrichment": "tsx eval/testEnrichmentAccuracy.ts",
-    "test:client-engine": "tsx tests/runAllTests.ts"
+    "test": "tsx tests/runAllTests.ts",
+    "test:client-engine": "npm test"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -25,6 +21,7 @@
     "drizzle-orm": "^0.45.2",
     "express": "^4.21.2",
     "express-rate-limit": "^8.6.2",
+    "libphonenumber-js": "^1.13.19",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "pg": "^8.23.0",

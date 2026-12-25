@@ -1,385 +1,145 @@
-import { LLMClient } from '../../lib/core/llmClient';
-import { MODEL } from '../../lib/models';
-import {
-  BuyerIntelligenceOutput,
-  DraftingOutput,
-  EnrichmentOutput,
-  OutreachChannel,
-  OutreachTouch,
-  RawLeadData,
-  ContactStrategyOutput,
-  TemporalTrigger,
-} from '../../src/types';
-import { PRIMARY_PRODUCT } from '../../lib/leadEngine/leadGenModes';
 import { Type } from '@google/genai';
-import {
-  buildEvidenceCorpus,
-  wordCount,
-  compressDraftMessage,
-  meaningfulOverlap,
-  evidenceBoundFallback,
-  validTouch,
-  validateDraftModelResult,
-} from './validators';
+import { LLMClient } from '../../lib/core/llmClient';
+import { logger } from '../../lib/core/logger';
+import { emailSignature } from '../../lib/leadEngine/sender';
+import type { DraftingOutput, HarvestedSignal, OutreachTouch, RawLeadData } from '../../src/types';
+import { safePromptData } from '../enrichment/lib/untrustedContent';
+import { buildBrief, type MessageBrief } from './talkingPoints';
+import { hasGenericSpamLanguage, messageFaults, wordCount } from './validators';
 
-function safeSequenceDelay(value: unknown, fallback: number): number {
-  const parsed = typeof value === 'number' ? value : Number(value);
-  const candidate = Number.isFinite(parsed) ? Math.floor(parsed) : fallback;
-  return Math.max(1, Math.min(90, candidate));
+export interface DraftRequest {
+  raw: RawLeadData;
+  signals: HarvestedSignal[];
+  /** 'sequence': the first email and its follow-ups. 'single': one short email, for a lead where one sign is weak. */
+  kind: 'sequence' | 'single';
+  /** A public page that shows what we found. */
+  proofUrl?: string | null;
+  /** One sentence about a real client, approved by the operator. */
+  caseStudy?: string | null;
 }
+
+/** Days after the first email. The last one asks if we should stop. */
+const DAYS = { touch1: 0, touch2: 3, touch3: 8, touch4: 15 } as const;
+type TouchKey = keyof typeof DAYS;
+interface PlainMessage { key: TouchKey; text: string; mention: string | null; maxWords: number }
+
+/** The whole sequence without AI. It is sent as it is when the AI is not available, and it shows the AI what to say. */
+export function plainMessages(brief: MessageBrief, request: Pick<DraftRequest, 'kind' | 'proofUrl' | 'caseStudy'>): PlainMessage[] {
+  const [first, second] = brief.points;
+  // A result of an earlier client belongs to the service that this client bought.
+  const work = (brief.service === 'assistant' && request.caseStudy) || brief.proof;
+  const paragraphs = (...parts: Array<string | null | undefined>) => parts.filter(Boolean).join('\n\n');
+  const opening = first
+    ? request.kind === 'single'
+      ? paragraphs(first.fact, first.offer, 'Is that still a problem, or have you already solved it?')
+      : paragraphs(first.fact, brief.demand, first.offer, request.proofUrl ? 'Worth a look?' : brief.sample)
+    // No problem was found, so we ask instead of telling.
+    : paragraphs(brief.demand || `I looked at what customers find online about ${brief.business}.`, brief.question, `I ask because ${brief.offer} Is that useful to you?`);
+  const messages: PlainMessage[] = [{ key: 'touch1', text: opening, mention: first?.fact || null, maxWords: request.kind === 'single' ? 80 : 90 }];
+  if (request.kind === 'single' || !first) return messages;
+
+  messages.push({
+    key: 'touch2', mention: null, maxWords: 60,
+    text: `I wrote to you about ${first.subject}. Do you want to see how that would work for ${brief.business}? Reply "yes" and I will show you.`,
+  });
+  if (second) {
+    messages.push({
+      key: 'touch3', mention: second.fact, maxWords: 90,
+      text: paragraphs(`One more thing. ${second.fact}`, second.offer === first.offer ? 'The same fix covers that.' : second.offer, 'Is that useful to you?'),
+    });
+  } else if (work) {
+    messages.push({ key: 'touch3', mention: work, maxWords: 90, text: paragraphs(work, brief.sample) });
+  }
+  messages.push({ key: 'touch4', mention: null, maxWords: 50, text: 'This is my last email about this. Should I leave it there, or ask you again in a few months?' });
+  return messages;
+}
+
+const SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    subject: { type: Type.STRING, description: 'Two to six words that name the fact' },
+    messages: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'The rewritten messages, in the same order' },
+  },
+  required: ['subject', 'messages'],
+};
+
+function buildPrompt(brief: MessageBrief, raw: RawLeadData, plain: PlainMessage[], faults: string[]): string {
+  return `You help a one-person business write to the owner of a small local business. The owner reads on a phone, between two jobs, and gets sales emails every day. Rewrite the messages below so that they sound like one person who noticed something, writing to another person.
+
+BUSINESS: ${safePromptData('business', `${raw.name} (${raw.category || 'local business'}, ${raw.city || 'city not known'})`, 200)}
+WHAT WE KNOW: ${safePromptData('facts', [...brief.points.map((point) => point.fact), brief.demand].filter(Boolean).join('\n') || 'Nothing special.', 1500)}
+WHAT WE OFFER, and nothing else: ${brief.points[0]?.offer || brief.offer} ${brief.includes}
+
+MESSAGES TO REWRITE:
+${plain.map((message, index) => `${index + 1}. (at most ${message.maxWords} words) ${safePromptData(`message_${index + 1}`, message.text, 1200)}`).join('\n')}
+
+RULES
+- Say only what is in the text above. Add no number, name, month, place, result or promise. Copy a quote word for word, inside quotation marks.
+- Keep the order of each message: the fact, why it matters to them, what we can do, one easy question. The first words are the fact.
+- Simple words and short sentences. Blank lines between paragraphs. Fit the wording to their trade.
+- No greeting, no sign-off, no link and no introduction of ourselves: they are added later.
+- No praise, no pressure, no meeting or call request, and nothing that could stand in a mass email.
+- The subject has two to six words and names the fact. No "Re:", no "quick question", no exclamation mark.
+- Return ${plain.length} message${plain.length === 1 ? '' : 's'}.${faults.length ? `\n\nYOUR LAST ANSWER WAS NOT USABLE:\n${faults.map((fault) => `- ${fault}`).join('\n')}` : ''}`;
+}
+
+const validSubject = (subject: unknown): subject is string =>
+  typeof subject === 'string' && wordCount(subject) >= 2 && wordCount(subject) <= 7 && !hasGenericSpamLanguage(subject) && !/^(?:re|fwd?):|!|[[\]]/i.test(subject.trim());
 
 /**
- * Drafting Agent: Generates hyper-personalized 4-touch multi-channel outreach sequences
- * based on regional nuances, verified contact availability, specific technical findings, and strategic sales angles.
+ * Writes the email for a lead. The facts and the plan come from rules; the AI
+ * only makes the text sound natural. Its text is used when every check passes.
+ * If not, the plain text goes out, so a lead never waits for the AI.
  */
-export async function runDraftingAgent(
-  lead: RawLeadData,
-  enrichment: EnrichmentOutput,
-  finalScore: number,
-  scoreReasoning: string,
-  retryFeedback?: string,
-  overrideChannel?: OutreachChannel,
-  buyerIntelligence?: BuyerIntelligenceOutput,
-  temperatureOverride?: number,
-  contactStrategy?: ContactStrategyOutput,
-  proofAssetUrl?: string,
-  demoAgentUrl?: string,
-  caseStudySnippet?: string,
-  temporalTriggers: TemporalTrigger[] = []
-): Promise<DraftingOutput> {
-  const isPakistan =
-    /pakistan|lahore|karachi|islamabad|rawalpindi|faisalabad|multan|peshawar|quetta|\+92/i.test(
-      `${lead.address} ${lead.phone} ${lead.city || ''}`
-    );
+export async function runDraftingAgent(request: DraftRequest): Promise<DraftingOutput> {
+  const { raw } = request;
+  const brief = buildBrief(raw, request.signals);
+  const plain = plainMessages(brief, request);
+  const facts = [
+    brief.business, raw.category, raw.city, brief.offer, brief.includes, brief.question, brief.proof, brief.demand, request.caseStudy,
+    ...brief.points.flatMap((point) => [point.subject, point.fact, point.offer]), 'Google',
+  ].filter(Boolean).join(' . ');
 
-  const hasVerifiedWhatsApp = Boolean(
-    enrichment.detectedFeatures?.hasWhatsAppCta || enrichment.detectedSocials?.some((social) => /whatsapp/i.test(social))
-  );
-  const targetChannel: OutreachChannel = overrideChannel ||
-    (enrichment.detectedEmail ? 'email' : (isPakistan && hasVerifiedWhatsApp ? 'whatsapp' : 'email'));
-
-  const evidenceCorpus = [
-    buildEvidenceCorpus(lead, enrichment),
-    enrichment.inquiryPathAudit?.evidence.join(' ') || '',
-    ...temporalTriggers.flatMap((trigger) => [
-      trigger.type,
-      JSON.stringify(trigger.previousValue),
-      JSON.stringify(trigger.currentValue),
-      ...trigger.evidence,
-    ]),
-    ...(buyerIntelligence?.evidence || []).flatMap((item) => [item.claim, item.evidence]),
-    proofAssetUrl || '',
-    demoAgentUrl || '',
-    caseStudySnippet || '',
-  ].filter(Boolean).join(' ').toLowerCase();
-
-  const buyerIntelPrompt = buyerIntelligence
-    ? `\nSALES ANGLE & BUYING INTELLIGENCE:
-- Strongest Sales Angle: "${buyerIntelligence.strongestSalesAngle}"
-- Recommended Service Type: ${buyerIntelligence.likelyServiceType}
-- Commercial Problems to Solve: ${buyerIntelligence.commercialProblems.join('; ')}
-- Proposed Solution / Opportunity: ${buyerIntelligence.websiteOpportunity}`
-    : '';
-  const contactStrategyPrompt = contactStrategy
-    ? `\nCONTACT STRATEGY (follow this route; do not invent a different identity):\n- Target role: ${contactStrategy.targetRole}\n- Recommended channel: ${contactStrategy.recommendedChannel}\n- Sender: ${contactStrategy.senderMode} / ${contactStrategy.senderIdentity}\n- Approach: ${contactStrategy.approach}\n- Strongest angle: ${contactStrategy.strongestAngle}\n- Strategy risks: ${(contactStrategy.risks || []).join('; ') || 'none listed'}`
-    : '';
-  const temporalEvidencePrompt = temporalTriggers.length
-    ? `\nFRESH TEMPORAL CHANGE EVIDENCE (use only when relevant; preserve the before/after values and cite the evidence):\n${temporalTriggers.map((trigger) => `- ${trigger.type}: ${JSON.stringify(trigger.previousValue)} → ${JSON.stringify(trigger.currentValue)}; detected ${trigger.detectedAt}; evidence: ${trigger.evidence.join('; ')}`).join('\n')}\n`
-    : '';
-
-  const proofContextPrompt = [
-    proofAssetUrl ? `- Verified Research / Audit Report URL: ${proofAssetUrl}` : '',
-    demoAgentUrl ? `- Interactive AI Trial Demo URL: ${demoAgentUrl}` : '',
-    caseStudySnippet ? `- Case Study Metric Proof (insert verbatim): "${caseStudySnippet}"` : '',
-  ].filter(Boolean).join('\n');
-
-  let prompt = `
-You are the DRAFTING agent for Prospera.
-Generate a high-converting 4-touch outreach sequence for this prospective business client.
-The single product is ${PRIMARY_PRODUCT}. The evidence changes by lead; the product does not.
-
-TARGET PROFILE:
-- Business: ${lead.name}
-- Category: ${lead.category || 'Local Business'}
-- Location: ${lead.address}
-- Phone: ${lead.phone || 'None listed'}
-- Verified Contact Email: ${enrichment.detectedEmail || 'None discovered'}
-- Verified WhatsApp capability: ${hasVerifiedWhatsApp ? 'Yes' : 'No'}
-- Stated Website: ${lead.website || 'No website registered'}
-- Evaluated Lead Priority Score: ${finalScore}/100
-- Score Assessment: "${scoreReasoning}"${buyerIntelPrompt}${contactStrategyPrompt}
-
-ENRICHMENT FINDINGS TO CITE:
-- Website Quality: ${enrichment.websiteQuality}
-- Website Audit Score: ${enrichment.websiteAudit ? `${enrichment.websiteAudit.score}/100 (coverage ${enrichment.websiteAudit.coverage}%)` : 'not available'}
-- Website Audit Deficiencies: ${enrichment.websiteAudit?.deficiencies.join('; ') || 'None recorded'}
-- Conversion Opportunities: ${enrichment.conversionOpportunities?.map((item) => `${item.title}: ${item.outreachAngle} Evidence: ${item.evidence.join('; ')}`).join(' | ') || 'None detected'}
-- Inquiry Path Audit: ${enrichment.inquiryPathAudit ? `${enrichment.inquiryPathAudit.overallStatus}; booking=${enrichment.inquiryPathAudit.bookingStatus}; form=${enrichment.inquiryPathAudit.formStatus}; quote=${enrichment.inquiryPathAudit.quoteStatus}; phone=${enrichment.inquiryPathAudit.phoneStatus}; WhatsApp=${enrichment.inquiryPathAudit.whatsappStatus}; mobile=${enrichment.inquiryPathAudit.mobileStatus}. Evidence: ${enrichment.inquiryPathAudit.evidence.join(' ')}` : 'Not available'}
-- Review Intelligence: ${enrichment.reviewIntelligence?.themes.map((theme) => `${theme.theme} (${theme.count} matching reviews) — ${theme.examples[0] || ''}`).join(' | ') || 'No review text analyzed'}
-- Owner-response evidence: ${enrichment.reviewIntelligence?.ownerResponseEvidence?.join('; ') || 'No owner-response sample analyzed'}
-- Same-run competitive context: ${lead.competitiveContext?.comparisonEvidence.join('; ') || 'No same-run comparison available'}
-- Customer Pain Opportunity: ${enrichment.digitalPainOpportunity ? `${enrichment.digitalPainOpportunity.score}/100 — ${enrichment.digitalPainOpportunity.evidence.slice(0, 3).join('; ')}` : 'Not available'}
-- Key Specific Signals:
-${enrichment.signals.map((s) => `  * ${s}`).join('\n')}
-- Commercial & Conversion Gaps:
-${(enrichment.commercialGaps || []).map((g) => `  * ${g}`).join('\n') || '  * Missing online direct customer acquisition funnel'}
-- Summary: ${enrichment.summary}
-- Evidence ledger (the only source of factual claims allowed in outreach):
-${(enrichment.evidence || []).map((item) => `  * ${item.claim}: ${item.evidence}`).join('\n') || enrichment.signals.map((s) => `  * ${s}`).join('\n')}
-
-${temporalEvidencePrompt}${proofContextPrompt ? `VERIFIABLE PROOF & SOCIAL PROOF TO EMBED:\n${proofContextPrompt}\n* Rule: Include the proof asset or demo URL and cite the case study snippet verbatim where relevant in Touch 1 or Touch 2.\n` : ''}
-==================================================
-4-TOUCH SEQUENCE STRUCTURE (MANDATORY)
-==================================================
-You must write a coherent, 4-touch outreach sequence:
-
-1. TOUCH 1 (Day 0 / Immediate):
-   - The primary personalized missed-inquiry observation and artifact message.
-   - The very FIRST sentence must cite the #1 most specific enrichment observation (e.g. lack of website despite strong rating, broken mobile viewport, insecure HTTP warning, or lack of online booking).
-   - Clear low-friction CTA (e.g. "Worth a 2-line reply if you're curious?" or WhatsApp equivalent).
-
-2. TOUCH 2 (Day 3):
-   - A value-add follow-up.
-   - NEVER say "just checking in" or "following up on my last message".
-   - Instead, share a NEW concrete insight or angle they can use immediately (e.g., "Ran a quick mobile audit — here's the observed issue" or "Compared the same-run peer sample and found that most had a listed website while this one did not").
-   - Softer, conversational CTA.
-
-3. TOUCH 3 (Day 8):
-   - A second evidence-bound angle or case study.
-
-4. TOUCH 4 (Day 15):
-   - The permission-based "breakup" close.
-   - Removes all sales pressure and asks permission to stay in touch: "Totally understand if timing is off right now — mind if I check back with your team in 3 months?"
-   - This dramatically increases reply rates by giving them an easy out.
-
-CHANNEL & TONE RULES:
-- Target Channel: ${targetChannel.toUpperCase()}
-${
-  targetChannel === 'whatsapp'
-    ? `* CHANNEL: 'whatsapp'.
-* TONE & LANGUAGE: ${isPakistan ? 'Natural Roman Urdu + English conversational blend (e.g. "Salam...", "Aapka business profile dekha...", "Notice kiya ke mobile responsive website nahi hai...").' : 'Concise, direct, friendly conversational message.'}
-* SUBJECT: Must be null for all 4 touches (WhatsApp has no subject line).`
-    : `* CHANNEL: 'email'.
-* TONE & LANGUAGE: Polished, concise, professional business English. Address the team as "Hi ${lead.name} team" or "Hi there" — NEVER hallucinate or fabricate an individual owner's name.
-* SUBJECT: Specific, non-spammy subject line tailored to ${lead.name} (under 7 words, e.g. "${lead.name}'s mobile booking question", "Idea for ${lead.name}'s site").`
-}
-
-LENGTH & FORMAT RULES:
-- Word limits per touch: Under 100 words for email, under 80 words for WhatsApp. Brevity is critical.
-- These limits are enforced after generation; do not rely on truncation.
-- Touch 2 and Touch 3 must reference NEW information or perspectives, NOT repeat Touch 1 word-for-word.
-- BANNED generic openers: "Hope this email finds you well", "I came across your business", "I wanted to reach out", "Just following up".
-- DO NOT include placeholder brackets like "[Your Name]" or "[Link]". Sign as "Team Prospera" or "Prospera Digital Studio".
-- Every factual claim must appear in the evidence ledger or the specific findings above. Do not invent percentages, performance multipliers, customer counts, competitors, or losses.
-- Do not claim missed calls, lost enquiries, booking failure, form failure, or customer frustration unless the Inquiry Path Audit records a broken route or Review Intelligence says coverageStatus=sufficient with a corroborated pain opportunity. When evidence is incomplete, offer a validation audit instead of a repair claim.
-- Only mention competitors or peer comparisons when the supplied same-run competitive context explicitly supports them; otherwise describe the observed digital gap without attributing customer loss to anyone.
-- Do not address an individual by name unless that exact name appears in the verified target evidence; address the team instead.
-- If there is not enough evidence for a claim, use a hypothesis framing such as "may" or "could" and keep it tied to the observed finding.
-`;
-
-  if (retryFeedback) {
-    prompt += `\n\n[SYSTEM RETRY NOTICE]: Your previous response was invalid because:\n${retryFeedback}\nCorrect this specific issue and return strictly valid JSON matching the schema.`;
-  }
-
-  const touchSchema = {
-    type: Type.OBJECT,
-    properties: {
-      subject: {
-        type: Type.STRING,
-        description: 'Subject line (under 7 words) for email, or null for whatsapp',
-      },
-      message: {
-        type: Type.STRING,
-        description: 'Outreach message text (under 100 words email, under 80 words whatsapp)',
-      },
-      delayDays: {
-        type: Type.INTEGER,
-        description: 'Delay in days relative to campaign start (0, 3, 8, 15)',
-      },
-    },
-    required: ['message', 'delayDays'],
-  };
-
-  const schema = {
-    type: Type.OBJECT,
-    properties: {
-      channel: {
-        type: Type.STRING,
-        enum: ['whatsapp', 'email'],
-        description: 'Chosen communication channel',
-      },
-      sequence: {
-        type: Type.OBJECT,
-        properties: {
-          touch1: touchSchema,
-          touch2: touchSchema,
-          touch3: touchSchema,
-          touch4: touchSchema,
-        },
-        required: ['touch1', 'touch2', 'touch3', 'touch4'],
-        description: '4-touch sequence',
-      },
-      languageNotes: {
-        type: Type.STRING,
-        description: 'Brief explanation of the sequence strategy and language tone',
-      },
-    },
-    required: ['channel', 'sequence'],
-  };
-
-  let rawResult: any;
-
-  const hasOpenAI = Boolean(
-    process.env.OPENAI_API_KEY &&
-    process.env.OPENAI_API_KEY.startsWith('sk-') &&
-    process.env.OPENAI_API_KEY !== 'YOUR_OPENAI_API_KEY'
-  );
-
-  if (hasOpenAI) {
+  let subject = brief.points[0]?.subject || (brief.service === 'assistant' ? `calls to ${brief.business}` : `a question about ${brief.business}`);
+  let texts = plain.map((message) => message.text);
+  let note = 'Written from the facts on this lead with the standard text, because the AI did not give a usable one.';
+  let faults: string[] = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      rawResult = await LLMClient.generateWithOpenAI<any>('drafting', prompt, {
-        temperature: temperatureOverride ?? 1.0,
-        responseSchema: schema,
-        systemInstruction:
-          'You are the DRAFTING agent in Prospera. You write high-converting 4-touch outreach sequences anchored in specific technical findings. Never write generic spam templates or fabricate contact names. Always return valid JSON with sequence: { touch1, touch2, touch3, touch4 } and languageNotes.',
+      const answer = await LLMClient.generate<{ subject?: string; messages?: string[] }>('drafting', buildPrompt(brief, raw, plain, faults), SCHEMA, {
+        tier: 'WRITER', temperature: 0.4,
+        systemInstruction: 'You rewrite short, honest emails for a one-person business. You never add a fact. Return only the JSON that was asked for.',
       });
-    } catch (gptErr: any) {
-      console.warn(`[DraftingAgent] OpenAI call failed (${gptErr.message}), falling back to Gemini`);
-      rawResult = await LLMClient.generate<any>('drafting', prompt, schema, {
-        model: MODEL.SMART,
-        temperature: temperatureOverride ?? 0.35,
-        systemInstruction:
-          'You are the DRAFTING agent in Prospera. You write high-converting 4-touch outreach sequences anchored in specific technical findings. Never write generic spam templates or fabricate contact names.',
-      });
+      const written = (answer?.messages || []).map((text) => String(text || '').replace(/\r/g, '').trim());
+      faults = written.length !== plain.length
+        ? [`There must be ${plain.length} messages, not ${written.length}.`]
+        : plain.flatMap((message, index) => messageFaults(written[index], { facts, mention: message.mention, maxWords: message.maxWords }).map((fault) => `Message ${index + 1}: ${fault}`));
+      if (faults.length) continue;
+      texts = written;
+      if (validSubject(answer.subject) && !messageFaults(`${answer.subject} is it so for you as well now?`, { facts, maxWords: 20 }).length) subject = answer.subject.trim();
+      note = 'Written by AI from the facts on this lead, then checked against them.';
+      break;
+    } catch (error: any) {
+      logger.warn({ business: raw.name, err: error?.message }, 'The AI could not write the email; using the standard text');
+      note = 'Written from the facts on this lead with the standard text, because the AI was not available.';
+      break;
     }
-  } else {
-    rawResult = await LLMClient.generate<any>('drafting', prompt, schema, {
-      model: MODEL.SMART,
-      temperature: temperatureOverride ?? 0.35,
-      systemInstruction:
-        'You are the DRAFTING agent in Prospera. You write high-converting 4-touch outreach sequences anchored in specific technical findings. Never write generic spam templates or fabricate contact names.',
-      });
   }
 
-  validateDraftModelResult(rawResult);
-
-  const defaultTouch1: OutreachTouch = {
-    subject: targetChannel === 'email' ? `${lead.name}: booking idea` : null,
-    message: evidenceBoundFallback(lead, enrichment, targetChannel, 1),
-    delayDays: 0,
-  };
-
-  const defaultTouch2: OutreachTouch = {
-    subject: targetChannel === 'email' ? `${lead.name}: practical idea` : null,
-    message: evidenceBoundFallback(lead, enrichment, targetChannel, 2),
-    delayDays: 3,
-  };
-
-  const defaultTouch3: OutreachTouch = {
-    subject: targetChannel === 'email' ? `${lead.name}: another angle` : null,
-    message: evidenceBoundFallback(lead, enrichment, targetChannel, 3),
-    delayDays: 8,
-  };
-  const defaultTouch4: OutreachTouch = {
-    subject: targetChannel === 'email' ? `Close the loop: ${lead.name}` : null,
-    message: evidenceBoundFallback(lead, enrichment, targetChannel, 4),
-    delayDays: 15,
-  };
-
-  const maxWords = targetChannel === 'email' ? 99 : 79;
-  const touch1Candidate = rawResult?.sequence?.touch1 ? { ...rawResult.sequence.touch1, message: compressDraftMessage(rawResult.sequence.touch1.message || '', maxWords) } : null;
-  const touch2Candidate = rawResult?.sequence?.touch2 ? { ...rawResult.sequence.touch2, message: compressDraftMessage(rawResult.sequence.touch2.message || '', maxWords) } : null;
-  const touch3Candidate = rawResult?.sequence?.touch3 ? { ...rawResult.sequence.touch3, message: compressDraftMessage(rawResult.sequence.touch3.message || '', maxWords) } : null;
-  const touch4Candidate = rawResult?.sequence?.touch4 ? { ...rawResult.sequence.touch4, message: compressDraftMessage(rawResult.sequence.touch4.message || '', maxWords) } : null;
-  const touch1Message = touch1Candidate?.message || rawResult?.message || defaultTouch1.message;
-  const touch2Message = touch2Candidate?.message || defaultTouch2.message;
-  const touch3Message = touch3Candidate?.message || defaultTouch3.message;
-  const touch4Message = touch4Candidate?.message || defaultTouch4.message;
-
-  const touch1Accepted = validTouch(
-    touch1Candidate,
-    targetChannel,
-    enrichment,
-    evidenceCorpus,
-    maxWords,
-    true
-  );
-  const touch2Accepted = validTouch(
-    touch2Candidate,
-    targetChannel,
-    enrichment,
-    evidenceCorpus,
-    maxWords,
-    true
-  ) && meaningfulOverlap(touch1Message, touch2Message) < Math.max(3, Math.floor(wordCount(touch2Message) * 0.65));
-  const touch3Accepted = validTouch(
-    touch3Candidate,
-    targetChannel,
-    enrichment,
-    evidenceCorpus,
-    maxWords,
-    false
-  ) && meaningfulOverlap(touch2Message, touch3Message) < Math.max(5, Math.floor(wordCount(touch3Message) * 0.8));
-  const touch4Accepted = validTouch(
-    touch4Candidate,
-    targetChannel,
-    enrichment,
-    evidenceCorpus,
-    maxWords,
-    false
-  ) && meaningfulOverlap(touch3Message, touch4Message) < Math.max(5, Math.floor(wordCount(touch4Message) * 0.8));
-
-  const touch1: OutreachTouch = {
-    subject: targetChannel === 'email' ? (touch1Candidate?.subject || rawResult?.subject || defaultTouch1.subject) : null,
-    message: touch1Accepted ? touch1Message : defaultTouch1.message,
-    delayDays: 0,
-  };
-
-  // Preserve the model's contextual cadence, but keep the sequence bounded
-  // and ordered so malformed output cannot create same-day spam or a months-
-  // long abandoned sequence. Touch 1 remains immediate by policy.
-  const touch2Delay = safeSequenceDelay(touch2Candidate?.delayDays, 3);
-  const touch3Delay = safeSequenceDelay(touch3Candidate?.delayDays, 5);
-  const touch4Delay = safeSequenceDelay(touch4Candidate?.delayDays, 7);
-
-  const touch2: OutreachTouch = {
-    subject: targetChannel === 'email' ? (touch2Candidate?.subject || defaultTouch2.subject) : null,
-    message: touch2Accepted ? touch2Message : defaultTouch2.message,
-    delayDays: touch2Delay,
-  };
-
-  const touch3: OutreachTouch = {
-    subject: targetChannel === 'email' ? (touch3Candidate?.subject || defaultTouch3.subject) : null,
-    message: touch3Accepted ? touch3Message : defaultTouch3.message,
-    delayDays: touch3Delay,
-  };
-  const touch4: OutreachTouch = {
-    subject: targetChannel === 'email' ? (touch4Candidate?.subject || defaultTouch4.subject) : null,
-    message: touch4Accepted ? touch4Message : defaultTouch4.message,
-    delayDays: touch4Delay,
-  };
-
-  const proofInsert = [demoAgentUrl, proofAssetUrl].filter(Boolean).join('\n');
-  if (proofInsert || caseStudySnippet) {
-    touch1.message = `${touch1.message}\n\n${proofInsert}${proofInsert && caseStudySnippet ? '\n' : ''}${caseStudySnippet || ''}`.trim();
-  }
-
-  const languageNotes =
-    rawResult?.languageNotes ||
-    (targetChannel === 'whatsapp' && isPakistan
-      ? '4-touch Roman Urdu & English sequence tailored for conversational WhatsApp follow-ups.'
-      : '4-touch consultative B2B email sequence with value-add and permission close.');
-
+  const greeting = brief.firstName ? `Hi ${brief.firstName},` : 'Hello,';
+  const signature = emailSignature();
+  const sequence: Partial<Record<TouchKey, OutreachTouch>> = {};
+  plain.forEach((message, index) => {
+    const paragraphs = texts[index].split(/\n{2,}/);
+    if (request.proofUrl && message.key === 'touch1') paragraphs.splice(-1, 0, `I put what I found on one page: ${request.proofUrl}`);
+    if (request.proofUrl && message.key === 'touch2') paragraphs.push(`The page with what I found is still here: ${request.proofUrl}`);
+    sequence[message.key] = { subject, message: [greeting, ...paragraphs, signature].join('\n\n'), delayDays: DAYS[message.key] };
+  });
   return {
-    channel: targetChannel,
-    sequence: {
-      touch1,
-      touch2,
-      touch3,
-      touch4,
-    },
-    languageNotes,
-    subject: touch1.subject,
-    message: touch1.message,
+    channel: 'email',
+    sequence: sequence as DraftingOutput['sequence'],
+    languageNotes: plain.length > 1 ? `${note} Send the later messages as replies to the first one.` : note,
+    subject,
+    message: sequence.touch1!.message,
   };
 }

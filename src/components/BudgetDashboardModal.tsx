@@ -5,18 +5,15 @@ import {
   X,
   Layers,
   Server,
-  ShieldCheck,
-  CheckCircle2,
   AlertTriangle,
   Zap,
-  TrendingUp,
-  Activity,
   DollarSign,
   Radio,
-  Lock,
 } from 'lucide-react';
 import { apiClient, providerBudgetsSchema } from '../lib/apiClient';
 import { useDocumentVisibility } from '../lib/useDocumentVisibility';
+import { useEscapeKey } from '../lib/useEscapeKey';
+import { humanize } from '../lib/labels';
 
 interface AccountBudget {
   provider: string;
@@ -56,26 +53,20 @@ interface BudgetDashboardModalProps {
 }
 
 const PROVIDER_LABELS: Record<string, { label: string; description: string }> = {
-  tavily: { label: 'Tavily Search API', description: 'Web search & candidate entity discovery' },
-  pagespeed: { label: 'Google PageSpeed Insights', description: 'CWV & mobile speed performance audit' },
-  firecrawl: { label: 'Firecrawl Crawl Engine', description: 'Secondary web scraping & sitemap extraction' },
-  serpapi: { label: 'SerpAPI Search Engine', description: 'Organic Google search candidate discovery' },
-  hunter: { label: 'Hunter.io', description: 'Direct email verification fallback' },
-  snov: { label: 'Snov.io', description: 'Executive email discovery fallback' },
-  zerobounce: { label: 'ZeroBounce', description: 'Deliverability & bounce risk validation' },
-  twilio: { label: 'Twilio SMS & Voice', description: 'SMS recovery & missed-call routing' },
-  veriphone: { label: 'Veriphone API', description: 'Phone line type & carrier validation' },
-  lobstr: { label: 'Lobstr Social Client', description: 'Instagram & Facebook profile scraping' },
-  places: { label: 'Google Places API', description: 'Direct Google Maps Place ID enrichment' },
-  whoisxml: { label: 'WhoisXML Domain API', description: 'Domain registration & DNS history checks' },
-  browserless: { label: 'Browserless Cloud Screenshot Engine', description: 'Cloud visual screenshot rendering with 20-key failover' },
+  tavily: { label: 'Tavily', description: 'Web search' },
+  pagespeed: { label: 'Google PageSpeed', description: 'Tests how fast websites load' },
+  firecrawl: { label: 'Firecrawl', description: 'Reads website pages' },
+  serpapi: { label: 'SerpAPI', description: 'Finds businesses on Google Maps, shows who pays Google, reads reviews' },
+  hunter: { label: 'Hunter.io', description: 'Finds email addresses' },
+  quickemailverification: { label: 'QuickEmailVerification', description: 'Checks if an email address works (100 free a day)' },
+  zerobounce: { label: 'ZeroBounce', description: 'Checks if an email address works' },
+  places: { label: 'Google Places', description: 'Google Maps details' },
 };
 
 const BUCKET_DESCRIPTIONS: Record<string, string> = {
-  maps_discovery: 'Google Maps scraping & location discovery',
-  meta_ads: 'Meta Ad Library commercial intent extraction',
-  review_monitoring: 'Google Reviews & reputation harvesting',
-  experiment_sampling: 'A/B sample queries & exploratory searches',
+  maps_discovery: 'Finding businesses on Google Maps',
+  lead_reviews: 'Reading customer reviews',
+  review_monitoring: 'Checking saved leads for new reviews',
 };
 
 export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOpen, onClose }) => {
@@ -107,7 +98,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
       setExternalProviders(ext);
       setUpdatedAt(new Date().toISOString());
     } catch (err: any) {
-      setError(err?.message || 'Failed to load live budget information.');
+      setError(err?.message || 'The costs could not be loaded.');
     } finally {
       setLoading(false);
     }
@@ -139,6 +130,8 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
     return { used, cap, remaining, reserved, accounts, buckets, unattributed, inactiveAccountSpend, inactiveAccounts };
   }, [apifySnapshot]);
 
+  useEscapeKey(isOpen, onClose);
+
   if (!isOpen) return null;
 
   const renderProgressBar = (used: number, cap: number) => {
@@ -164,6 +157,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
       role="dialog"
       aria-modal="true"
       aria-labelledby="budget-modal-title"
+      onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
     >
       <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-3xl bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] shadow-2xl overflow-hidden animate-scale-in">
         {/* Modal Header */}
@@ -175,14 +169,11 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
             <div>
               <div className="flex items-center gap-2">
                 <h2 id="budget-modal-title" className="text-lg font-serif font-semibold text-slate-900 dark:text-white">
-                  Provider Budgets &amp; Credit Governance
+                  Costs and limits
                 </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                  Free-Tier Guard Active
-                </span>
               </div>
-              <p className="text-xs text-[#8C8478] dark:text-[#8b949e] mt-0.5">
-                Real-time usage tracking, account rotation failovers, and monthly free-tier budget caps.
+              <p className="text-xs text-[#736B60] dark:text-[#8b949e] mt-0.5">
+                What each service has used this month, and where it stops.
               </p>
             </div>
           </div>
@@ -204,6 +195,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
               onClick={onClose}
               className="h-8 w-8 rounded-full border border-[#E6E0D4] dark:border-slate-800 flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               title="Close"
+              aria-label="Close costs and limits"
             >
               <X className="h-4 w-4" />
             </button>
@@ -223,7 +215,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
             {/* Total Apify Spend */}
             <div className="bg-white dark:bg-[#161b22] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
-                <span>Local Estimated Apify Spend</span>
+                <span>Apify, estimated spend</span>
                 <DollarSign className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -235,17 +227,17 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                 </span>
               </div>
               {renderProgressBar(apifyTotals.used, apifyTotals.cap)}
-              <div className="mt-2 flex justify-between text-[11px] text-slate-500">
+              <div className="mt-2 flex justify-between text-[12px] text-slate-500">
                 <span>{((apifyTotals.used / Math.max(1, apifyTotals.cap)) * 100).toFixed(1)}% used</span>
                 <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                   ${apifyTotals.remaining.toFixed(2)} left
                 </span>
               </div>
               {(apifyTotals.unattributed > 0 || apifyTotals.inactiveAccountSpend > 0) && (
-                <p className="mt-2 text-[10px] leading-tight text-amber-700 dark:text-amber-300">
+                <p className="mt-2 text-[11px] leading-tight text-amber-700 dark:text-amber-300">
                   Includes ${(
                     apifyTotals.unattributed + apifyTotals.inactiveAccountSpend
-                  ).toFixed(2)} historical/unattributed spend not assigned to active account cards.
+                  ).toFixed(2)} from older or removed accounts.
                 </p>
               )}
             </div>
@@ -253,51 +245,51 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
             {/* Apify In-Flight Reserved */}
             <div className="bg-white dark:bg-[#161b22] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
-                <span>In-Flight Reserved</span>
+                <span>Set aside right now</span>
                 <Radio className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
                 <span className="text-xl font-bold font-mono text-slate-900 dark:text-white">
                   ${apifyTotals.reserved.toFixed(2)}
                 </span>
-                <span className="text-xs text-slate-500">USD active</span>
+                <span className="text-xs text-slate-500">for running searches</span>
               </div>
-              <p className="mt-2 text-[11px] text-slate-500 leading-tight">
-                Temporary budget hold during active pipeline sourcing tasks.
+              <p className="mt-2 text-[12px] text-slate-500 leading-tight">
+                Goes back to zero when the searches finish.
               </p>
             </div>
 
             {/* Active Accounts Count */}
             <div className="bg-white dark:bg-[#161b22] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
-                <span>Configured Accounts</span>
+                <span>Apify accounts</span>
                 <Server className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
                 <span className="text-xl font-bold font-mono text-slate-900 dark:text-white">
                   {apifyTotals.accounts.length}
                 </span>
-                <span className="text-xs text-slate-500">Apify failovers</span>
+                <span className="text-xs text-slate-500">in use</span>
               </div>
-              <p className="mt-2 text-[11px] text-slate-500 leading-tight">
-                Failover rotation active. Caps are local safeguards, not Apify-reported balances.
+              <p className="mt-2 text-[12px] text-slate-500 leading-tight">
+                When one reaches its limit, the next takes over. Limits are set here, not by Apify.
               </p>
             </div>
 
             {/* Configured External APIs */}
             <div className="bg-white dark:bg-[#161b22] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-medium">
-                <span>External APIs Active</span>
+                <span>Other services</span>
                 <Zap className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
                 <span className="text-xl font-bold font-mono text-slate-900 dark:text-white">
                   {externalProviders.length}
                 </span>
-                <span className="text-xs text-slate-500">services configured</span>
+                <span className="text-xs text-slate-500">in use</span>
               </div>
-              <p className="mt-2 text-[11px] text-slate-500 leading-tight">
-                Only authenticated &amp; active APIs appear here.
+              <p className="mt-2 text-[12px] text-slate-500 leading-tight">
+                With a key, or used this month.
               </p>
             </div>
           </div>
@@ -308,22 +300,22 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
               onClick={() => setActiveTab('all')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
                 activeTab === 'all'
-                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
+                  ? 'bg-emerald-600 text-white shadow-xs'
                   : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100'
               }`}
             >
-              All Budgets &amp; Accounts
+              All
             </button>
             <button
               onClick={() => setActiveTab('apify')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
                 activeTab === 'apify'
-                  ? 'bg-indigo-600 text-white shadow-xs'
+                  ? 'bg-emerald-600 text-white shadow-xs'
                   : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100'
               }`}
             >
               <Server className="w-3 h-3" />
-              Apify Accounts ({apifyTotals.accounts.length})
+              Apify ({apifyTotals.accounts.length})
             </button>
             <button
               onClick={() => setActiveTab('external')}
@@ -334,7 +326,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
               }`}
             >
               <Zap className="w-3 h-3" />
-              Search &amp; AI APIs ({externalProviders.length})
+              Other services ({externalProviders.length})
             </button>
           </div>
         </div>
@@ -348,17 +340,17 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                 <div className="flex items-center gap-2">
                   <Server className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                   <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-                    Apify Named Accounts (Failover Chain)
+                    Apify accounts, in the order they are used
                   </h3>
                 </div>
                 <span className="text-xs text-slate-500">
-                  Active-account capacity: <strong>${apifyTotals.cap.toFixed(2)} USD</strong>
+                  Total limit: <strong>${apifyTotals.cap.toFixed(2)} USD</strong>
                 </span>
               </div>
 
               {apifyTotals.accounts.length === 0 ? (
                 <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
-                  No Apify accounts configured in <code className="font-mono">.env</code>. Set <code className="font-mono">APIFY_NAME1_API_TOKEN</code> to enable Google Maps &amp; Meta Ads scraping.
+                  No Apify account is connected. An administrator can add one in <code className="font-mono">.env</code> as <code className="font-mono">APIFY_NAME1_API_TOKEN</code>. It is needed to search Google Maps.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -376,19 +368,19 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                               Account {acc.account}
                             </span>
                           </div>
-                          <span className="text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300">
+                          <span className="text-[12px] font-mono font-semibold text-slate-700 dark:text-slate-300">
                             ${acc.used.toFixed(2)} / ${acc.cap.toFixed(2)} USD
                           </span>
                         </div>
 
                         {renderProgressBar(acc.used, acc.cap)}
 
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+                        <div className="flex items-center justify-between text-[12px] text-slate-500 pt-1">
                           <span>${acc.remaining.toFixed(2)} remaining</span>
                           {acc.reserved > 0 && (
                             <span className="text-amber-600 font-mono">${acc.reserved.toFixed(2)} reserved</span>
                           )}
-                          <span className="text-[10px] text-slate-400">Order #{index + 1}</span>
+                          <span className="text-[11px] text-slate-400">No. {index + 1}</span>
                         </div>
                       </div>
                     );
@@ -399,7 +391,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
               {/* Unattributed Spend Notice if exists */}
               {apifyTotals.unattributed > 0 && (
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-                  <span>Legacy un-attributed ledger spend:</span>
+                  <span>Older spend with no account saved:</span>
                   <strong className="font-mono text-slate-900 dark:text-white">
                     ${apifyTotals.unattributed.toFixed(2)} USD
                   </strong>
@@ -408,7 +400,7 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
               {apifyTotals.inactiveAccountSpend > 0 && (
                 <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex items-center justify-between text-xs text-amber-800 dark:text-amber-300">
                   <span>
-                    Historical spend from inactive Apify accounts (included in total):{' '}
+                    Spent by accounts no longer used (included in the total):{' '}
                     {apifyTotals.inactiveAccounts.map((account) => account.account).join(', ')}
                   </span>
                   <strong className="font-mono">${apifyTotals.inactiveAccountSpend.toFixed(2)} USD</strong>
@@ -424,18 +416,18 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                 <div className="flex items-center gap-2">
                   <Layers className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                   <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-                    Apify Spend Governance Buckets
+                    Apify limits by task
                   </h3>
                 </div>
                 <span className="text-xs text-slate-500">
-                  Activity-based spending ceilings
+                  Each task has its own limit
                 </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 {apifyTotals.buckets.map((b) => {
-                  const label = b.bucket.replace(/_/g, ' ');
-                  const desc = BUCKET_DESCRIPTIONS[b.bucket] || 'Apify worker task pool';
+                  const label = humanize(b.bucket);
+                  const desc = BUCKET_DESCRIPTIONS[b.bucket] || '';
                   return (
                     <div
                       key={b.bucket}
@@ -445,23 +437,23 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                         <span className="font-bold text-xs capitalize text-slate-900 dark:text-white truncate">
                           {label}
                         </span>
-                        <span className="text-[10.5px] font-mono text-slate-600 dark:text-slate-400 shrink-0">
+                        <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400 shrink-0">
                           ${b.used.toFixed(2)} / ${b.cap.toFixed(2)}
                         </span>
                       </div>
 
-                      <p className="text-[10.5px] text-slate-500 leading-tight">
+                      <p className="text-[11px] text-slate-500 leading-tight">
                         {desc}
                       </p>
 
                       {renderProgressBar(b.used, b.cap)}
 
-                      <div className="flex items-center justify-between text-[10.5px] text-slate-500 pt-0.5">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
                         <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                           ${b.remaining.toFixed(2)} left
                         </span>
                         {b.reserved > 0 && (
-                          <span className="text-amber-600 font-mono">${b.reserved.toFixed(2)} res</span>
+                          <span className="text-amber-600 font-mono">${b.reserved.toFixed(2)} set aside</span>
                         )}
                       </div>
                     </div>
@@ -478,24 +470,24 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                 <div className="flex items-center gap-2">
                   <Zap className="h-4 w-4 text-amber-600 dark:text-amber-400" />
                   <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-                    Configured Search &amp; AI Provider Credits
+                    Other services
                   </h3>
                 </div>
                 <span className="text-xs text-slate-500">
-                  {externalProviders.length} active service{externalProviders.length === 1 ? '' : 's'}
+                  {externalProviders.length} service{externalProviders.length === 1 ? '' : 's'}
                 </span>
               </div>
 
               {externalProviders.length === 0 ? (
                 <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
-                  No secondary search APIs (Tavily, Firecrawl, SerpAPI) configured. Built-in Apify sourcing and Google PageSpeed Insights free tiers will be utilized.
+                  No other services are connected. Searches still work without them.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {externalProviders.map((p) => {
                     const info = PROVIDER_LABELS[p.provider] || {
-                      label: p.provider,
-                      description: 'External metered API service',
+                      label: humanize(p.provider),
+                      description: '',
                     };
                     return (
                       <div
@@ -509,18 +501,18 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                               {info.label}
                             </span>
                           </div>
-                          <span className="text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300 shrink-0">
+                          <span className="text-[12px] font-mono font-semibold text-slate-700 dark:text-slate-300 shrink-0">
                             {p.used} / {p.cap} credits
                           </span>
                         </div>
 
-                        <p className="text-[10.5px] text-slate-500 leading-tight">
+                        <p className="text-[11px] text-slate-500 leading-tight">
                           {info.description}
                         </p>
 
                         {renderProgressBar(p.used, p.cap)}
 
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+                        <div className="flex items-center justify-between text-[12px] text-slate-500 pt-0.5">
                           <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                             {p.remaining} remaining
                           </span>
@@ -537,13 +529,9 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
           )}
 
           {/* Footer note */}
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[12px] text-slate-400">
             <span>
-              Last updated: {updatedAt ? new Date(updatedAt).toLocaleTimeString() : 'Just now'} · All caps reset automatically at the beginning of each calendar month.
-            </span>
-            <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Automated Overrun Protection Active
+              Last updated: {updatedAt ? new Date(updatedAt).toLocaleTimeString() : 'not yet'} · Limits reset on the first day of each month.
             </span>
           </div>
         </div>

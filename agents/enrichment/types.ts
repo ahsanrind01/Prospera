@@ -3,18 +3,20 @@ import {
   EnrichmentFeatureDetections,
   ContactDiscoveryEvidence,
   JsonLdBusinessData,
-  BestContactRoute,
   InquiryPathAudit,
   FormEndpoint,
   EmbeddedFormWidget,
+  SiteTool,
+  SoftwareClues,
+  UnreadReason,
 } from '../../src/types';
 
 export interface ScrapedSignals {
   hasWebsite: boolean;
   websiteExistenceStatus: WebsiteExistenceStatus;
   sslStatus: 'https' | 'https_invalid_certificate' | 'http_only' | 'none' | 'unknown';
-  sslVerified?: boolean;
   fetchSucceeded: boolean;
+  unreadReason?: UnreadReason;
   statusCode?: number;
   mobileOptimizedHint: boolean;
   mobileDetectionStatus?: 'responsive' | 'not_detected' | 'uncertain';
@@ -26,7 +28,6 @@ export interface ScrapedSignals {
   detectedSocials: string[];
   detectedSocialUrls?: string[];
   detectedEmail: string | null;
-  emailEvidence?: string[];
   contactDiscovery?: {
     emails: ContactDiscoveryEvidence[];
     phones: ContactDiscoveryEvidence[];
@@ -40,7 +41,7 @@ export interface ScrapedSignals {
   };
   serviceOfferings?: string[];
   jsonLdData?: JsonLdBusinessData | null;
-  bestContactRoute?: BestContactRoute;
+  softwareClues?: SoftwareClues;
   rawTextSample: string;
   heuristicFlags: string[];
   features: EnrichmentFeatureDetections;
@@ -51,21 +52,27 @@ export interface ScrapedSignals {
     hasCanonical: boolean;
     hasSchemaOrg: boolean;
   };
+  /** Tools the site loads: booking, chat, call tracking, text-back and so on. */
+  siteTools?: SiteTool[];
+  adTags?: { googleAds: boolean; metaPixel: boolean; tiktokPixel: boolean };
+  /** Name of the owner, only when the site or its business data says who it is. */
+  ownerName?: string | null;
+  /** The site promises 24/7 or emergency service. */
+  promisesEmergencyService?: boolean;
+  /** House numbers and streets on the site, to compare with the listing. */
+  streets?: string[];
+  /** The British company number printed on the site. */
+  companyNumber?: string | null;
   detectedAdSpend: boolean;
   detectedEcommercePlatform: string | null;
   hiringSignal: boolean;
-  socialPlatformCount: number;
-  linkHubWebsite?: string | null;
-  pageCount?: number;
-  pageTypes?: string[];
-  internalLinkCount?: number;
+  /** Every page that was read. */
+  pages?: Array<{ url: string; kind: string; words: number }>;
   accessibilityScore?: number;
   accessibilityDeficiencies?: string[];
   promptInjectionDetected?: boolean;
-  securityWarnings?: string[];
   contentLanguage?: 'english' | 'mixed' | 'non_english_or_unknown';
   featureDetectionConfidence?: number;
-  featureDetectionWarning?: string;
   performanceTiming?: {
     responseMs: number;
     domContentLoadedMs: number;
@@ -83,6 +90,10 @@ export interface ScrapedSignals {
 export interface HeadlessBrowserResult {
   html: string;
   finalUrl: string;
+  /** HTTP status of the page itself. */
+  status?: number;
+  /** Every address the page asked for: scripts, tags and widgets. */
+  requestedUrls?: string[];
   tlsError?: boolean;
   performanceTiming?: ScrapedSignals['performanceTiming'];
 }

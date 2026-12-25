@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+/** Reading a website, the reviews and an address takes longer than a normal request. */
+export const LEAD_WORK_TIMEOUT_MS = 180_000;
+
+/** Sent to the window when the server wants the password again. */
+export const LOGIN_NEEDED = 'prospera:login-needed';
+
 export class ApiError extends Error {
   status: number;
   payload: unknown;
@@ -138,15 +144,16 @@ export function combineSignals(
   };
 }
 
-const jsonObject = z.object({}).passthrough();
-const defaultResponse = z.union([jsonObject, z.array(jsonObject)]);
+// Default contract when a caller passes no schema: any JSON object or array.
+// List endpoints (clients, conversations, pending messages...) return arrays.
+const jsonPayload = z.union([z.object({}).passthrough(), z.array(z.any())]);
 
 export async function requestJson<T>(
   input: RequestInfo | URL,
   init?: RequestOptions,
   fallbackSchema?: z.ZodType<T>
 ): Promise<T> {
-  const schema = init?.schema || fallbackSchema || (defaultResponse as unknown as z.ZodType<T>);
+  const schema = init?.schema || fallbackSchema || (jsonPayload as unknown as z.ZodType<T>);
   const timeoutMs = init?.timeoutMs ?? 30000;
   const requestId = init?.requestId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -219,11 +226,14 @@ export async function requestJson<T>(
       message = payload;
     }
 
-    if (response.status === 401) message = 'Authentication required. Please sign in or provide credentials.';
-    if (response.status === 403) message = 'Access denied. You do not have permission for this action.';
-    if (response.status === 404 && !payload) message = 'Resource not found or session expired.';
-    if (response.status === 409) message = (payload as any)?.error || 'Conflict: This lead has been modified by another operator. Please refresh.';
+    // The server says why it refuses, for example that a business is on the do-not-contact list.
+    if (!(payload as any)?.error) {
+      if (response.status === 401 || response.status === 403) message = 'The server does not allow this.';
+      if (response.status === 404 && !payload) message = 'This does not exist any more. Please refresh.';
+      if (response.status === 409) message = 'This lead has changed in the meantime. Please refresh.';
+    }
 
+    if (code === 'LOGIN_REQUIRED') window.dispatchEvent(new Event(LOGIN_NEEDED));
     throw new ApiError(message, { status: response.status, payload, code, requestId: serverRequestId });
   }
 
@@ -271,8 +281,7 @@ export const runListEnvelopeSchema = z.object({
 
 export const runListSchema = z.array(runSchema).or(runListEnvelopeSchema).or(z.object({ runs: z.array(runSchema) }).passthrough());
 export const traceEventsSchema = z.array(z.object({ id: z.string() }).passthrough());
-export const authSessionSchema = z.object({ authenticated: z.boolean() }).passthrough();
-export const benchmarkResultSchema = z.object({}).passthrough();
+export const authSessionSchema = z.object({ loggedIn: z.boolean() });
 
 export const leadSchema = z.object({
   id: z.string(),
@@ -287,16 +296,8 @@ export const leadSchema = z.object({
   tier: z.string().nullable().optional(),
 }).passthrough();
 
-export const leadListEnvelopeSchema = z.object({
-  items: z.array(leadSchema),
-  total: z.number().optional(),
-  page: z.number().optional(),
-  pageSize: z.number().optional(),
-  hasMore: z.boolean().optional(),
-}).passthrough();
-
-export const leadListSchema = z.array(leadSchema).or(leadListEnvelopeSchema);
-export const runDetailsSchema = z.object({ run: runSchema, leads: z.array(leadSchema), events: z.array(z.object({ id: z.string() }).passthrough()) }).passthrough();
+/** The leads that changed since the last question, the number of all leads, and what to ask for next time. */
+export const leadNewsSchema = z.object({ items: z.array(leadSchema), total: z.number(), next: z.string() });
 
 export const truthClaimSchema = z.object({
   id: z.string(),
@@ -330,11 +331,6 @@ export const configStatusSchema = z.object({
   services: z.record(z.string(), z.any()).optional(),
   qualityPolicy: z.object({
     outreachCooldownDays: z.number().optional(),
-    routeStalenessDays: z.number().optional(),
-    visualAuditEnabled: z.boolean().optional(),
-    visualAuditMaxPerRun: z.number().optional(),
-    initialReviewEnabled: z.boolean().optional(),
-    productionSendingEnabled: z.boolean().optional(),
   }).passthrough().optional(),
 }).passthrough();
 
@@ -352,20 +348,20 @@ export const providerHealthSchema = z.object({
   providers: z.record(z.string(), z.any()).optional(),
 }).passthrough();
 
-export const outcomeCalibrationSchema = z.object({
-  sampleSize: z.number().optional(),
-  labeledOutcomes: z.number().optional(),
-  recommendedThreshold: z.number().nullable().optional(),
-  calibratedAt: z.string().optional(),
-  weights: z.record(z.string(), z.number()).optional(),
-  metrics: z.record(z.string(), z.any()).optional(),
-}).passthrough();
-
 export const temporalMonitorStatusSchema = z.object({
-  running: z.boolean().optional(),
-  lastRunAt: z.string().nullable().optional(),
-  result: z.any().optional(),
-}).passthrough();
+  running: z.boolean(),
+  startedAt: z.string().nullable(),
+  completedAt: z.string().nullable(),
+  result: z.object({
+    checked: z.number(),
+    stillDue: z.number(),
+    newReviews: z.number(),
+    changes: z.number(),
+    errors: z.array(z.string()),
+    leads: z.array(z.object({ leadId: z.string(), name: z.string() })),
+  }).nullable(),
+  error: z.string().nullable(),
+});
 
 export const salesMetricsSchema = z.object({
   totalLeads: z.number(),
@@ -395,13 +391,6 @@ export const rejectionFeedbackSchema = z.object({
   }).passthrough().nullable().optional(),
 }).passthrough();
 
-export const securityPostureSchema = z.object({
-  controls: z.array(z.object({
-    control: z.string(),
-    status: z.string(),
-  }).passthrough()).optional(),
-}).passthrough();
-
 export const humanReviewRecordSchema = z.object({
   id: z.string(),
   leadId: z.string().optional(),
@@ -411,24 +400,6 @@ export const humanReviewRecordSchema = z.object({
   completedAt: z.string().nullable().optional(),
   action: z.string().optional(),
   status: z.string().optional(),
-}).passthrough();
-
-export const visualScreenshotMetaSchema = z.object({
-  leadId: z.string(),
-  viewport: z.enum(['desktop', 'mobile']),
-  screenshotId: z.string().optional(),
-  pageUrl: z.string().optional(),
-  filePath: z.string().optional(),
-  screenshotPath: z.string().optional(),
-  capturedAt: z.string().optional(),
-  sha256Hash: z.string().optional(),
-  fileSizeBytes: z.number().optional(),
-  dimensions: z.object({
-    width: z.number(),
-    height: z.number(),
-  }).optional(),
-  storageBackend: z.string().optional(),
-  visualAuditVersion: z.string().optional(),
 }).passthrough();
 
 export const outreachControlSchema = z.object({

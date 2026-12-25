@@ -1,371 +1,169 @@
 import { randomUUID } from 'node:crypto';
-import { db } from '../server/db/database';
 import { logger } from '../lib/core/logger';
-import {
-  LeadRecord,
-  LeadStatus,
-  OrchestratorRunRequest,
-  RawLeadData,
-  RunRecord,
-} from '../src/types';
-import { activeExecutingRunIds, emitTrace, flushTraceWrites } from './telemetryEvents';
-import { discoverAndQualifyCandidates } from './candidateDiscovery';
-import { reviewableEmail } from '../src/lib/emailEvidence';
-import { processCandidateWork, LeadProcessingState } from './leadProcessor';
 import { DEFAULT_MODE } from '../lib/leadEngine/leadGenModes';
-import { recordCellRun } from '../lib/leadEngine/cellScheduler';
+import { db } from '../server/db/database';
+import type { LeadRecord, LeadStatus, OrchestratorRunRequest, RunRecord } from '../src/types';
+import { openCell } from './foundBusinesses';
+import { processLead, withBusiness, type LeadResult } from './leadProcessor';
+import { activeExecutingRunIds, emitTrace, flushTraceWrites } from './telemetryEvents';
 
-/**
- * Executes a full multi-agent orchestration run.
- */
+/** More good leads than this in one run would use up the free reviews of a month. */
+export const MOST_LEADS = 50;
+const DEFAULT_LEADS = 10;
+
+type RunCounts = Record<'contactReadyCount' | 'manualReadyCount' | 'researchOnlyCount' | 'heldCount' | 'avoidedCount' | 'failedCount', number>;
+
+const COUNTED_AS: Record<LeadResult, keyof RunCounts> = {
+  email_ready: 'contactReadyCount', by_hand: 'manualReadyCount', question: 'researchOnlyCount',
+  later: 'heldCount', rejected: 'avoidedCount', failed: 'failedCount',
+};
+/** Where the work on a lead can end. A restart leaves these leads alone. */
+const RESULT_OF: Partial<Record<LeadStatus, LeadResult>> = {
+  awaiting_approval: 'email_ready', approved: 'email_ready', sent: 'email_ready', qualified_no_contact: 'by_hand', contacted: 'by_hand',
+  verification_required: 'question', nurture: 'later', rejected: 'rejected', failed: 'failed',
+};
+
+/** Starts a search and answers at once. The work goes on in the background. */
 export async function runOrchestration(request: OrchestratorRunRequest): Promise<RunRecord> {
-  const runId = `run_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-  const limit = Math.min(Math.max(request.limit || 4, 1), 10);
-  const processAll = limit >= 10;
-
-  const runRecord: RunRecord = {
-    id: runId,
-    category: request.category,
-    city: request.city,
-    country: request.country,
-    mode: request.mode || DEFAULT_MODE,
-    minQualifyingScore: request.minQualifyingScore,
-    researchOnly: request.researchOnly,
-    limit,
-    processAll,
-    status: 'running',
-    totalLeadsFound: 0,
-    leadsProcessed: 0,
-    disagreementsCount: 0,
-    startedAt: new Date().toISOString(),
+  const limit = Math.min(Math.max(request.limit || DEFAULT_LEADS, 1), MOST_LEADS);
+  const run: RunRecord = {
+    id: `run_${Date.now()}_${randomUUID().slice(0, 4)}`,
+    category: request.category, city: request.city, country: request.country, mode: DEFAULT_MODE,
+    limit, minQualifyingScore: request.minQualifyingScore ?? null, status: 'running', totalLeadsFound: 0, leadsProcessed: 0, startedAt: new Date().toISOString(),
   };
+  await db.createRun(run);
 
-  await db.createRun(runRecord);
-
-  // `run_requests.run_id` is a foreign key to `runs.id`, so the run must
-  // exist before the idempotency claim is inserted. If another request with
-  // the same key won the race, discard this unstarted provisional run and
-  // return the already-accepted run.
+  // The claim refers to the run, so the run must exist first. When another
+  // request with the same key was faster, this run is dropped again.
   if (request.idempotencyKey) {
-    const claim = await db.claimRunRequest(request.idempotencyKey, runId);
+    const claim = await db.claimRunRequest(request.idempotencyKey, run.id);
     if (!claim.claimed) {
       const existing = await db.getRun(claim.runId);
-      await db.deleteRun(runId);
+      await db.deleteRun(run.id);
       if (existing) return existing;
       throw new Error('Run idempotency record points to a missing run');
     }
   }
 
   emitTrace({
-    runId,
-    agent: 'finder',
-    status: 'started',
-    message: `Initiating multi-agent lead generation for "${request.category}" in "${request.city}" (${processAll ? 'All usable leads mode' : `Target: ${limit} leads`})`,
-    data: { category: request.category, city: request.city, limit, processAll },
+    runId: run.id, agent: 'finder', status: 'started',
+    message: `Looking for ${limit} good ${limit === 1 ? 'lead' : 'leads'}: "${request.category}" in "${request.city}".`,
+    data: { category: request.category, city: request.city, limit },
   });
-
-  executeRunPipeline(runRecord, request).catch(async (err) => {
-    logger.error({ err: err.message, stack: err.stack, runId }, 'Fatal run error in orchestrator');
-    await db.updateRun(runId, {
-      status: 'failed',
-      error: err.message || 'Pipeline execution failed',
-      completedAt: new Date().toISOString(),
-    });
-    emitTrace({
-      runId,
-      agent: 'finder',
-      status: 'failed',
-      message: `Fatal error in orchestrator: ${err.message || err}`,
-    });
-  });
-
-  return runRecord;
+  void executeRun(run, request);
+  return run;
 }
 
-/**
- * Recovers runs left in `running` state after a process restart. Only leads
- * that have not reached a terminal/human-gate state are resumed, and their
- * existing database IDs are reused so recovery cannot create duplicates.
- */
+/** Continues the searches that a restart of the app cut off. */
 export async function resumeInterruptedRuns(): Promise<void> {
-  const runs = await db.listRuns();
-  const terminalStatuses = new Set<LeadStatus>([
-    'awaiting_approval',
-    'qualified_no_contact',
-    'verification_required',
-    'approved',
-    'sent',
-    'contacted',
-    'replied',
-    'interested',
-    'not_interested',
-    'meeting_booked',
-    'proposal_sent',
-    'won',
-    'lost',
-    'nurture',
-    'rejected',
-  ]);
-
-  for (const run of runs) {
+  for (const run of await db.listRuns()) {
     if (run.status !== 'running' || !(await db.isRunLeaseExpired(run.id))) continue;
-
-    const leads = await db.listLeads(run.id);
-    const resumableLeads = leads.filter((lead) => !terminalStatuses.has(lead.status));
-    if (leads.length === 0) {
-      logger.warn({ runId: run.id }, '[Orchestrator] Resuming interrupted run from discovery because no lead checkpoint was persisted');
-      try {
-        await executeRunPipeline(run, { category: run.category, city: run.city, country: run.country || '', limit: run.limit, mode: run.mode || DEFAULT_MODE, minQualifyingScore: run.minQualifyingScore, researchOnly: run.researchOnly });
-      } catch (err: any) {
-        await db.updateRun(run.id, {
-          status: 'failed',
-          error: `Resume discovery failed: ${err.message || String(err)}`,
-          completedAt: new Date().toISOString(),
-        });
-      }
-      continue;
-    }
-    if (resumableLeads.length === 0) {
-      await db.updateRun(run.id, {
-        status: 'completed',
-        completedAt: new Date().toISOString(),
-        error: null,
-      });
-      continue;
-    }
-
-    logger.warn({ runId: run.id, resumableCount: resumableLeads.length }, '[Orchestrator] Resuming interrupted run from persisted lead checkpoints');
-    try {
-      await executeRunPipeline(
-        run,
-        { category: run.category, city: run.city, country: run.country || '', limit: run.limit, mode: run.mode || DEFAULT_MODE, minQualifyingScore: run.minQualifyingScore, researchOnly: run.researchOnly },
-        resumableLeads
-      );
-    } catch (err: any) {
-      await db.updateRun(run.id, {
-        status: 'failed',
-        error: `Resume failed: ${err.message || String(err)}`,
-        completedAt: new Date().toISOString(),
-      });
-      logger.error({ runId: run.id, err: err.message }, '[Orchestrator] Interrupted run recovery failed');
-    }
+    logger.warn({ runId: run.id }, 'Continuing a search that was cut off');
+    await executeRun(run, { category: run.category, city: run.city, country: run.country || '', limit: run.limit, minQualifyingScore: run.minQualifyingScore ?? undefined });
   }
 }
 
-/**
- * In-process pipeline executing Finder -> [Enrichment -> Scoring -> Arbiter -> Drafting] sequentially.
- */
-async function executeRunPipeline(run: RunRecord, request: OrchestratorRunRequest, resumeLeads?: LeadRecord[]) {
+async function executeRun(run: RunRecord, request: OrchestratorRunRequest): Promise<void> {
   const runId = run.id;
-  const owner = `worker_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
-  const leaseMinutes = Number(process.env.PIPELINE_RUN_LEASE_MINUTES || 10);
-  const leaseTtlMs = Math.max(1, leaseMinutes) * 60 * 1000;
-  if (!await db.claimRunLease(runId, owner, leaseTtlMs)) {
+  const owner = `worker_${process.pid}_${randomUUID().slice(0, 6)}`;
+  const leaseMs = Math.max(1, Number(process.env.PIPELINE_RUN_LEASE_MINUTES || 10)) * 60_000;
+  if (!await db.claimRunLease(runId, owner, leaseMs)) {
     logger.warn({ runId }, 'Run already claimed by another worker; skipping duplicate execution');
     return;
   }
   activeExecutingRunIds.add(runId);
   let leaseLost = false;
-  const leaseHeartbeat = setInterval(() => {
-    void db.renewRunLease(runId, owner, leaseTtlMs).then((renewed) => {
-      if (!renewed) {
-        leaseLost = true;
-        logger.error({ runId, owner }, 'Run lease renewal failed; stopping pipeline before another worker can recover it');
-      }
-    }).catch((err: any) => {
-      leaseLost = true;
-      logger.error({ runId, owner, err: err.message }, 'Run lease heartbeat errored');
-    });
-  }, Math.max(1000, Math.floor(leaseTtlMs / 3)));
-  leaseHeartbeat.unref?.();
-
+  const heartbeat = setInterval(() => {
+    void db.renewRunLease(runId, owner, leaseMs).catch(() => false).then((renewed) => { leaseLost ||= !renewed; });
+  }, Math.floor(leaseMs / 3));
+  heartbeat.unref?.();
   const ensureActive = async () => {
-    if (leaseLost) throw new Error('Run lease was lost; pipeline stopped to prevent concurrent recovery');
+    if (leaseLost) throw new Error('Another worker took over this search.');
     if (await db.isRunCancelled(runId)) throw new Error('Run cancelled by operator');
   };
 
   try {
     await ensureActive();
-
-    const discovery = await discoverAndQualifyCandidates(run, request, ensureActive, resumeLeads);
-    if (!discovery) return;
-
-    const {
-      freshCandidates,
-      skippedCount,
-      uncertainDuplicateCount,
-      finderResult,
-      cohortBenchmark,
-    } = discovery;
-
-    const isResume = Boolean(resumeLeads && resumeLeads.length > 0);
-    const resumableByPlaceId = new Map(
-      (resumeLeads || []).map((lead) => [lead.placeId || lead.raw.placeId, lead])
-    );
-    const cooldownDays = Math.max(1, Number(process.env.LEAD_RECONTACT_COOLDOWN_DAYS || 90));
-    const cooldownSince = new Date(Date.now() - cooldownDays * 86400000).toISOString();
-
-    const state: LeadProcessingState = {
-      contactReadyCount: 0,
-      manualReadyCount: 0,
-      leadsProcessed: 0,
-      disagreementsCount: 0,
-      manualAssetCount: 0,
-      avoidedCount: 0,
-      heldCount: 0,
-      researchOnlyCount: 0,
-      failedCount: 0,
-    };
-
-    const processAllCandidates = Boolean(run.processAll || run.limit >= 10);
-    const targetQualified = processAllCandidates ? Number.POSITIVE_INFINITY : run.limit;
-    const requestedFloor =
-      typeof request.minQualifyingScore === 'number' && Number.isFinite(request.minQualifyingScore)
-        ? Math.min(100, Math.max(0, request.minQualifyingScore))
-        : undefined;
-
-    const configuredLeadConcurrency = Number(process.env.PIPELINE_LEAD_CONCURRENCY || 3);
-    const requestedLeadConcurrency = Math.min(10, Math.max(1, Number.isFinite(configuredLeadConcurrency) ? Math.floor(configuredLeadConcurrency) : 3));
-    const leadConcurrency = requestedLeadConcurrency;
-
-    if (leadConcurrency > 1) {
-      emitTrace({ runId, agent: 'human_gate', status: 'info', message: `Lead worker pool enabled with concurrency ${leadConcurrency}; provider rate and budget guards remain shared.` });
-    }
-
-    let nextCandidateIndex = 0;
-
-    const processCandidate = async (raw: RawLeadData, candidateIndex: number) => {
-      const claimOwner = `${runId}:${randomUUID()}`;
-      const claimed = await db.claimLeadStage(raw.placeId || raw.name, 'full_pipeline', claimOwner, leaseTtlMs);
-      if (!claimed) {
-        state.heldCount++;
-        emitTrace({
-          runId,
-          leadName: raw.name,
-          agent: 'human_gate',
-          status: 'info',
-          message: `Skipped "${raw.name}" because another worker owns its pipeline stage claim.`,
-          data: { stage: 'full_pipeline', claimConflict: true },
-        });
-        return;
-      }
-      try {
-        await processCandidateWork(
-          raw,
-          candidateIndex,
-          run,
-          request,
-          ensureActive,
-          freshCandidates,
-          targetQualified,
-          processAllCandidates,
-          requestedFloor,
-          cooldownSince,
-          resumableByPlaceId,
-          isResume,
-          cohortBenchmark,
-          state
-        );
-      } finally {
-        await db.releaseLeadStage(raw.placeId || raw.name, 'full_pipeline', claimOwner);
-      }
-    };
-
-    const worker = async () => {
-      while (true) {
-        const candidateIndex = nextCandidateIndex++;
-        if (candidateIndex >= freshCandidates.length) return;
-        await processCandidate(freshCandidates[candidateIndex], candidateIndex);
-      }
-    };
-
-    await Promise.all(Array.from({ length: leadConcurrency }, () => worker()));
-
-    const saved = await db.listLeads(runId);
-    state.contactReadyCount = saved.filter(l => l.status === 'awaiting_approval' && reviewableEmail(l)).length;
-    state.manualReadyCount = saved.filter(l => l.manualOutreachAsset && !l.draft).length;
-    state.researchOnlyCount = saved.filter(l => ['verification_required', 'qualified_no_contact', 'nurture'].includes(l.status) && !l.manualOutreachAsset).length;
-    state.leadsProcessed = saved.length;
-    const usableCount = run.researchOnly ? saved.filter(l => l.enrichment).length : state.contactReadyCount;
-    const degraded = usableCount === 0 && (freshCandidates.length > 0 || state.heldCount + state.researchOnlyCount + state.avoidedCount + state.failedCount > 0);
-    await db.updateRun(runId, {
-      status: degraded ? 'completed_degraded' : 'completed',
-      leadsProcessed: state.leadsProcessed,
-      disagreementsCount: state.disagreementsCount,
-      duplicatesSkipped: skippedCount,
-      uncertainDuplicates: uncertainDuplicateCount,
-      contactReadyCount: state.contactReadyCount,
-      manualReadyCount: state.manualReadyCount,
-      researchOnlyCount: state.researchOnlyCount,
-      heldCount: state.heldCount,
-      avoidedCount: state.avoidedCount,
-      failedCount: state.failedCount,
-      providerFailureCount: finderResult.failures?.length || 0,
-      completedAt: new Date().toISOString(),
-    });
-
-    try {
-      await recordCellRun(
-        request.category,
-        isResume ? 0 : freshCandidates.length,
-        0,
-        request.city,
-        request.country
-      );
-    } catch (cellErr: any) {
-      logger.warn({ err: cellErr?.message }, 'Failed to record discovery cell stats');
-    }
-
-    emitTrace({
-      runId,
-      agent: 'human_gate',
-      status: 'completed',
-      message: `Reviewed ${saved.length} businesses. ${state.contactReadyCount} email drafts ready for review, ${state.manualReadyCount} manual tasks, ${state.researchOnlyCount} research holds, ${state.failedCount} failures.`,
-      data: {
-        leadsProcessed: state.leadsProcessed,
-        disagreementsCount: state.disagreementsCount,
-        usableCount,
-        contactReadyCount: state.contactReadyCount,
-        manualReadyCount: state.manualReadyCount,
-        researchOnlyCount: state.researchOnlyCount,
-        heldCount: state.heldCount,
-        avoidedCount: state.avoidedCount,
-        failedCount: state.failedCount,
-        manualAssetCount: state.manualAssetCount,
-        targetQualified: processAllCandidates ? null : targetQualified,
-        processAll: processAllCandidates,
-        skippedCount,
-        poolSize: freshCandidates.length,
-      },
-    });
-  } catch (err: any) {
-    const cancelled = await db.isRunCancelled(runId);
-    if (cancelled || /run cancelled by operator/i.test(err.message || '')) {
-      logger.info({ runId, err: err.message }, 'Pipeline stopped after operator cancellation');
-      emitTrace({
-        runId,
-        agent: 'human_gate',
-        status: 'info',
-        message: 'Pipeline stopped after operator cancellation; no further agent stages will run.',
-      });
+    await findLeads(run, request, ensureActive);
+  } catch (error: any) {
+    if (await db.isRunCancelled(runId)) {
+      emitTrace({ runId, agent: 'human_gate', status: 'info', message: 'You stopped this search. Leads that were already saved stay.' });
     } else {
-      logger.error({ err: err.message, runId }, 'Pipeline encountered unrecoverable error');
-      await db.updateRun(runId, {
-        status: 'failed',
-        error: err.message,
-        completedAt: new Date().toISOString(),
-      });
-      emitTrace({
-        runId,
-        agent: 'human_gate',
-        status: 'failed',
-        message: `Pipeline encountered unrecoverable error: ${err.message}`,
-      });
+      logger.error({ err: error?.message, stack: error?.stack, runId }, 'The search failed');
+      await db.updateRun(runId, { status: 'failed', error: error?.message || 'The search failed', completedAt: new Date().toISOString() });
+      emitTrace({ runId, agent: 'human_gate', status: 'failed', message: `The search stopped because of an error: ${error?.message || error}` });
     }
   } finally {
-    clearInterval(leaseHeartbeat);
+    clearInterval(heartbeat);
     await flushTraceWrites();
     activeExecutingRunIds.delete(runId);
     await db.releaseRunLease(runId, owner);
   }
+}
+
+/** Runs the work on all of them, a few at the same time. */
+async function inParallel<T>(items: T[], work: (item: T) => Promise<void>): Promise<void> {
+  const queue = [...items];
+  const worker = async () => {
+    for (let item = queue.shift(); item !== undefined; item = queue.shift()) await work(item);
+  };
+  const atOnce = Math.min(10, Math.max(1, Math.floor(Number(process.env.PIPELINE_LEAD_CONCURRENCY) || 8)), queue.length);
+  await Promise.all(Array.from({ length: atOnce }, worker));
+}
+
+/**
+ * Works through the found businesses in rounds, best first, until there are
+ * enough good leads. About every second one becomes a good lead, so a round is
+ * twice as long as the number that is still missing.
+ */
+async function findLeads(run: RunRecord, request: OrchestratorRunRequest, ensureActive: () => Promise<void>): Promise<void> {
+  const runId = run.id;
+  const counts: RunCounts = { contactReadyCount: 0, manualReadyCount: 0, researchOnlyCount: 0, heldCount: 0, avoidedCount: 0, failedCount: 0 };
+  const cutOff: LeadRecord[] = [];
+  const earlier = await db.listLeads(runId);
+  for (const lead of earlier) {
+    const result = RESULT_OF[lead.status];
+    if (result) counts[COUNTED_AS[result]]++;
+    else cutOff.push(lead);
+  }
+  const count = (result: LeadResult | null) => { if (result) counts[COUNTED_AS[result]]++; };
+  const goodLeads = () => counts.contactReadyCount + counts.manualReadyCount;
+  const context = { runId, minScore: request.minQualifyingScore, ensureActive };
+
+  // Leads that a restart of the app cut off come first.
+  await inParallel(cutOff, async (lead) => {
+    const raw = structuredClone(lead.raw);
+    count(await withBusiness(raw, () => processLead(raw, context, lead)));
+  });
+  let workedOn = earlier.length;
+  const cell = openCell(run, ensureActive);
+  const soFar = () => ({
+    ...counts, leadsProcessed: goodLeads(), totalLeadsFound: workedOn, rawCandidatesDiscovered: Math.max(run.rawCandidatesDiscovered || 0, cell.report.returned),
+    duplicatesSkipped: cell.report.alreadyKnown, providerFailureCount: cell.report.problems.length, isDemoMode: cell.report.examples,
+  });
+  while (goodLeads() < run.limit) {
+    const round = await cell.next(Math.min(12, Math.max(4, (run.limit - goodLeads()) * 2)));
+    if (!round.length) break;
+    await inParallel(round, async (raw) => count(await cell.workOn(raw, () => processLead(raw, context))));
+    workedOn += round.length;
+    await db.updateRun(runId, soFar());
+  }
+
+  const { problems } = cell.report;
+  // Nothing was looked at because no source answered: that is no finished search.
+  if (!workedOn && problems.length && !cell.report.returned) throw new Error(`${problems.join('. ')}.`);
+  await db.updateRun(runId, { ...soFar(), status: problems.length ? 'completed_degraded' : 'completed', error: problems.length ? problems.join('. ') : null, completedAt: new Date().toISOString() });
+  const waiting = await cell.waiting();
+  emitTrace({ runId, agent: 'human_gate', status: 'completed', message: runSummary(run, counts, waiting), data: { ...counts, goodLeads: goodLeads(), workedOn, waiting, problems } });
+}
+
+function runSummary({ limit, category, city }: RunRecord, counts: RunCounts, waiting: number): string {
+  const parts = ([
+    [counts.contactReadyCount, 'with an email for you to approve'], [counts.manualReadyCount, 'to contact by hand'], [counts.researchOnlyCount, 'with a question for you'],
+    [counts.heldCount, 'kept for later'], [counts.avoidedCount, 'rejected'], [counts.failedCount, 'not finished because of an error'],
+  ] as const).filter(([count]) => count > 0).map(([count, words]) => `${count} ${words}`);
+  const good = counts.contactReadyCount + counts.manualReadyCount;
+  const next = waiting ? ` ${waiting} more ${waiting === 1 ? 'business is' : 'businesses are'} kept, and the next search for "${category}" in "${city}" starts with them.`
+    : good < limit ? ' Nobody is left there. Try another city or another trade.' : '';
+  return `Search finished. Leads: ${parts.join(', ') || 'none'}.${good < limit ? ` You asked for ${limit}, and this search gave ${good}.` : ''}${next}`;
 }

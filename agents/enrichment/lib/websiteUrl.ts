@@ -1,97 +1,86 @@
-const NON_OWNED_HOSTS = [
-  'facebook.com', 'instagram.com', 'linkedin.com', 'tiktok.com', 'youtube.com', 'twitter.com', 'x.com',
-  'linktr.ee', 'beacons.ai', 'solo.to', 'taplink.cc', 'bio.link', 'linkin.bio',
-  'yelp.com', 'yellowpages.com', 'tripadvisor.com', 'angi.com', 'houzz.com', 'thumbtack.com',
-  'google.com', 'g.page', 'business.site', 'wixsite.com', 'sites.google.com', 'godaddysites.com',
-  'weebly.com', 'mapquest.com', 'foursquare.com', 'bbb.org', 'chamberofcommerce.com',
-];
-
-const TRACKING_QUERY_PARAMS = new Set([
-  'utm_source',
-  'utm_medium',
-  'utm_campaign',
-  'utm_term',
-  'utm_content',
-  'fbclid',
-  'gclid',
-  'gclsrc',
-  'dclid',
-  'msclkid',
-  'twclid',
-  'igshid',
-  'srsltid',
-  'ref',
-  'source',
-  '_ga',
-  '_gl',
-]);
-
-export function isOwnedBusinessWebsite(value: string | null | undefined): boolean {
-  if (!value || !/^https?:\/\//i.test(value)) return false;
-  try {
-    const host = new URL(value).hostname.toLowerCase().replace(/^www\./, '');
-    return !NON_OWNED_HOSTS.some((blocked) => host === blocked || host.endsWith(`.${blocked}`));
-  } catch {
-    return false;
-  }
-}
+import type { SocialPlatform } from '../../../src/types';
+import { toolBehind } from './siteFacts';
 
 /**
- * Canonicalizes a website URL:
- * - Ensures valid https/http protocol
- * - Lowercases hostname and strips leading 'www.'
- * - Removes marketing tracking parameters (utm, fbclid, gclid, etc.)
- * - Strips trailing slashes from root path
- * Returns null if URL is invalid or not an owned business domain.
+ * What a business gives as its "website". Only a page of its own is read as a
+ * website. A social page, a booking page or a directory entry is something
+ * else, and calling it a website would lead to wrong claims in an email.
  */
-export function canonicalizeWebsiteUrl(value: string | null | undefined): string | null {
-  if (!value || typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
+const SOCIAL_SITES = ['facebook.com', 'fb.com', 'fb.me', 'instagram.com', 'linkedin.com', 'tiktok.com', 'youtube.com', 'youtu.be', 'twitter.com', 'x.com', 'threads.net', 'pinterest.com'];
 
+/** One page that only lists the links of a business. */
+const LINK_PAGES = ['linktr.ee', 'beacons.ai', 'taplink.cc', 'taplink.at', 'bio.link', 'solo.to', 'campsite.bio', 'lnk.bio', 'direct.me', 'hoo.be', 'snipfeed.co', 'linkin.bio', 'carrd.co'];
+
+/** Pages that list many businesses. The marketplaces that sell leads are in the tool table of siteFacts.ts. */
+const DIRECTORIES = [
+  'yelp.com', 'yelp.co.uk', 'yellowpages.com', 'yell.com', 'superpages.com', 'citysearch.com', 'manta.com', 'merchantcircle.com', 'local.yahoo.com', 'mapquest.com', 'foursquare.com',
+  'bbb.org', 'chamberofcommerce.com', 'expertise.com', 'threebestrated.com', 'threebestrated.co.uk', 'clutch.co', 'upcity.com', 'trustpilot.com', 'birdeye.com', 'porch.com', 'networx.com', 'buildzoom.com',
+  'nextdoor.com', 'nextdoor.co.uk', 'freeindex.co.uk', 'thomsonlocal.com', 'scoot.co.uk', '192.com', 'cylex.us.com', 'cylex-uk.co.uk', 'cylex-international.com',
+  'tripadvisor.com', 'tripadvisor.co.uk', 'weddingwire.com', 'theknot.com', 'hitched.co.uk', 'healthgrades.com', 'avvo.com', 'findlaw.com', 'justia.com', 'zillow.com', 'realtor.com', 'rightmove.co.uk', 'zoopla.co.uk',
+  'forbes.com', 'usnews.com',
+];
+
+/** The page is the business's own, but the domain belongs to the builder and carries many businesses. */
+const FREE_BUILDERS = [
+  'wixsite.com', 'wixstudio.com', 'sites.google.com', 'godaddysites.com', 'weebly.com', 'square.site', 'wordpress.com', 'blogspot.com', 'webflow.io', 'squarespace.com', 'jimdosite.com', 'jimdofree.com',
+  'yolasite.com', 'webnode.page', 'webnode.com', 'webnode.co.uk', 'mystrikingly.com', 'site123.me', 'ueniweb.com', 'myshopify.com',
+];
+
+/** Google's own pages. Its free "business.site" pages were switched off in 2024. */
+const NO_WEBSITE = ['google.com', 'google.co.uk', 'g.page', 'goo.gl', 'business.site'];
+
+const TRACKING = /^(?:utm_.*|fbclid|gclid|gclsrc|dclid|msclkid|twclid|igshid|srsltid|ref|source|_ga|_gl|y_source)$/i;
+
+const isOn = (host: string, sites: readonly string[]) => sites.some((site) => host === site || host.endsWith(`.${site}`));
+
+function parse(value: string | null | undefined): URL | null {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return null;
   try {
-    const rawUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-    const parsed = new URL(rawUrl);
-
-    // Only allow http and https protocols
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null;
-    }
-
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    if (!host || host.includes(' ') || !host.includes('.')) {
-      return null;
-    }
-
-    // Check if owned business host
-    if (NON_OWNED_HOSTS.some((blocked) => host === blocked || host.endsWith(`.${blocked}`))) {
-      return null;
-    }
-
-    // Strip tracking query parameters
-    const searchParams = new URLSearchParams(parsed.search);
-    const keysToDelete: string[] = [];
-    searchParams.forEach((_, key) => {
-      const lowerKey = key.toLowerCase();
-      if (TRACKING_QUERY_PARAMS.has(lowerKey) || lowerKey.startsWith('utm_')) {
-        keysToDelete.push(key);
-      }
-    });
-    for (const key of keysToDelete) {
-      searchParams.delete(key);
-    }
-
-    let pathname = parsed.pathname;
-    if (pathname === '/' || pathname === '') {
-      pathname = '';
-    } else {
-      pathname = pathname.replace(/\/+$/, '');
-    }
-
-    const search = searchParams.toString();
-    const cleanUrl = `${parsed.protocol}//${host}${pathname}${search ? `?${search}` : ''}`;
-    return cleanUrl;
+    const url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
+    return /^https?:$/.test(url.protocol) && url.hostname.includes('.') ? url : null;
   } catch {
     return null;
   }
+}
+
+/** "smithplumbing.com", without "www.". For comparing only: some sites answer at "www." and nowhere else. */
+export function websiteHost(value: string | null | undefined): string {
+  return parse(value)?.hostname.toLowerCase().replace(/^www\./, '') || '';
+}
+
+export type PageOwner = 'own' | 'free_builder' | 'social' | 'link_page' | 'booking' | 'directory' | 'none';
+
+export function pageOwner(value: string | null | undefined): PageOwner {
+  const url = parse(value);
+  if (!url) return 'none';
+  const host = websiteHost(value);
+  if (isOn(host, FREE_BUILDERS)) return 'free_builder';
+  if (isOn(host, NO_WEBSITE)) return 'none';
+  if (isOn(host, SOCIAL_SITES)) return 'social';
+  if (isOn(host, LINK_PAGES)) return 'link_page';
+  if (isOn(host, DIRECTORIES)) return 'directory';
+  // Without the query: "?via=booksy.com" on the business's own page is no booking page.
+  const tool = toolBehind(`${url.origin}${url.pathname}`, ['booking', 'lead_marketplace']);
+  return tool ? (tool.kind === 'booking' ? 'booking' : 'directory') : 'own';
+}
+
+/** The network behind the address of a social page. */
+export function socialPlatformOf(value: string | null | undefined): SocialPlatform | null {
+  const name = /(?:^|\.)(facebook|instagram|tiktok|youtube|linkedin|twitter|x)\.com$/.exec(websiteHost(value))?.[1];
+  return name === 'twitter' ? 'x' : (name as SocialPlatform | undefined) || null;
+}
+
+export const isLinkHubUrl = (value: string | null | undefined) => pageOwner(value) === 'link_page';
+
+/** A site on a domain of its own, so the domain also says something about email addresses and about who owns it. */
+export const isOwnedBusinessWebsite = (value: string | null | undefined) => pageOwner(value) === 'own';
+
+/** The address to store and to read, without tracking parts. Null when it is not a website of the business. */
+export function canonicalizeWebsiteUrl(value: string | null | undefined): string | null {
+  const url = parse(value);
+  if (!url || !['own', 'free_builder'].includes(pageOwner(value))) return null;
+  for (const key of [...url.searchParams.keys()]) if (TRACKING.test(key)) url.searchParams.delete(key);
+  const query = url.searchParams.toString();
+  return `${url.protocol}//${url.host.toLowerCase()}${url.pathname.replace(/\/+$/, '')}${query ? `?${query}` : ''}`;
 }

@@ -1,24 +1,16 @@
-import { Router } from 'express';
-import { accessGranted, isConfiguredSecret, safeTokenMatch, sessionCookie, runLimiter } from '../middleware/auth';
+import { Router, Request, Response } from 'express';
+import { appPassword, isLoggedIn, isPassword, loginLimiter, sessionCookie } from '../middleware/auth';
 
 export const authRouter = Router();
 
-authRouter.post('/session', runLimiter, (req, res) => {
-  const cookies: string[] = [];
-  for (const [name, secret, provided] of [
-    ['prospera_app', process.env.APP_ACCESS_TOKEN, req.body?.appToken],
-    ['prospera_admin', process.env.ADMIN_TOKEN, req.body?.adminToken],
-  ]) {
-    if (!isConfiguredSecret(secret) && process.env.NODE_ENV !== 'production') continue;
-    if (typeof provided !== 'string' || !safeTokenMatch(provided, secret)) {
-      return res.status(401).json({ error: 'Check the configured access tokens.' });
-    }
-    cookies.push(sessionCookie(name, secret!));
-  }
-  if (cookies.length) res.setHeader('Set-Cookie', cookies);
-  return res.json({ authenticated: true });
+authRouter.get('/session', (req: Request, res: Response) => {
+  res.json({ loggedIn: isLoggedIn(req) });
 });
 
-authRouter.get('/session', (req, res) => {
-  res.json({ authenticated: accessGranted(req) && accessGranted(req, true) });
+authRouter.post('/session', loginLimiter, (req: Request, res: Response) => {
+  if (appPassword()) {
+    if (!isPassword(req.body?.password)) return res.status(401).json({ error: 'This is not the right password.', code: 'WRONG_PASSWORD' });
+    res.setHeader('set-cookie', sessionCookie(req.secure || req.header('x-forwarded-proto') === 'https'));
+  }
+  res.json({ loggedIn: true });
 });

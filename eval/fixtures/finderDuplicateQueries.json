@@ -1,4 +1,0 @@
-[
-  { "query": "dentist in Denver, CO", "placeId": "place_123", "name": "Denver Family Dental LLC", "phone": "+1 303-555-0100", "website": "https://denverfamilydental.com" },
-  { "query": "dental clinic in Downtown Denver, CO", "placeId": "place_456", "name": "Denver Family Dental", "phone": "303-555-0100", "website": "http://www.denverfamilydental.com/?utm_source=maps" }
-]

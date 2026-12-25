@@ -12,10 +12,8 @@ export async function testReviewsAndCampaigns() {
     businessName: 'Royal Auto Spa',
     city: 'Karachi',
     category: 'Auto Detailing',
-    channelPlatform: 'meta_whatsapp',
     googleReviewUrl: 'https://g.page/r/royalautospa/review',
-    notificationEmail: 'owner@royalautospa.com',
-  });
+  } as any);
 
   // 1. Test Anti-Gated Review Request Queueing
   const req = await queueReviewRequest({
@@ -23,7 +21,6 @@ export async function testReviewsAndCampaigns() {
     bookingId: 'bkg_test_completed_1',
     customerName: 'Hamza Khan',
     customerPhone: '+923009988776',
-    hoursAfterBooking: 3,
   });
 
   assert.ok(req, 'Review request must be queued');

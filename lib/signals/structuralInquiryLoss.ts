@@ -1,227 +1,123 @@
 import { EnrichmentOutput, HarvestedSignal, RawLeadData } from '../../src/types';
+import { findTrade } from '../leadEngine/trades';
 
 /**
- * Stage 0 — free. Structural "inquiry-loss" pain detection that does NOT depend
- * on a customer having written an angry review.
- *
- * Why this exists: review-derived pain (customer_reported_unreachable, rating
- * drops) is rare because most people who cannot reach a business never leave a
- * review — they call the next one. The pain is real but invisible in the review
- * corpus. These detectors read *how the business is structured to lose an
- * inquiry* directly from data already fetched (Google Places opening hours +
- * category, and the enrichment inquiry-path audit).
- *
- * Framing rule (so drafting survives containsUnsupportedClaim): every signal is
- * a fact about the business's own capture setup, never a claim about results.
- * "You take bookings by phone only and close at 5pm" is a fact; "you lose 30%
- * of calls" is a forbidden claim.
- *
- * Law 2 (not-observed ≠ false) is honored: when the required evidence is absent
- * or the trade is unknown, NO signal is emitted rather than a false negative.
+ * Most people who cannot reach a business never write a review. They call the
+ * next one. These signals read the same problem from how the business is set up:
+ * its trade, its opening hours and the ways to contact it. Each one is a fact
+ * about the business, never a claim about lost money, and nothing is reported
+ * when the facts are not known.
  */
 
-/**
- * Trades where a large share of demand arrives outside 9-5 and the buyer expects
- * to book/enquire online. Conservative and lower-cased substring match on the
- * business category. Extend from measured reply data, not intuition.
- */
-const APPOINTMENT_BOOKING_TRADES = [
-  'salon', 'spa', 'barber', 'nail', 'hair', 'beauty', 'lash', 'brow', 'wax',
-  'tattoo', 'massage', 'clinic', 'dental', 'dentist', 'physio', 'chiropract',
-  'aesthetic', 'medspa', 'med spa', 'wellness', 'therapy', 'counsel',
-  'photographer', 'photography', 'studio', 'fitness', 'pilates', 'yoga',
-  'personal trainer', 'tutor', 'driving school', 'pet groom', 'grooming',
-  'veterinar', 'optician', 'optometr',
-];
-
-/**
- * Trades with heavy evening/weekend demand where being closed then means the
- * inquiry is lost, not deferred. Restaurants/venues/entertainment/urgent trades.
- */
-const EVENING_DEMAND_TRADES = [
-  'restaurant', 'cafe', 'coffee', 'bar', 'pub', 'grill', 'bistro', 'diner',
-  'catering', 'event', 'venue', 'banquet', 'wedding', 'party',
-  'bakery', 'pizzeria', 'takeaway', 'take-out',
-  'entertainment', 'nightclub', 'lounge',
-];
-
-function categoryText(raw: RawLeadData): string {
-  return [raw.category, ...(raw as any).types || [], (raw as any).categoryName]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
+/** Hour (0-23) of the last time in "9 AM to 5 PM" or "09:00-17:00". */
+function closingHour(text: string): number | null {
+  const last = [...text.matchAll(/(\d{1,2})(?::\d{2})?\s*(am|pm|a\.m\.|p\.m\.)?/gi)].pop();
+  if (!last) return null;
+  const hour = Number(last[1]);
+  const half = (last[2] || '').toLowerCase();
+  if (half.startsWith('p') && hour < 12) return hour + 12;
+  if (half.startsWith('a') && hour === 12) return 0;
+  return hour <= 24 ? hour : null;
 }
 
-function matchesAnyTrade(raw: RawLeadData, trades: string[]): boolean {
-  const text = categoryText(raw);
-  return trades.some((trade) => text.includes(trade));
+export interface HoursFacts {
+  /** Closed before 6 pm on nearly every day that it opens. */
+  closesEarly: boolean;
+  closedWeekend: boolean;
+  /** "Monday: 9 AM to 5 PM" */
+  example: string | null;
 }
 
-/**
- * Parses `raw.openingHours` (`{ day, hours }[]` from Apify Google Places) into a
- * conservative read of evening + weekend closure. Returns null when hours are
- * absent or unparseable — never fabricates a closure.
- */
-function analyzeOpeningHours(raw: RawLeadData): { closesEarlyEveryDay: boolean; closedWeekend: boolean; evidence: string[] } | null {
-  const hours = raw.openingHours;
+/** Reads Google's opening hours. Null when they are missing or unreadable. */
+export function readOpeningHours(hours: RawLeadData['openingHours']): HoursFacts | null {
   if (!Array.isArray(hours) || hours.length === 0) return null;
-
-  const evidence: string[] = [];
-  let daysWithParsedClose = 0;
-  let daysClosingBefore1800 = 0;
+  let openDays = 0;
+  let early = 0;
+  let weekendDays = 0;
   let weekendClosed = 0;
-  let weekendDaysSeen = 0;
-
-  const closingHourOf = (text: string): number | null => {
-    // Grabs the LAST time token in a range like "9 AM to 5 PM" / "09:00–17:00".
-    const matches = [...text.matchAll(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/gi)];
-    if (matches.length === 0) return null;
-    const last = matches[matches.length - 1];
-    let hour = Number(last[1]);
-    if (!Number.isFinite(hour)) return null;
-    const meridiem = (last[3] || '').toLowerCase();
-    if (meridiem === 'pm' && hour < 12) hour += 12;
-    if (meridiem === 'am' && hour === 12) hour = 0;
-    return hour;
-  };
-
-  for (const entry of hours) {
-    const day = (entry.day || '').toLowerCase();
-    const text = (entry.hours || '').toLowerCase();
-    const isWeekend = day.includes('sat') || day.includes('sun');
-    if (isWeekend) weekendDaysSeen++;
-
-    if (/closed/.test(text)) {
-      if (isWeekend) weekendClosed++;
+  let example: string | null = null;
+  for (const { day = '', hours: text = '' } of hours) {
+    const weekend = /sat|sun/i.test(day);
+    if (weekend) weekendDays += 1;
+    if (/closed/i.test(text)) {
+      if (weekend) weekendClosed += 1;
       continue;
     }
-    if (/24 hours|open 24/.test(text)) {
-      daysWithParsedClose++;
+    if (/24 hours/i.test(text)) {
+      openDays += 1;
       continue;
     }
-    const close = closingHourOf(text);
+    const close = closingHour(text);
     if (close === null) continue;
-    daysWithParsedClose++;
-    if (close < 18 && close >= 6) {
-      daysClosingBefore1800++;
-      evidence.push(`${entry.day}: closes ${entry.hours}`);
+    openDays += 1;
+    if (close >= 6 && close < 18) {
+      early += 1;
+      example ||= `${day}: ${text}`;
     }
   }
-
-  if (daysWithParsedClose === 0 && weekendDaysSeen === 0) return null;
-
+  if (openDays === 0 && weekendDays === 0) return null;
   return {
-    // Require most parsed weekdays to close before 6pm before we call it a pattern.
-    closesEarlyEveryDay: daysWithParsedClose >= 3 && daysClosingBefore1800 >= daysWithParsedClose - 1 && daysClosingBefore1800 >= 3,
-    closedWeekend: weekendDaysSeen > 0 && weekendClosed >= weekendDaysSeen,
-    evidence: evidence.slice(0, 3),
+    closesEarly: early >= 3 && early >= openDays - 1,
+    closedWeekend: weekendDays > 0 && weekendClosed === weekendDays,
+    example,
   };
 }
 
-/** True when no online booking/scheduling path is observed on an existing site. */
 function hasNoOnlineBooking(enrichment: EnrichmentOutput): boolean {
-  if (enrichment.websiteExistenceStatus !== 'exists') return false;
-  if (enrichment.hasBookingOrPayment === true) return false;
-  if (enrichment.bookingDetectionStatus === 'present') return false;
-  const bookingLinks = enrichment.contactDiscovery?.bookingLinks || [];
-  if (bookingLinks.length > 0) return false;
-  // Only assert the absence when detection actually ran (not 'uncertain').
-  return enrichment.bookingDetectionStatus === 'not_detected';
+  return enrichment.websiteExistenceStatus === 'exists' &&
+    enrichment.bookingDetectionStatus === 'not_detected' &&
+    !enrichment.contactDiscovery?.bookingLinks?.length;
 }
 
-/** True when the only capture channel is a live phone answer. */
-function isPhoneOnlyCapture(raw: RawLeadData, enrichment: EnrichmentOutput): boolean {
-  const hasPhone = Boolean(raw.phone);
-  if (!hasPhone) return false;
-  const forms = enrichment.contactDiscovery?.contactForms || [];
-  const emails = enrichment.contactDiscovery?.emails || [];
-  const bookingLinks = enrichment.contactDiscovery?.bookingLinks || [];
-  const hasDigitalCapture =
-    forms.length > 0 ||
-    emails.length > 0 ||
-    Boolean(enrichment.detectedEmail) ||
-    bookingLinks.length > 0 ||
-    enrichment.hasBookingOrPayment === true ||
-    enrichment.bookingDetectionStatus === 'present';
-  // Require positive evidence that digital capture was looked for and not found.
-  const captureWasInspected =
-    enrichment.websiteExistenceStatus === 'exists' ||
-    enrichment.bookingDetectionStatus === 'not_detected' ||
-    (enrichment.contactDiscovery?.researchedAt != null);
-  return captureWasInspected && !hasDigitalCapture;
+/** The site was read, and a phone number is the only way in. */
+function isPhoneOnly(raw: RawLeadData, enrichment: EnrichmentOutput): boolean {
+  if (!raw.phone || !hasNoOnlineBooking(enrichment)) return false;
+  const contacts = enrichment.contactDiscovery;
+  const form = enrichment.inquiryPathAudit?.formStatus || (contacts?.contactForms?.length ? 'working' : 'missing');
+  return form === 'missing' && !enrichment.detectedEmail && !contacts?.emails?.length && !contacts?.whatsappLinks?.length;
 }
 
-/**
- * Emits structural inquiry-loss pain signals. Pure, deterministic, no I/O.
- */
 export function detectStructuralInquiryLoss(enrichment: EnrichmentOutput, raw: RawLeadData): HarvestedSignal[] {
   const observedAt = new Date().toISOString();
-  const sourceUrl = raw.website || raw.googleMapsUrl || null;
+  const website = raw.website || raw.googleMapsUrl || null;
+  const listing = raw.googleMapsUrl || website;
+  const trade = findTrade(raw.category);
+  const hours = readOpeningHours(raw.openingHours);
+  const closedLater = Boolean(hours && (hours.closesEarly || hours.closedWeekend));
+  const closedText = [hours?.closesEarly && 'closes before 6 pm on most days', hours?.closedWeekend && 'is closed at the weekend'].filter(Boolean).join(' and ');
+  const closed = { closesEarlyEveryDay: hours?.closesEarly, closedWeekend: hours?.closedWeekend, hours: hours?.example };
   const signals: HarvestedSignal[] = [];
 
-  const isAppointmentTrade = matchesAnyTrade(raw, APPOINTMENT_BOOKING_TRADES);
-  const isEveningTrade = matchesAnyTrade(raw, EVENING_DEMAND_TRADES);
-  const noOnlineBooking = hasNoOnlineBooking(enrichment);
-
-  // 1. Appointment/booking trade with no online booking path — every inquiry is
-  //    forced through the phone, which is exactly the capture gap the product fills.
-  if (isAppointmentTrade && noOnlineBooking) {
+  if (trade?.demand === 'appointment' && hasNoOnlineBooking(enrichment)) {
     signals.push({
-      kind: 'pain',
-      type: 'no_online_booking_appointment_trade',
-      strength: 'strong',
-      weight: 40,
-      detail: 'This is an appointment-based business with no online booking or scheduling path detected on the site, so every booking request has to go through the phone.',
-      value: { category: raw.category, bookingDetectionStatus: enrichment.bookingDetectionStatus },
-      source: 'local_html',
-      sourceUrl,
-      observedAt,
-      corroborated: false,
+      kind: 'pain', type: 'no_online_booking_appointment_trade', strength: 'strong', weight: 40,
+      detail: 'Customers need an appointment, but the site has no online booking, so every request has to go through the phone.',
+      value: { trade: trade.name }, source: 'local_html', sourceUrl: website, observedAt, corroborated: false,
     });
   }
 
-  // 2. Closed evenings/weekends in an evening-demand trade — after-hours inquiries
-  //    arrive when no one is there to answer.
-  const hoursRead = analyzeOpeningHours(raw);
-  if (isEveningTrade && hoursRead && (hoursRead.closesEarlyEveryDay || hoursRead.closedWeekend)) {
-    const detailParts: string[] = [];
-    if (hoursRead.closesEarlyEveryDay) detailParts.push('closes before 6pm on most days');
-    if (hoursRead.closedWeekend) detailParts.push('closed on the weekend');
+  // Two sources disagree about the same thing, which makes a precise first sentence for the email.
+  if (enrichment.promisesEmergencyService && closedLater) {
     signals.push({
-      kind: 'pain',
-      type: 'closed_evenings_evening_demand',
-      strength: 'medium',
-      weight: 30,
-      detail: `This business ${detailParts.join(' and ')}, in a category where a lot of demand arrives in the evening and on weekends, so those inquiries land when no one is there to answer.`,
-      value: { category: raw.category, closesEarlyEveryDay: hoursRead.closesEarlyEveryDay, closedWeekend: hoursRead.closedWeekend, evidence: hoursRead.evidence },
-      source: 'apify_maps',
-      sourceUrl: raw.googleMapsUrl || sourceUrl,
-      observedAt,
-      corroborated: false,
+      kind: 'pain', type: 'emergency_promise_closed_hours', strength: 'strong', weight: 40,
+      detail: `The website offers emergency or 24-hour service, but Google shows that the business ${closedText}.`,
+      value: closed, source: 'apify_maps', sourceUrl: listing, observedAt, corroborated: true,
+    });
+  } else if (closedLater && (trade?.demand === 'urgent' || trade?.demand === 'evening')) {
+    signals.push({
+      kind: 'pain', type: 'closed_evenings_evening_demand', strength: 'medium', weight: 30,
+      detail: `The business ${closedText}, but customers of this trade also call in the evening and at weekends.`,
+      value: { trade: trade.name, ...closed },
+      source: 'apify_maps', sourceUrl: listing, observedAt, corroborated: false,
     });
   }
 
-  // 3. Phone-only capture — no form, no email, no booking. The only way to reach
-  //    them is a live human answering, so anything missed is simply gone.
-  if (isPhoneOnlyCapture(raw, enrichment)) {
+  if (isPhoneOnly(raw, enrichment)) {
     signals.push({
-      kind: 'pain',
-      type: 'phone_only_no_digital_capture',
-      strength: 'medium',
-      weight: 25,
-      detail: 'The only inquiry path found is a phone number — no contact form, booking link, or published email was detected — so a missed call has no fallback capture.',
-      value: {
-        hasPhone: Boolean(raw.phone),
-        contactForms: (enrichment.contactDiscovery?.contactForms || []).length,
-        bookingLinks: (enrichment.contactDiscovery?.bookingLinks || []).length,
-        hasEmail: Boolean(enrichment.detectedEmail),
-      },
-      source: 'local_html',
-      sourceUrl,
-      observedAt,
-      corroborated: false,
+      kind: 'pain', type: 'phone_only_no_digital_capture', strength: 'medium', weight: 25,
+      detail: 'The phone is the only way to reach the business. The site has no form, no booking and no email address, so a missed call leaves nothing behind.',
+      value: { hasPhone: true }, source: 'local_html', sourceUrl: website, observedAt, corroborated: false,
     });
   }
-
   return signals;
 }

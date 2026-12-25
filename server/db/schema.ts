@@ -2,9 +2,7 @@ import { pgTable, text, integer, real, boolean, jsonb, index, uniqueIndex, vecto
 import {
   RawLeadData,
   EnrichmentOutput,
-  BuyerIntelligenceOutput,
   ScoringOutput,
-  ArbiterOutput,
   DraftingOutput,
   ManualOutreachAsset,
   OutreachBundle,
@@ -17,9 +15,8 @@ import {
   SalesOutcome,
   AgentRole,
   TraceEventStatus,
-  LeadTruthClaim,
   VisualAuditOutput,
-  YieldBand,
+  DiscoveryCell,
   LeadGenMode,
   SignalHarvestOutput,
   OfferAssessment,
@@ -29,10 +26,6 @@ import {
   PainSignalType,
   ChangeSignalType,
   SignalStrength,
-  OfferVerdict,
-  OfferTier,
-  ProofAssetSpec,
-  GateResult,
   ClientStatus,
   AgentMode,
   ChannelPlatform,
@@ -61,14 +54,13 @@ export const runs = pgTable('runs', {
   category: text('category').notNull(),
   city: text('city').notNull(),
   country: text('country').notNull().default(''),
-  minQualifyingScore: real('min_qualifying_score'),
-  researchOnly: boolean('research_only').notNull().default(false),
   mode: text('mode').$type<LeadGenMode>().notNull().default('reviews'),
   limit: integer('limit').notNull().default(4),
+  minQualifyingScore: integer('min_qualifying_score'),
   status: text('status').notNull().default('running'),
   totalLeadsFound: integer('total_leads_found').notNull().default(0),
   leadsProcessed: integer('leads_processed').notNull().default(0),
-  disagreementsCount: integer('disagreements_count').notNull().default(0),
+  disagreementsCount: integer('disagreements_count').notNull().default(0), // older runs
   rawCandidatesDiscovered: integer('raw_candidates_discovered').notNull().default(0),
   duplicatesSkipped: integer('duplicates_skipped').notNull().default(0),
   uncertainDuplicates: integer('uncertain_duplicates').notNull().default(0),
@@ -103,28 +95,29 @@ export const leads = pgTable(
     recheckAfter: text('recheck_after'),
     contactRoutes: jsonb('contact_routes').$type<ContactRoute[]>(),
     nextReviewAt: text('next_review_at'),
+    /** Filled by older versions. The changes stand in signal_harvest, each with its end date. */
     currentTrigger: text('current_trigger'),
     decisionSummary: jsonb('decision_summary').$type<DecisionSummary>(),
     raw: jsonb('raw').$type<RawLeadData>().notNull(),
     isSynthetic: boolean('is_synthetic').notNull().default(false),
     possibleDuplicateUnresolved: boolean('possible_duplicate_unresolved').notNull().default(false),
     enrichment: jsonb('enrichment').$type<EnrichmentOutput>(),
-    visualAudit: jsonb('visual_audit').$type<VisualAuditOutput>(),
-    buyerIntelligence: jsonb('buyer_intelligence').$type<BuyerIntelligenceOutput>(),
+    /** The next columns with "older leads" are not written any more. Older leads have an answer there. */
+    visualAudit: jsonb('visual_audit').$type<VisualAuditOutput>(), // older leads
+    buyerIntelligence: jsonb('buyer_intelligence'), // older leads
     scoring: jsonb('scoring').$type<ScoringOutput>(),
-    arbiter: jsonb('arbiter').$type<ArbiterOutput>(),
+    arbiter: jsonb('arbiter'), // older leads
     mode: text('mode').$type<LeadGenMode>(),
     moneyScore: integer('money_score'),
     painScore: integer('pain_score'),
     signalHarvest: jsonb('signal_harvest').$type<SignalHarvestOutput>(),
-    offerAssessment: jsonb('offer_assessment').$type<OfferAssessment>(),
-    yieldScore: integer('yield_score'),
-    yieldBand: text('yield_band').$type<YieldBand>(),
+    offerAssessment: jsonb('offer_assessment').$type<OfferAssessment>(), // older leads
+    yieldScore: integer('yield_score'), // older leads
+    yieldBand: text('yield_band'), // older leads
     finalScore: integer('final_score'),
     tier: text('tier').$type<ConversionTier>(),
     priority: text('priority').$type<SalesPriority>(),
     draft: jsonb('draft').$type<DraftingOutput>(),
-    contactStrategy: jsonb('contact_strategy').$type<import('../../src/types').ContactStrategyOutput>(),
     manualOutreachAsset: jsonb('manual_outreach_asset').$type<ManualOutreachAsset>(),
     outreachBundle: jsonb('outreach_bundle').$type<OutreachBundle>(),
     salesOutcome: jsonb('sales_outcome').$type<SalesOutcome>(),
@@ -199,22 +192,23 @@ export const leadSignals = pgTable('lead_signals', {
   index('lead_signals_mode_kind_idx').on(table.mode, table.kind),
 ]);
 
+/** Older versions stored one offer per lead here. Nothing is written any more. */
 export const offerAssessments = pgTable('offer_assessments', {
   id: text('id').primaryKey(),
   leadId: text('lead_id').notNull().references(() => leads.id),
   runId: text('run_id').notNull().references(() => runs.id),
   mode: text('mode').$type<LeadGenMode>().notNull(),
-  verdict: text('verdict').$type<OfferVerdict>().notNull(),
-  offerTier: text('offer_tier').$type<OfferTier>(),
+  verdict: text('verdict').notNull(),
+  offerTier: text('offer_tier'),
   primaryOffer: text('primary_offer').notNull(),
   pitchAngle: text('pitch_angle').notNull(),
-  proofAssetSpec: jsonb('proof_asset_spec').$type<ProofAssetSpec>(),
+  proofAssetSpec: jsonb('proof_asset_spec'),
   estimatedDealValue: integer('estimated_deal_value'),
   monthlyFeeTarget: integer('monthly_fee_target'),
   moneyScore: integer('money_score'),
   painScore: integer('pain_score'),
   confidence: integer('confidence'),
-  gateResults: jsonb('gate_results').$type<GateResult[]>(),
+  gateResults: jsonb('gate_results'),
   reasoning: text('reasoning'),
   createdAt: text('created_at').notNull(),
 }, (table) => [
@@ -270,6 +264,7 @@ export const traceEvents = pgTable('trace_events', {
   timestamp: text('timestamp').notNull(),
 }, (table) => [
   index('trace_events_run_time_idx').on(table.runId, table.timestamp),
+  index('trace_events_time_idx').on(table.timestamp),
 ]);
 
 export const costLedger = pgTable(
@@ -313,6 +308,7 @@ export const outreachAttempts = pgTable('outreach_attempts', {
   createdAt: text('created_at').notNull(),
 });
 
+/** Filled by older versions. A check now compares with the lead itself. The table stays, because its rows must go when a lead goes. */
 export const temporalSnapshots = pgTable('temporal_snapshots', {
   id: text('id').primaryKey(),
   leadId: text('lead_id').notNull().references(() => leads.id),
@@ -342,6 +338,7 @@ export const temporalTriggers = pgTable('temporal_triggers', {
   index('temporal_triggers_identity_status_idx').on(table.identityId, table.status, table.detectedAt),
 ]);
 
+/** Filled by older versions. The reviews are stored with the lead. */
 export const reviewCache = pgTable('review_cache', {
   cacheKey: text('cache_key').primaryKey(),
   placeId: text('place_id'),
@@ -357,20 +354,6 @@ export const reviewCache = pgTable('review_cache', {
 }, (table) => [
   index('review_cache_place_id_idx').on(table.placeId),
   index('review_cache_expiry_idx').on(table.expiresAt),
-]);
-
-export const leadSuppressions = pgTable('lead_suppressions', {
-  id: text('id').primaryKey(),
-  entityKey: text('entity_key').notNull(),
-  channel: text('channel').default('all'),
-  lastContactedAt: text('last_contacted_at'),
-  doNotContact: boolean('do_not_contact').notNull().default(false),
-  reason: text('reason'),
-  createdAt: text('created_at').notNull(),
-  updatedAt: text('updated_at').notNull(),
-}, (table) => [
-  index('lead_suppressions_entity_key_idx').on(table.entityKey),
-  index('lead_suppressions_do_not_contact_idx').on(table.doNotContact),
 ]);
 
 export const inboundReplies = pgTable('inbound_replies', {
@@ -398,20 +381,6 @@ export const inboundReplies = pgTable('inbound_replies', {
   index('inbound_replies_category_idx').on(table.category),
 ]);
 
-export const routeOutcomeLogs = pgTable('route_outcome_logs', {
-  id: text('id').primaryKey(),
-  leadId: text('lead_id'),
-  businessName: text('business_name'),
-  channel: text('channel').notNull(),
-  destination: text('destination'),
-  outcome: text('outcome').notNull(),
-  notes: text('notes'),
-  loggedAt: text('logged_at').notNull(),
-}, (table) => [
-  index('route_outcome_logs_lead_idx').on(table.leadId, table.loggedAt),
-  index('route_outcome_logs_channel_idx').on(table.channel, table.outcome),
-]);
-
 export const discoveryCells = pgTable('discovery_cells', {
   id: text('id').primaryKey(),
   category: text('category').notNull(),
@@ -427,11 +396,26 @@ export const discoveryCells = pgTable('discovery_cells', {
   marketCap90d: integer('market_cap_90d').notNull().default(250),
   walkCount: integer('walk_count').notNull().default(0),
   outreach90d: integer('outreach_90d').notNull().default(0),
+  // The columns between country and this one belong to an older version. Only these are read now.
+  searches: jsonb('searches').$type<DiscoveryCell['searches']>(),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 }, (table) => [
   uniqueIndex('discovery_cells_cat_city_country_idx').on(table.category, table.city, table.country),
   index('discovery_cells_next_eligible_idx').on(table.nextEligibleAt),
+]);
+
+/** Every business that a search found, until somebody worked on it. */
+export const discoveredBusinesses = pgTable('discovered_businesses', {
+  id: text('id').primaryKey(),
+  cellId: text('cell_id').notNull(),
+  raw: jsonb('raw').$type<RawLeadData>().notNull(),
+  score: integer('score').notNull().default(0),
+  status: text('status').notNull().default('waiting'),
+  foundAt: text('found_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => [
+  index('discovered_businesses_cell_idx').on(table.cellId, table.status, table.score),
 ]);
 
 // ============================================================================
@@ -771,7 +755,7 @@ export const calibrationReports = pgTable('calibration_reports', {
   windowEnd: text('window_end').notNull(),
   stats: jsonb('stats').$type<CalibrationStat[]>().notNull(),
   proposals: jsonb('proposals').$type<WeightProposal[]>().notNull(),
-  dealValueMae: real('deal_value_mae'),
+  dealValueMae: real('deal_value_mae'), // Filled by older versions.
   status: text('status').$type<'proposed' | 'applied' | 'rejected'>().notNull().default('proposed'),
   appliedAt: text('applied_at'),
   appliedBy: text('applied_by'),
@@ -783,7 +767,9 @@ export const calibrationReports = pgTable('calibration_reports', {
 export const signalWeightOverrides = pgTable('signal_weight_overrides', {
   id: text('id').primaryKey(), // wgt_...
   signalType: text('signal_type').$type<MoneySignalType | PainSignalType>().notNull(),
+  /** The points that are added to the signal's own points, for example 15 or -10. */
   weight: integer('weight').notNull(),
+  /** The second in which it was accepted. */
   version: integer('version').notNull(),
   sourceReportId: text('source_report_id').references(() => calibrationReports.id),
   appliedBy: text('applied_by').notNull(),

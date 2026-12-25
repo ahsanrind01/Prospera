@@ -29,6 +29,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
+import { Notice } from './Notice';
 import { ClientRecord, ClientServiceRecord } from '../../types';
 import { KnowledgeEditor } from './KnowledgeEditor';
 import { BookingCalendar } from './BookingCalendar';
@@ -42,6 +43,8 @@ interface ClientConsoleProps {
 }
 
 export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }) => {
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [client, setClient] = useState<ClientRecord | null>(null);
   const [services, setServices] = useState<ClientServiceRecord[]>([]);
   const [knowledgeCount, setKnowledgeCount] = useState(0);
@@ -55,7 +58,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
 
   // Delivery Simulator state
   const [simType, setSimType] = useState<'missed_call' | 'web_chat' | 'after_hours'>('missed_call');
-  const [simCallerPhone, setSimCallerPhone] = useState('+15125550199');
+  const [simCallerPhone, setSimCallerPhone] = useState('');
   const [simChatMessage, setSimChatMessage] = useState('Hi! Do you have any openings for a consultation this Friday?');
   const [simBusy, setSimBusy] = useState(false);
   const [simResult, setSimResult] = useState<any>(null);
@@ -83,8 +86,9 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
       setChannels(chs);
       setApprovedDrafts(readiness.approvedDrafts || 0);
       setGroundingViolations(readiness.groundingViolations || 0);
+      setLoadError(null);
     } catch (err) {
-      console.error('Failed to load client details:', err);
+      setLoadError(err instanceof Error && err.message ? `Could not load client details. ${err.message}` : 'Could not load client details.');
     } finally {
       setLoading(false);
     }
@@ -111,30 +115,31 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
       setNewServiceDesc('');
       setIsAddingService(false);
       await fetchClientDetails();
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to add service:', err);
+      setActionError(err instanceof Error && err.message ? `Could not add service. ${err.message}` : 'Could not add service.');
     }
   };
 
   const handleDeleteService = async (svcId: string) => {
-    if (!confirm('Are you sure you want to remove this service?')) return;
+    if (!confirm('Remove this service?')) return;
     try {
       await apiClient.delete(`/api/clients/${clientId}/services/${svcId}`);
       await fetchClientDetails();
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to delete service:', err);
+      setActionError(err instanceof Error && err.message ? `Could not delete service. ${err.message}` : 'Could not delete service.');
     }
   };
 
-  const handleToggleMode = async () => {
+  const handleToggleMode = async (isAutoReady: boolean) => {
     if (!client) return;
-    const targetMode = client.agentMode === 'assist' ? 'auto' : 'assist';
+    const targetMode = client.agentMode === 'auto' ? 'assist' : 'auto';
 
     if (targetMode === 'auto' && !isAutoReady) {
-      alert('Cannot enable Autonomous mode until all 4 readiness checklist items pass.');
       return;
     }
-    if (targetMode === 'auto' && !window.confirm('Enable auto mode for this client? The agent may send approved-grounded replies automatically.')) return;
+    if (targetMode === 'auto' && !window.confirm('Let the AI answer this client’s customers on its own? Messages are then sent without your approval.')) return;
 
     try {
       await apiClient.post(`/api/clients/${clientId}/agent-mode`, {
@@ -142,25 +147,28 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
         confirmAutoMode: targetMode === 'auto',
       });
       setClient({ ...client, agentMode: targetMode });
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to toggle agent mode:', err);
+      setActionError(err instanceof Error && err.message ? `Could not toggle agent mode. ${err.message}` : 'Could not toggle agent mode.');
     }
   };
 
   if (loading || !client) {
-    return <div className="p-12 text-center text-slate-400">Loading client workspace...</div>;
+    if (loadError) return <Notice message={loadError} />;
+    return <div className="p-12 text-center text-slate-400">Loading…</div>;
   }
 
-  // 4 Auto-Mode Readiness Checks
+  // Mirrors the server's checks for POST /agent-mode, so the button is only on when it will work.
   const hasChannel = channels.some((channel) => channel.status === 'connected');
   const hasMinServices = services.filter((s) => s.isActive && s.price !== null).length >= 3;
-  const hasMinKnowledge = knowledgeCount >= 5;
   const hasEscalation = Boolean(client.escalationPhone || client.escalationEmail);
   const hasApprovedDrafts = approvedDrafts >= 20 && groundingViolations === 0;
-  const isAutoReady = hasChannel && hasMinServices && hasEscalation && hasApprovedDrafts;
+  const hasHours = Boolean(client.businessHours);
+  const isAutoReady = hasChannel && hasMinServices && hasHours && hasEscalation && hasApprovedDrafts;
 
   return (
     <div className="space-y-6">
+      <Notice message={actionError || loadError} onDismiss={actionError ? () => setActionError(null) : undefined} />
       {/* Top Client Bar */}
       <div className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
@@ -170,18 +178,18 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
               {client.businessName}
             </h1>
             <span className="px-3 py-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-full text-xs font-semibold">
-              {client.category} • {client.city}
+              {client.category} · {client.city}
             </span>
           </div>
 
           <div className="flex items-center gap-4 text-xs text-slate-500 dark:text-slate-400 mt-2">
             <span className="flex items-center gap-1">
               <Phone className="w-3.5 h-3.5 text-slate-400" />
-              {client.escalationPhone || 'No phone set'}
+              {client.escalationPhone || 'No phone number'}
             </span>
             <span className="flex items-center gap-1">
               <Mail className="w-3.5 h-3.5 text-slate-400" />
-              {client.escalationEmail || 'No email set'}
+              {client.escalationEmail || 'No email'}
             </span>
           </div>
         </div>
@@ -189,19 +197,21 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
         {/* Mode Switch & Checklist Drawer */}
         <div className="flex items-center gap-3">
           <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-right">
-            <div className="text-[11px] text-slate-400 font-semibold uppercase">Operating Mode</div>
-            <div className="text-sm font-bold text-slate-900 dark:text-white capitalize flex items-center justify-end gap-1">
+            <div className="text-[12px] text-slate-400 font-semibold ">Who sends answers</div>
+            <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center justify-end gap-1">
               {client.agentMode === 'auto' ? (
-                <span className="text-emerald-600 dark:text-emerald-400 font-black">AUTO (Autonomous)</span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-black">The AI, on its own</span>
               ) : (
-                <span className="text-indigo-600 dark:text-indigo-400 font-black">ASSIST (Human-in-the-Loop)</span>
+                <span className="text-indigo-600 dark:text-indigo-400 font-black">You approve each one</span>
               )}
             </div>
           </div>
 
           <button
-            onClick={handleToggleMode}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs shadow-sm transition flex items-center gap-2 ${
+            onClick={() => void handleToggleMode(isAutoReady)}
+            disabled={client.agentMode !== 'auto' && !isAutoReady}
+            title={client.agentMode !== 'auto' && !isAutoReady ? 'Finish the list below first' : undefined}
+            className={`disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2.5 rounded-xl font-bold text-xs shadow-sm transition flex items-center gap-2 ${
               client.agentMode === 'auto'
                 ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                 : 'bg-indigo-600 hover:bg-indigo-700 text-white'
@@ -210,12 +220,12 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
             {client.agentMode === 'auto' ? (
               <>
                 <ToggleRight className="w-4 h-4" />
-                Switch to Assist Mode
+                Approve answers myself
               </>
             ) : (
               <>
                 <ToggleLeft className="w-4 h-4" />
-                Switch to Auto Mode
+                Let the AI send
               </>
             )}
           </button>
@@ -223,35 +233,35 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
       </div>
 
       {/* Auto-Mode Readiness Bar (if in Assist mode) */}
-      {client.agentMode === 'assist' && (
+      {client.agentMode !== 'auto' && (
         <div className="p-4 bg-indigo-50/50 dark:bg-indigo-950/20 rounded-xl border border-indigo-100 dark:border-indigo-900/40 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
             <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
-              Auto-Mode Safety Checklist:
+              Before the AI can send on its own:
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
-            <span className={`flex items-center gap-1 ${hasChannel ? 'text-emerald-600' : 'text-slate-400'}`}>
+            <span className={`flex items-center gap-1 ${hasChannel ? 'text-emerald-600 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'}`}>
               {hasChannel ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-              Channel Connected
+              Channel connected
             </span>
-            <span className={`flex items-center gap-1 ${hasMinServices ? 'text-emerald-600' : 'text-slate-400'}`}>
+            <span className={`flex items-center gap-1 ${hasMinServices ? 'text-emerald-600 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'}`}>
               {hasMinServices ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-              ≥3 Services ({services.filter((s) => s.isActive).length}/3)
+              3 services with a price ({services.filter((s) => s.isActive && s.price !== null).length}/3)
             </span>
-            <span className={`flex items-center gap-1 ${hasMinKnowledge ? 'text-emerald-600' : 'text-slate-400'}`}>
-              {hasMinKnowledge ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-              ≥5 Knowledge Chunks ({knowledgeCount}/5)
+            <span className={`flex items-center gap-1 ${hasHours ? 'text-emerald-600 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'}`}>
+              {hasHours ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+              Opening hours
             </span>
-            <span className={`flex items-center gap-1 ${hasEscalation ? 'text-emerald-600' : 'text-slate-400'}`}>
+            <span className={`flex items-center gap-1 ${hasEscalation ? 'text-emerald-600 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'}`}>
               {hasEscalation ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-              Escalation Contact
+              Contact for problems
             </span>
-            <span className={`flex items-center gap-1 ${hasApprovedDrafts ? 'text-emerald-600' : 'text-slate-400'}`}>
+            <span className={`flex items-center gap-1 ${hasApprovedDrafts ? 'text-emerald-600 dark:text-emerald-300' : 'text-slate-500 dark:text-slate-400'}`}>
               {hasApprovedDrafts ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-              ≥20 approved drafts ({approvedDrafts}/20), no grounding violations ({groundingViolations})
+              20 approved answers ({approvedDrafts}/20), {groundingViolations} made-up facts
             </span>
           </div>
         </div>
@@ -268,7 +278,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
           }`}
         >
           <MessageSquare className="w-4 h-4" />
-          Conversations Inbox
+          Conversations
         </button>
 
         <button
@@ -280,7 +290,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
           }`}
         >
           <CheckCircle2 className="w-4 h-4" />
-          Approval Queue
+          To approve
         </button>
 
         <button
@@ -292,7 +302,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
           }`}
         >
           <BookOpen className="w-4 h-4" />
-          Knowledge Base ({knowledgeCount})
+          What the AI knows ({knowledgeCount})
         </button>
 
         <button
@@ -304,7 +314,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
           }`}
         >
           <Layers className="w-4 h-4" />
-          Offered Services ({services.length})
+          Services ({services.length})
         </button>
 
         <button
@@ -316,7 +326,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
           }`}
         >
           <Calendar className="w-4 h-4" />
-          Booking Calendar
+          Bookings
         </button>
 
         <button
@@ -328,7 +338,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
           }`}
         >
           <TrendingUp className="w-4 h-4" />
-          Monthly ROI Report
+          Results
         </button>
 
         <button
@@ -340,13 +350,13 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
           }`}
         >
           <PhoneCall className="w-4 h-4" />
-          Delivery &amp; Recovery Adapters
+          Missed calls and web forms
         </button>
       </div>
 
       {/* Tab Content */}
       <div className="pt-2">
-        {activeTab === 'conversations' && <ConversationInbox initialClientId={clientId} />}
+        {activeTab === 'conversations' && <ConversationInbox key={clientId} initialClientId={clientId} />}
         {activeTab === 'approvals' && <ApprovalQueue clientId={clientId} onActionComplete={fetchClientDetails} />}
         {activeTab === 'knowledge' && <KnowledgeEditor clientId={clientId} />}
         {activeTab === 'bookings' && <BookingCalendar clientId={clientId} />}
@@ -358,10 +368,10 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
             <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-1">
               <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <PhoneCall className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                US/UK Delivery &amp; Inbound Recovery Adapters (§9, §18)
+                Missed calls, web chat and forms
               </h3>
               <p className="text-xs text-slate-500">
-                Automated multi-channel adapters capturing missed calls, website chats, and after-hours web enquiries.
+                Ways to answer people who tried to reach this client. Each one has to be set up on the server; use the test below to check.
               </p>
             </div>
 
@@ -370,27 +380,24 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
               <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 flex flex-col justify-between">
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
-                      <Phone className="w-3.5 h-3.5" /> Missed-Call SMS
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                      Active
+                    <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5" /> Missed call
                     </span>
                   </div>
-                  <h4 className="font-semibold text-sm text-slate-900 dark:text-white">Auto SMS Recovery</h4>
+                  <h4 className="font-semibold text-sm text-slate-900 dark:text-white">Text back after a missed call</h4>
                   <p className="text-xs text-slate-500">
-                    Immediately texts callers when a phone call goes unanswered or busy, offering calendar booking links.
+                    Sends a text message when a call was not answered.
                   </p>
-                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] space-y-1">
-                    <span className="text-slate-400 block font-semibold">Auto-Response Template:</span>
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[12px] space-y-1">
+                    <span className="text-slate-400 block font-semibold">Message</span>
                     <p className="italic text-slate-700 dark:text-slate-300">
-                      "Hi! Sorry we missed your call at {client.businessName}. How can we help you today? Reply here or book online."
+                      "Hi! Sorry we missed your call at {client.businessName}. How can we help you today? Reply to this message to chat with our team."
                     </p>
                   </div>
                 </div>
 
-                <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <span>Inbound Webhook: <code>/api/delivery/missed-call</code></span>
+                <div className="text-[12px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <span>Address for your phone provider: <code>/api/delivery/missed-call</code></span>
                 </div>
               </div>
 
@@ -398,20 +405,17 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
               <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 flex flex-col justify-between">
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400 flex items-center gap-1.5">
-                      <Code className="w-3.5 h-3.5" /> Web Concierge
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300">
-                      Ready
+                    <span className="text-xs font-bold text-purple-600 dark:text-purple-400 flex items-center gap-1.5">
+                      <Code className="w-3.5 h-3.5" /> Website chat
                     </span>
                   </div>
-                  <h4 className="font-semibold text-sm text-slate-900 dark:text-white">Embeddable Live Chat</h4>
+                  <h4 className="font-semibold text-sm text-slate-900 dark:text-white">Chat on the client’s website</h4>
                   <p className="text-xs text-slate-500">
-                    AI chat assistant grounded in {knowledgeCount} knowledge items, qualifying leads directly on the client's site.
+                    The AI answers visitors, using the {knowledgeCount} facts saved for this client.
                   </p>
-                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] space-y-1.5">
-                    <span className="text-slate-400 block font-semibold">HTML Embed Snippet:</span>
-                    <code className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 break-all block">
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[12px] space-y-1.5">
+                    <span className="text-slate-400 block font-semibold">Code for the website</span>
+                    <code className="text-[11px] font-mono text-indigo-600 dark:text-indigo-400 break-all block">
                       &lt;script src="https://cdn.prospera.ai/widget.js" data-client="{clientId}" defer&gt;&lt;/script&gt;
                     </code>
                     <button
@@ -420,16 +424,17 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                         setCopiedSnippet(true);
                         setTimeout(() => setCopiedSnippet(false), 2000);
                       }}
-                      className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-indigo-600 hover:text-indigo-800 mt-1"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 mt-1"
                     >
                       {copiedSnippet ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                      {copiedSnippet ? 'Copied to Clipboard!' : 'Copy Script Tag'}
+                      {copiedSnippet ? 'Copied' : 'Copy code'}
                     </button>
+                    <p className="text-[12px] text-slate-500 dark:text-slate-400">Open that address in your browser first. The chat only works if the file is really there.</p>
                   </div>
                 </div>
 
-                <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <span>Chat Endpoint: <code>/api/delivery/chat-message</code></span>
+                <div className="text-[12px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <span>Address: <code>/api/delivery/chat-message</code></span>
                 </div>
               </div>
 
@@ -437,27 +442,24 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
               <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3 flex flex-col justify-between">
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5" /> After-Hours Form
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
-                      9:00 AM Queue
+                    <span className="text-xs font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5" /> Form after closing time
                     </span>
                   </div>
-                  <h4 className="font-semibold text-sm text-slate-900 dark:text-white">Next-Morning Dispatch</h4>
+                  <h4 className="font-semibold text-sm text-slate-900 dark:text-white">Answer the next morning</h4>
                   <p className="text-xs text-slate-500">
-                    Captures overnight form inquiries and queues them for high-priority 9:00 AM local callback/SMS delivery.
+                    Keeps night-time requests and puts them at the top of the list for 9:00 in the morning.
                   </p>
-                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] space-y-1">
-                    <span className="text-slate-400 block font-semibold">Priority Callback Window:</span>
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-[12px] space-y-1">
+                    <span className="text-slate-400 block font-semibold">When</span>
                     <p className="text-slate-700 dark:text-slate-300 font-medium">
-                      09:00 AM - 10:00 AM Local Time ({client.city || 'Austin, TX'})
+                      09:00 AM - 10:00 AM local time{client.city ? ` (${client.city})` : ''}
                     </p>
                   </div>
                 </div>
 
-                <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <span>Form Endpoint: <code>/api/delivery/after-hours</code></span>
+                <div className="text-[12px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <span>Address: <code>/api/delivery/after-hours</code></span>
                 </div>
               </div>
             </div>
@@ -468,10 +470,10 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                 <div>
                   <h4 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
                     <Play className="w-4 h-4 text-emerald-600" />
-                    Delivery Adapter Test Simulator
+                    Try it
                   </h4>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Simulate an inbound trigger (missed call or website chat) to test end-to-end adapter responses.
+                    This runs the real feature. A missed-call test sends a real text message if a phone provider is connected.
                   </p>
                 </div>
 
@@ -484,7 +486,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    Missed Call Test
+                    Missed call
                   </button>
                   <button
                     onClick={() => setSimType('web_chat')}
@@ -494,35 +496,37 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                     }`}
                   >
-                    Web Chat Test
+                    Website chat
                   </button>
                   <button
                     onClick={() => setSimType('after_hours')}
                     className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${simType === 'after_hours' ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'}`}
                   >
-                    After-Hours Test
+                    Form after closing time
                   </button>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-3">
-                  {simType === 'missed_call' ? (
+                  {simType !== 'web_chat' && (
                     <div>
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Prospect Caller Phone Number:
+                        Phone number that gets the text
                       </label>
                       <input
                         type="text"
                         value={simCallerPhone}
                         onChange={(e) => setSimCallerPhone(e.target.value)}
+                        placeholder="+1 512 555 0100"
                         className="w-full text-xs px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl"
                       />
                     </div>
-                  ) : (
+                  )}
+                  {simType !== 'missed_call' && (
                     <div>
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Website Visitor Chat Query:
+                        What the visitor writes
                       </label>
                       <textarea
                         value={simChatMessage}
@@ -534,7 +538,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                   )}
 
                   <button
-                    disabled={simBusy}
+                    disabled={simBusy || (simType !== 'web_chat' && !simCallerPhone.trim()) || (simType !== 'missed_call' && !simChatMessage.trim())}
                     onClick={async () => {
                       setSimBusy(true);
                       setSimResult(null);
@@ -565,7 +569,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                         }
                         setSimResult(res);
                       } catch (err: any) {
-                        setSimResult({ error: err?.message || 'Simulation request failed' });
+                        setSimResult({ error: err?.message || 'The test failed.' });
                       } finally {
                         setSimBusy(false);
                       }
@@ -573,22 +577,22 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-2 shadow-sm disabled:opacity-50"
                   >
                     {simBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                    Execute Simulator Request
+                    Run the test
                   </button>
                 </div>
 
                 <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-xs space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-700 dark:text-slate-300">Simulator Output:</span>
-                    {simResult && <span className={`text-[10px] font-bold ${simResult.error ? 'text-rose-600' : 'text-emerald-600'}`}>{simResult.error ? 'Request failed' : 'Adapter response'}</span>}
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">Result</span>
+                    {simResult && <span className={`text-[11px] font-bold ${simResult.error ? 'text-rose-600' : 'text-emerald-600'}`}>{simResult.error ? 'Failed' : 'Answer from the server'}</span>}
                   </div>
                   {simResult ? (
-                    <pre className="p-3 bg-white dark:bg-slate-900 rounded-lg text-[11px] font-mono overflow-x-auto text-slate-800 dark:text-slate-200 border border-slate-100 dark:border-slate-800">
+                    <pre className="p-3 bg-white dark:bg-slate-900 rounded-lg text-[12px] font-mono overflow-x-auto text-slate-800 dark:text-slate-200 border border-slate-100 dark:border-slate-800">
                       {JSON.stringify(simResult, null, 2)}
                     </pre>
                   ) : (
                     <p className="text-slate-400 py-6 text-center">
-                      Click "Execute Simulator Request" to test the live delivery adapter pipeline.
+                      Run the test to see the result here.
                     </p>
                   )}
                 </div>
@@ -602,7 +606,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Layers className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                Configured Services & Durations
+                Services
               </h3>
 
               <button
@@ -610,7 +614,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                 className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm transition"
               >
                 <Plus className="w-4 h-4" />
-                Add Service
+                Add a service
               </button>
             </div>
 
@@ -622,7 +626,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Service Name
+                      Name
                     </label>
                     <input
                       type="text"
@@ -636,7 +640,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Duration (Minutes)
+                      Length in minutes
                     </label>
                     <input
                       type="number"
@@ -649,13 +653,13 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Price (USD, optional)
+                      Price in USD (optional)
                     </label>
                     <input
                       type="number"
                       value={newServicePrice}
                       onChange={(e) => setNewServicePrice(e.target.value)}
-                      placeholder="Leave blank for null"
+                      placeholder="Empty if it varies"
                       className="w-full px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                     />
                   </div>
@@ -669,7 +673,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                     type="text"
                     value={newServiceDesc}
                     onChange={(e) => setNewServiceDesc(e.target.value)}
-                    placeholder="Short description for customer clarity"
+                    placeholder="What the customer gets"
                     className="w-full px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
                   />
                 </div>
@@ -686,7 +690,7 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                     type="submit"
                     className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold"
                   >
-                    Save Service
+                    Save
                   </button>
                 </div>
               </form>
@@ -700,13 +704,15 @@ export const ClientConsole: React.FC<ClientConsoleProps> = ({ clientId, onBack }
                 >
                   <div>
                     <h4 className="font-bold text-xs text-slate-900 dark:text-white">{svc.name}</h4>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      {svc.durationMinutes} mins • {svc.price ? `${svc.currency || 'USD'} ${svc.price}` : 'Price upon inquiry'}
+                    <p className="text-[12px] text-slate-500 mt-0.5">
+                      {svc.durationMinutes} min · {svc.price ? `${svc.currency || 'USD'} ${svc.price}` : 'Price on request'}
                     </p>
                   </div>
 
                   <button
                     onClick={() => handleDeleteService(svc.id)}
+                    aria-label={`Remove ${svc.name}`}
+                    title="Remove"
                     className="p-1 text-slate-400 hover:text-rose-500 transition"
                   >
                     <Trash2 className="w-4 h-4" />

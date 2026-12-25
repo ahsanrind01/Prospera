@@ -2,6 +2,7 @@
 
 **Version:** 1.0
 **Date:** 23 August 2026
+**Updated:** 25 December 2026. §0.1 says what the code does today. One decision was changed by the owner: §3.0, every service can be offered.
 **Status:** Locked decisions + build order. Supersedes all earlier mode/offer specifications.
 **Audience:** An engineer or LLM picking this project up with no prior context.
 
@@ -20,6 +21,43 @@ Three conventions:
 If you find yourself tuning a number, first check whether it is MEASURED or PRIOR. Tuning a PRIOR before you have data is astrology.
 
 **Map of the document.** §1–§2 are context and the constraints everything else obeys. §3 is the product decision, and it is the one that determines the most. §4 is what we hunt for. §5–§7 are how leads are routed, scored and contacted — this is where the largest free gain is. §8–§9 are data. §10–§11 are outreach and sending. §12 is the build order. §13–§14 are how to know whether any of it worked. §15–§18 are the guardrails, the roadmap, and the honest list of what is still unknown. If you read only one section, read §5. If you read two, add §3.
+
+### 0.1 What is different today (25 December 2026)
+
+This document was written on 23 August 2026. **One decision was changed since then: what we sell (§3.0).** All others stand. But many sentences describe code and services of that day. Where a row below says something else, the row is right. How the machine works now stands in `PROSPERA_TECHNICAL_SPEC.md`.
+
+| Section | The text says | Today |
+|---|---|---|
+| §3, §4.3, §18 | One product for every lead, and every door leads to it | **Changed by the owner on 25 December 2026, §3.0:** all nine services of swarmforge.agency can be offered. Each lead gets the one that solves its best proven problem. |
+| §1, §11.1 | Sending does not work | Still no sender, now on purpose: you send each message yourself and record it, and the follow-ups come on their day. `PRODUCTION_SENDING_ENABLED="true"` still answers 503. |
+| §2.1, §6.3, §12 no. 4 | Fees in PKR, floor "deal value ≥ fee × 3" | One place: `MONTHLY_FEE_USD` (500 to 900) in `lib/leadEngine/leadGenModes.ts`. There is no floor. The size of a job only sorts leads. |
+| §2.1, §3.3, §16.2, §16.4 | Keep the Roman-Urdu wording and the Instagram and Facebook search | Taken out: searches cover only the US and the UK, so nothing could reach them. The last version with both is commit `d2bec82`. The WhatsApp adapter and the clients' chat in Urdu are still there. |
+| §4.3 | "No messaging enabled on Google profile" | Google ended that chat in July 2024. Not used. |
+| §4.3 | "Running ads", found with the Ad Library | Found through ad tags on the website and Google's own ad boxes (SerpAPI). |
+| §4.3 | "Opened in the last 6 months" | Not detected. Only Companies House gives a date, for UK companies, and it is not used as a sign yet. |
+| §4.3 | Eleven doors | Two strong ones are new: the business is in **Google's Local Services Ads**, where Google can charge for a missed call, and the business promises emergency service but is closed then. |
+| §4.4 | Reviews come free with the Places data | They cost $0.0006 each (Apify, inside the free $5 a month). SerpAPI is the second source. |
+| §4.4, §10.3 | `containsUnsupportedClaim` in `agents/drafting/index.ts` | It is in `agents/drafting/validators.ts`, and it was not weakened. |
+| §4.5, §14 | 9,000 places a month from 9 Apify accounts | One account for each service: about 1,800 businesses found and 830 with reviews in a free month. With the realistic rate of §4.5 that is about 200 first emails. Reviews are the limit now, not businesses. |
+| §5.1, §5.2, §7 | "The current code" deletes leads without an email or a pain signal | Fixed. Nothing is deleted for missing facts. |
+| §5.4, §15 no. 4 | `lib/industryProfiles.ts` | Gone. `lib/leadEngine/trades.ts` holds about 70 trades with estimated job sizes. They are planning values, not market data, and they only sort. |
+| §6.1 | Four scores | The four values stand on each lead, and the pieces decide between hot, warm and later. The score of 100 only sorts, and the screen shows its four parts. |
+| §7 | The letters C1 to C5 | They sort email addresses first, because email is the channel: C1 one person's address, checked. C2 one person's address, not checked. C3 shared inbox. C4 contact form. C5 phone, social page or WhatsApp. C0 nothing. The idea is the same. |
+| §7 | Unverifiable addresses are thrown away | They count as "not checked" and may be used. |
+| §8 | Build change detection | Built. Not seen yet: a new address, new opening hours, a website that changed after a long time. |
+| §9.4 | Ten approved sources | In use: own past data, Companies House, PageSpeed. New: SerpAPI, Apify reviews, Tavily, Firecrawl, Hunter, QuickEmailVerification. Taken out: Yelp (its API costs money since 2024), city licences, Wayback and Census (they changed no decision). Not used: Meta Ad Library (its API shows normal ads only for the UK and the EU), OpenStreetMap, Trustpilot. |
+| §10.2 | Days 0/3/8/15 | Built. |
+| §10.3 | The first email ends with the question | Below it stand your name, your postal address and one line about how to say no. US law asks for that. |
+| §10.5 | Count who opens the page | Built. A visit counts after 3 seconds and only after your first message was recorded. It needs a public `PUBLIC_BASE_URL`. |
+| §12 | Ranked code fixes | All done, except number 2 (the sender). Number 6: the signals are in use, the AI offer choice was deleted. Number 7: up to 25 good leads a run in the form, 50 on the server. Number 8: the limit per city is gone, a waiting list took its place. |
+| §12.1 | Snov, `geoCoverage.ts`, `channelPriors.ts`, two dead settings | All gone. |
+| §13.2 | The dashboard | Built. Replies come first. |
+| §13.3, §15 no. 14 | Keep leads that were just below a limit | Every found business stays, with its reason, in the waiting list or under "later". |
+| §16.1 | Sort answers, react to changes, learn from results | Built. Learning needs about 300 contacted leads before it can say anything. |
+| §16.3 | Second AI judge, `baseDealValue`, Census | Taken out. Fixed rules decide, so there is nothing to judge. |
+| §17 no. 2 | Terms of Google Maps Platform and Yelp | Answered: Yelp costs money. Google wants a billing account and does not allow its data to be stored, so it is optional and only asks if a business is still open. |
+
+**What did not change:** §13.1. The next step is 200 emails.
 
 ---
 
@@ -82,7 +120,36 @@ It exists to acquire clients for a one-person service business.
 
 ## 3. The product — the single most important decision
 
-### 3.1 One product, many doors — LOCKED
+### 3.0 Every service, one per lead — decision of the owner, 25 December 2026
+
+**This replaces §3.1, §3.3 and the last two rules of §3.5. The old text stays below, because its arithmetic is still true and is now the price of this decision.**
+
+**Decision:** everything that swarmforge.agency lists can be offered to a lead. All clues of a lead together decide which service it needs, and the lead goes into that category.
+
+**Why the old rule was too narrow:** a school that loses paper forms, or a clinic whose app crashes, has a real problem that we solve. Under the old rule it was "nurture it or drop it", although the work is on our own price list.
+
+| Service | From | What shows from outside that a business needs it |
+|---|---|---|
+| AI assistant or workflow automation | $550 | Customers say nobody answers, closed when customers call, no booking |
+| Business website or landing page | $200 | No website, a dead one, customers complain about it, ads that lead to a weak page |
+| Custom web app | $1,200 | Paper forms, Google Forms, reviews about lost or mixed-up papers |
+| Mobile app | $1,500 | Customers ask for an app. Many regular customers and no app is only a hint |
+| Maintenance and support | $100 a month | Broken links and forms, no valid certificate, old WordPress, an app without updates |
+| Software testing | $150 | App reviews about crashes, a low app rating |
+| UI/UX design | $180 | App reviews that say it is hard to use |
+| AI integration into an existing app | $450 | The business has its own app or customer login. That is a chance, not a problem |
+| AI app development | $1,800 | Nothing public shows this. Only the owner of Prospera can choose it for a lead |
+
+**Rules that come with it:**
+
+1. **One message speaks about one service.** A list of nine offers reads like a freelancer who takes anything.
+2. **Only a fact names a service.** A guess may start a question, never a claim.
+3. **The price of this decision (§3.2):** 200 emails over nine services are 22 for each, and nobody can read a result from 22. So write about **one or two services in one trade** until each has 30 contacted businesses. "What works" shows the numbers for each service, and rows under 30 are grey.
+4. **A website is still the most common cold offer there is.** It is written only when the fact is hard: no website, a dead one, or a customer who says it is wrong.
+
+**Open, a decision for the owner:** the text after a missed call, the best door of §4.4, is not named on swarmforge.agency. An owner who looks us up does not find what the email offers. And the price there is "from $550" once, while §6.3 says $500 to $900 a month.
+
+### 3.1 One product, many doors — REPLACED by §3.0
 
 **You sell one thing to everyone. What changes per lead is the evidence you open with, not what they buy.**
 
@@ -96,7 +163,7 @@ It exists to acquire clients for a one-person service business.
 
 Same engine, three adapters. The existing WhatsApp work becomes the PK/Gulf adapter later — it is not wasted.
 
-### 3.2 Why not match the offer to each lead's problem
+### 3.2 Why not match the offer to each lead's problem — still true, and the price of §3.0
 
 This is the intuitive choice and it is the most expensive available mistake. The arithmetic:
 
@@ -109,7 +176,7 @@ This is the intuitive choice and it is the most expensive available mistake. The
 
 **The decisive reason: case studies do not transfer between products.** A website case study is worthless when you are selling a bot. Spread across five offers you arrive at month six with five weak proof points instead of one strong one, and you are still cold-pitching as if it were day one. The 59 hours saved on onboarding (~138 → ~79) is more than a full month of total operator capacity, because a single playbook gets faster with each repetition and five playbooks never do.
 
-### 3.3 What the other four modes become — LOCKED
+### 3.3 What the other four modes become — REPLACED by §3.0
 
 They stop being offers. Each is reassigned:
 
@@ -125,7 +192,7 @@ They stop being offers. Each is reassigned:
 
 This one decision retires several outstanding code problems: the PKR deal-value floor across 11 industry profiles no longer needs fixing (§6.3 replaces it), the five-mode A/B comparison machinery is unnecessary because four modes are no longer offers, and `manualSendOnly` / `outreachChannel` going unread stops mattering because there is one channel. **When a decision makes backlog disappear, that is usually evidence it was correct.**
 
-### 3.5 Product discipline — LOCKED
+### 3.5 Product discipline — only the first rule still stands, see §3.0
 
 - If a lead's problem does not fit the product, **nurture it or drop it.** Never contort the product. The alternative is becoming a generalist freelancer with eleven half-finished playbooks, competing on price — generalists always do.
 - Add product #2 only when **five clients are live on product #1**, *or* when **two different clients ask for the same extra thing**. Not before.
@@ -166,7 +233,7 @@ This one decision retires several outstanding code problems: the PKR deal-value 
 
 ### 4.3 The doors — the eleven evidence types
 
-A **door** is a piece of public evidence that a business is losing inquiries. All eleven point at the same product.
+A **door** is a piece of public evidence that a business is losing inquiries. All eleven point at the same product, the first service of §3.0. The doors of the other services stand in the technical spec, §5.
 
 | Door | Est. share of base | Cost to detect |
 |---|---|---|
@@ -351,6 +418,8 @@ At $700/month:
 
 ## 7. Contactability is a ladder, not a boolean — LOCKED
 
+> December 2026: built. The letters in the code mean something else than in this table, see §0.1.
+
 `hasEmail()` in `agents/contactStrategy/index.ts` currently means "a verifier said this address is valid." Everything else is discarded. That is the −50% leak in §5.1.
 
 | Grade | Route | Action |
@@ -429,6 +498,8 @@ Pull 200 records for **one** city × category, then measure three things:
 **If all three are under ~15%, the source is clutter. Reject it.** One hour of work; saves weeks of dedupe debt.
 
 ### 9.4 Approved sources, in build order
+
+> December 2026: §0.1 says which of these are in use.
 
 | # | Source | Cost | What it is for |
 |---|---|---|---|
@@ -566,6 +637,8 @@ Keep catch-all sends on a **separate domain** (§7) so that pool's higher bounce
 ---
 
 ## 12. Ranked code fixes
+
+> December 2026: all of this is done, except number 2. See §0.1.
 
 Do them in this order. The order is chosen so that every step makes the *next* measurement possible, rather than making the system larger.
 
@@ -729,5 +802,7 @@ Present these as unresolved, not as settled facts:
 ---
 
 ## 18. The one-paragraph summary, if the reader stops here
+
+*(August 2026. Since December, "one product" reads: the one service of nine that this lead needs, §3.0.)*
 
 Prospera is an engine that has never fired. The strategy problem is not the market — US/UK cold email to local SMBs is fine — it is that the system hunts **latent** pain (deficiencies it noticed) rather than **felt** pain (what the owner is already annoyed about), and that it deletes any lead whose evidence is merely incomplete. Fix those two things and the same 60 discovered businesses yield 15 sendable leads instead of 2, at no cost. Sell **one product** — missed-inquiry recovery — through **many doors**, the best of which is a Google review where a customer says nobody answered, because that is the prospect's own customer stating the problem, it is free to detect, and it converts to money as arithmetic rather than a claim. Send **12–15 a day, not 55**, each carrying a pre-built working artifact. Price at **$500–900/month**, and qualify with one sentence: does catching them one extra customer pay for a month of you? Then send 200 emails and let the data replace every estimate in this document.

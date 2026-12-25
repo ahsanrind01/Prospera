@@ -3,15 +3,21 @@ import { LeadStatus } from '../../src/types';
 export interface FunnelLead {
   id: string;
   status: LeadStatus;
-  deliveryStatus?: string;
   raw: any;
   finalScore?: number;
+  disposition?: string | null;
   priority?: string;
   scoring?: { priority?: string };
   salesOutcome?: {
     revenueAmount?: number | null;
     revenueCurrency?: string | null;
   };
+}
+
+/** A lead worth contacting: hot or warm. Leads from before these labels count from a score of 60. */
+export function isGoodLead(lead: FunnelLead): boolean {
+  if (lead.raw?.commercialEligibility === 'excluded' || ['rejected', 'failed', 'verification_required'].includes(lead.status)) return false;
+  return lead.disposition ? ['hot', 'warm'].includes(lead.disposition) : (lead.finalScore ?? 0) >= 60;
 }
 
 export interface FunnelTransition {
@@ -23,7 +29,8 @@ const FUNNEL_STAGE_STATUSES: Record<string, LeadStatus[]> = {
   enriched: ['enriched', 'intelligence_gathered', 'scoring', 'scored', 'arbitrating', 'arbitrated', 'drafting', 'drafted', 'awaiting_approval', 'qualified_no_contact', 'approved', 'sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost', 'nurture'],
   high_priority: [],
   approved: ['approved', 'sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'],
-  contacted: ['contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'],
+  // "I sent it" gives a lead the status "sent".
+  contacted: ['sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost'],
   replied: ['replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won'],
   meeting: ['meeting_booked', 'proposal_sent', 'won'],
   proposal: ['proposal_sent', 'won'],
@@ -52,32 +59,25 @@ export function calculateFunnelMetrics(
     return FUNNEL_STAGE_STATUSES[stage].some((status) => history.has(status));
   };
 
-  // rawCandidatesDiscovered is the pre-dedup discovery denominator. Older
-  // installations may not have it, so persisted leads provide a safe floor.
+  // Businesses that the searches found. Old runs did not store the number, so it is never lower than the number of leads.
   const discovered = Math.max(
     allRuns.reduce((sum, run) => sum + (run.rawCandidatesDiscovered || 0), 0),
     allLeads.length,
   );
-  const qualified = allLeads.filter((lead) =>
-    (lead.finalScore ?? 0) >= 60 &&
-    lead.raw?.commercialEligibility !== 'excluded' &&
-    !['rejected', 'failed', 'verification_required'].includes(lead.status)
-  ).length;
-  const eligible = allLeads.filter((lead) => lead.raw?.commercialEligibility === 'eligible').length;
-  const verified = allLeads.filter((lead) => lead.raw?.verificationStatus === 'directory_verified').length;
+  const qualified = allLeads.filter(isGoodLead).length;
   const enriched = allLeads.filter((lead) => reached(lead, 'enriched')).length;
   const highPriority = allLeads.filter((lead) => reached(lead, 'high_priority')).length;
   const approved = allLeads.filter((lead) => reached(lead, 'approved')).length;
-  const outreachRecorded = allLeads.filter((lead) => (historyFor(lead).has('sent') && !['simulated', 'not_sent'].includes(lead.deliveryStatus || '')) || reached(lead, 'contacted')).length;
   const contacted = allLeads.filter((lead) => reached(lead, 'contacted')).length;
   const replied = allLeads.filter((lead) => reached(lead, 'replied')).length;
   const meetings = allLeads.filter((lead) => reached(lead, 'meeting')).length;
   const proposals = allLeads.filter((lead) => reached(lead, 'proposal')).length;
   const won = allLeads.filter((lead) => reached(lead, 'won')).length;
-  const stages = { discovered, eligible, verified, qualified, enriched, highPriority, approved, outreachRecorded, contacted, replied, meetings, proposals, won };
+  const stages = { discovered, qualified, enriched, highPriority, approved, contacted, replied, meetings, proposals, won };
   const rate = (numerator: number, denominator: number): number | null => denominator > 0 ? Number(((numerator / denominator) * 100).toFixed(2)) : null;
   const conversions = {
-    discoveryToQualified: rate(qualified, discovered),
+    // Businesses that still wait for their check say nothing about quality.
+    checkedToQualified: rate(qualified, allLeads.length),
     qualifiedToApproved: rate(approved, qualified),
     approvedToContacted: rate(contacted, approved),
     contactedToReply: rate(replied, contacted),
@@ -115,8 +115,6 @@ export function calculateRevenueMetrics(allLeads: FunnelLead[], discovered: numb
     wonCustomers,
     wonCustomersWithRevenue,
     completeness,
-    note: completeness === 'complete_for_won_customers'
-      ? 'Based on operator-recorded realized revenue for every won customer.'
-      : 'Unknown/partial until every won customer has an operator-recorded amount and currency.',
+    note: completeness === 'partial' ? 'Some won customers have no amount yet, so the real sum is higher.' : '',
   };
 }

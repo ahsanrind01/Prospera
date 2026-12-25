@@ -1,53 +1,54 @@
-# Calibration Loop & Empirical Weight Tuning
+# How the app learns which signals work
 
-## 1. Overview
-
-The Prospera Calibration Loop (`lib/calibration/`) bridges outbound intelligence scoring with real-world sales outcomes. By tracking conversions and closed deals against harvested pain/money signals, the engine computes statistically sound adjustments to lead scoring weights.
+Every signal has points, for example 45 for "customers say nobody answers". These points are estimates. The app compares them with real answers and suggests changes. You decide.
 
 ```
-+---------------------+     +--------------------------+     +--------------------------+
-| Real Sales Outcomes | --> |  Recompute Calibration   | --> |  Human Operator Review   |
-| (Won, Lost, Deals)  |     |  (Wilson 95% + MAE Clamps)     | (Mandatory Approval Gate)|
-+---------------------+     +--------------------------+     +--------------------------+
-                                                                          |
-                                                                          v
-+---------------------+     +--------------------------+     +--------------------------+
-|  Outreach Discovery | <-- |   Active Weights Cache   | <-- | Signal Weight Overrides  |
-|  (Prequalification) |     |     (60s In-Memory TTL)  |     |     (Database Table)     |
-+---------------------+     +--------------------------+     +--------------------------+
+contacted leads ──► good answers per signal ──► suggestion ──► you pick ──► new points
+(sent 21 to 81        (95% range, Wilson)       ±10 or ±15                  for the next
+ days ago)                                                                  decisions
 ```
 
----
+- Code: `server/services/calibration/`, `lib/telemetry/results.ts`
+- In the app: **Operations > Improve scoring** (the suggestions) and **What works** (the numbers)
 
-## 2. Statistical Foundations
+## What is counted
 
-### Wilson Score 95% Confidence Interval
-For small or noisy sample sizes, raw conversion ratios ($k/n$) are deceptive. The engine calculates the **Wilson score lower bound at 95% confidence**:
+- **Only businesses that you contacted.** A business that never got a message cannot answer.
+- **Only after 21 days.** The last message goes out on day 15. Before that, silence means nothing.
+- **Good answers, not sales.** Every answer that is not a no counts: a question, interest, a meeting, an offer, a client. Two sales a month are too few to learn from.
+- Only the reasons to write (problem and demand). A visit to your page is a result of the email, not a reason for it.
 
-$$\hat{p}_{lower} = \frac{\hat{p} + \frac{z^2}{2n} - z \sqrt{\frac{\hat{p}(1-\hat{p})}{n} + \frac{z^2}{4n^2}}}{1 + \frac{z^2}{n}}$$
+## When there is a suggestion
 
-where $z = 1.95996$ (two-tailed $\alpha = 0.05$).
+All of these must be true:
 
-### Safety Clamping & Minimum Sample Rules
-To prevent volatile fluctuations and overfitting:
-1. **Minimum Sample Gate**: Proposals require a minimum sample size of **$N \ge 30$** observed leads for that signal.
-2. **Delta Clamping**: Maximum adjustment per calibration cycle is clamped to $\pm 15$ points.
-3. **Absolute Bounds**: Weights are strictly bounded within $[5, 60]$.
+1. At least **30** contacted businesses had the signal (`CALIBRATION_MIN_SAMPLE`).
+2. The whole 95% range is above the average, or the whole range is below it. The range is the Wilson score interval with z = 1.96, because a plain percentage lies when the numbers are small: 2 of 10 is "20%", but the true value can be anything from 6% to 51%.
+3. The rate differs from the average by more than 20%.
+4. For more points: at least **5** good answers.
+5. The signal was not changed in the last **60** days. Otherwise the same answers would raise it again every day.
 
----
+The change is 10 points, or 15 when the difference is above 40%. A signal always stays between 5 and 60 points.
 
-## 3. Strict Human Operator Approval Invariant
+## Rules that stay
 
-**CRITICAL RULE**: Calibration reports are **NEVER** applied automatically.
-- Every recomputation produces a record with `status: 'proposed'`.
-- Overrides are only committed when an authorized operator explicitly clicks **"Approve & Apply Calibration"** and enters their operator name (`appliedBy`).
-- Active weights are cached in memory with a 60-second TTL and automatically consulted by `lib/signals/moneyPainGates.ts`.
+**Do not weaken any of these:**
 
----
+1. The end of the 95% range decides, not the plain rate.
+2. At least 30 businesses per signal.
+3. At most 15 points per change.
+4. **Nothing changes without you.** You pick each change and your name is stored with it.
+5. Every change can be undone.
 
-## 4. Operator Console Integration
+## How far to trust it
 
-Operators can monitor calibration through the **Operator Console -> Calibration & Weights** tab:
-- **Signal Performance Table**: Observed occurrences, won count, empirical conversion rate, and Wilson 95% lower bound.
-- **Weight Proposals Diff**: Side-by-side comparison of Default Weight vs Proposed Weight with Wilson rationale.
-- **Approval Actions**: Approve & Apply or Reject with permanent audit logging.
+We tested the rules with invented data in which no signal means anything:
+
+| | Suggestions made by pure chance |
+|---|---|
+| Before December 2026 | about 7 in every report |
+| Now | about 1 in every 5 to 8 reports |
+
+With data in which one signal really brings three times more answers, the app sees it in 36% to 58% of the reports.
+
+So: with less than about 300 contacted businesses, expect no suggestion, and that is right. When one comes, ask yourself if it makes sense before you use it.

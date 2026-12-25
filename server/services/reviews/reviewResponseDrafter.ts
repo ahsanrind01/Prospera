@@ -35,7 +35,7 @@ ${safePromptData('Review Text', reviewText)}`;
   const draftResponse = await LLMClient.generateRawText(
     'review_response_drafter',
     prompt,
-    { systemInstruction, temperature: 0.3 }
+    { systemInstruction, temperature: 0.3, tier: 'CHAT' }
   );
 
   const cleaned = draftResponse.trim().replace(/\s+/g, ' ');

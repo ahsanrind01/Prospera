@@ -17,6 +17,9 @@ export async function testTenantIsolation() {
     monthlyFee: 5000,
     agentMode: 'assist',
     escalationPhone: '+923000000001',
+    escalationEmail: null,
+    sourceLeadId: null,
+    notes: null,
     businessHours: { days: {}, timezone: 'Asia/Karachi' },
   });
 
@@ -33,12 +36,16 @@ export async function testTenantIsolation() {
     monthlyFee: 10000,
     agentMode: 'auto',
     escalationPhone: '+923000000002',
+    escalationEmail: null,
+    sourceLeadId: null,
+    notes: null,
     businessHours: { days: {}, timezone: 'Asia/Karachi' },
   });
 
   // 1. Create service under Client A
   const svcA = await db.createClientService(clientA.id, {
     name: 'Teeth Whitening',
+    description: null,
     durationMinutes: 60,
     price: 12000,
     currency: 'PKR',
@@ -62,6 +69,10 @@ export async function testTenantIsolation() {
     language: 'ur',
     isActive: true,
     sourceType: 'operator',
+    structured: null,
+    embedding: null,
+    embeddingModel: null,
+    updatedBy: null,
   });
 
   // Verify Client B cannot access Client A's knowledge

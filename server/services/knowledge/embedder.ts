@@ -36,7 +36,7 @@ export async function ingestClientKnowledge(
   // Call LLMClient.embed
   let embeddings: number[][];
   try {
-    embeddings = await LLMClient.embed('knowledge_embedder', embeddingTexts);
+    embeddings = await LLMClient.embed('knowledge_embedder', embeddingTexts, 'document');
   } catch (err: any) {
     logger.warn({ err: err.message, clientId }, 'Failed to compute embeddings; continuing with zero embeddings');
     embeddings = allChunks.map(() => []);
@@ -56,7 +56,7 @@ export async function ingestClientKnowledge(
       language: chunk.language,
       isActive: true,
       embedding: embedding || undefined,
-      embeddingModel: embedding ? 'text-embedding-004' : undefined,
+      embeddingModel: embedding ? LLMClient.getEmbeddingModel() : undefined,
       sourceType: chunk.sourceType,
       updatedBy: updatedBy || 'system',
     });
@@ -72,15 +72,17 @@ export async function ingestClientKnowledge(
 }
 
 /**
- * Re-embeds any existing knowledge records for a client that lack embeddings.
+ * Embeds a client's knowledge records that have no vector, or one from another model.
  */
 export async function reindexClientKnowledge(clientId: string): Promise<number> {
   const list = await db.getClientKnowledgeList(clientId, { activeOnly: true });
-  const missing = list.filter((k) => !k.embedding || k.embedding.length === 0);
+  const embeddingModel = LLMClient.getEmbeddingModel();
+  // Vectors from different models cannot be compared, so old ones are redone too.
+  const missing = list.filter((k) => !k.embedding || k.embedding.length === 0 || k.embeddingModel !== embeddingModel);
   if (missing.length === 0) return 0;
 
   const texts = missing.map((k) => `[${k.kind.toUpperCase()}] ${k.title || ''}\n${k.body}`);
-  const embeddings = await LLMClient.embed('knowledge_reindexer', texts);
+  const embeddings = await LLMClient.embed('knowledge_reindexer', texts, 'document');
 
   let updatedCount = 0;
   for (let i = 0; i < missing.length; i++) {
@@ -89,7 +91,7 @@ export async function reindexClientKnowledge(clientId: string): Promise<number> 
     if (embedding && embedding.length > 0) {
       await db.updateClientKnowledge(clientId, item.id, {
         embedding,
-        embeddingModel: 'text-embedding-004',
+        embeddingModel,
       });
       updatedCount++;
     }

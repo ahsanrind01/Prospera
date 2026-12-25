@@ -18,6 +18,9 @@ export async function testBookingEngine() {
     monthlyFee: 5000,
     agentMode: 'assist',
     escalationPhone: '+923005555555',
+    escalationEmail: null,
+    sourceLeadId: null,
+    notes: null,
     businessHours: {
       days: {
         1: { open: '09:00', close: '18:00' },
@@ -32,6 +35,7 @@ export async function testBookingEngine() {
 
   const service = await db.createClientService(client.id, {
     name: 'Initial Physiotherapy Assessment',
+    description: null,
     durationMinutes: 45,
     price: 3500,
     currency: 'PKR',
@@ -88,6 +92,9 @@ export async function testBookingEngine() {
     startAt: staleSlotTime,
     endAt: new Date(new Date(staleSlotTime).getTime() + 45 * 60000).toISOString(),
     customerName: 'Customer Stale',
+    conversationId: null,
+    resourceId: null,
+    notes: null,
     customerPhone: '+923004444444',
     holdExpiresAt: new Date(Date.now() - 60000).toISOString(), // Expired 1 min ago
     priceQuoted: 3500,

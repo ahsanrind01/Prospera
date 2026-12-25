@@ -13,6 +13,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
+import { Notice } from './Notice';
 import { ClientKnowledgeRecord, KnowledgeKind } from '../../types';
 
 interface KnowledgeEditorProps {
@@ -20,6 +21,8 @@ interface KnowledgeEditorProps {
 }
 
 export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) => {
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [records, setRecords] = useState<ClientKnowledgeRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -33,20 +36,11 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
   const [submitting, setSubmitting] = useState(false);
 
   const fetchKnowledge = async () => {
-    setLoading(true);
     try {
-      if (searchQuery.trim()) {
-        const res = await apiClient.post<any[]>(`/api/clients/${clientId}/knowledge/search`, {
-          query: searchQuery.trim(),
-          topK: 20,
-        });
-        setRecords(res);
-      } else {
-        const list = await apiClient.get<ClientKnowledgeRecord[]>(`/api/clients/${clientId}/knowledge`);
-        setRecords(list);
-      }
+      setRecords(await apiClient.get<ClientKnowledgeRecord[]>(`/api/clients/${clientId}/knowledge`));
+      setLoadError(null);
     } catch (err) {
-      console.error('Failed to fetch knowledge:', err);
+      setLoadError(err instanceof Error && err.message ? `Could not load the facts. ${err.message}` : 'Could not load the facts.');
     } finally {
       setLoading(false);
     }
@@ -54,7 +48,7 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
 
   useEffect(() => {
     fetchKnowledge();
-  }, [clientId, searchQuery]);
+  }, [clientId]);
 
   const handleAddChunk = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,22 +64,27 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
       setBody('');
       setIsAdding(false);
       await fetchKnowledge();
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to add knowledge chunk:', err);
+      setActionError(err instanceof Error && err.message ? `Could not add the fact. ${err.message}` : 'Could not add the fact.');
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDelete = async (chunkId: string) => {
-    if (!confirm('Are you sure you want to delete this knowledge chunk?')) return;
+    if (!confirm('Delete this fact? The AI will stop using it.')) return;
     try {
       await apiClient.delete(`/api/clients/${clientId}/knowledge/${chunkId}`);
       setRecords((prev) => prev.filter((r) => r.id !== chunkId));
+      setActionError(null);
     } catch (err) {
-      console.error('Failed to delete chunk:', err);
+      setActionError(err instanceof Error && err.message ? `Could not delete the fact. ${err.message}` : 'Could not delete the fact.');
     }
   };
+
+  const query = searchQuery.trim().toLowerCase();
+  const visibleRecords = query ? records.filter((r) => `${r.title} ${r.body}`.toLowerCase().includes(query)) : records;
 
   const getKindBadge = (k: KnowledgeKind) => {
     switch (k) {
@@ -124,14 +123,15 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
 
   return (
     <div className="space-y-4">
+      <Notice message={actionError || loadError} onDismiss={actionError ? () => setActionError(null) : undefined} />
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <BookOpen className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-            Tenant Knowledge Base & Grounding Chunks
+            What the AI knows about this client
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Grounded facts used by the AI agent to accurately answer customer queries and price/service questions.
+            The AI answers customers only from these facts. Add prices, opening hours and rules here.
           </p>
         </div>
 
@@ -140,7 +140,7 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
           className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm transition"
         >
           <Plus className="w-4 h-4" />
-          Add Chunk
+          Add a fact
         </button>
       </div>
 
@@ -153,7 +153,7 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
           <div className="flex gap-3">
             <div className="flex-1">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Chunk Title
+                Title
               </label>
               <input
                 type="text"
@@ -202,12 +202,12 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Body / Content
+              Text
             </label>
             <textarea
               value={body}
               onChange={(e) => setBody(e.target.value)}
-              placeholder="Detailed fact or policy statement. The AI assistant will rely strictly on this text..."
+              placeholder="Write the fact the way a customer should hear it."
               rows={3}
               className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg focus:outline-none focus:ring-1 focus:ring-indigo-500 font-sans"
               required
@@ -227,7 +227,7 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
               disabled={submitting}
               className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-sm transition"
             >
-              {submitting ? 'Embedding...' : 'Save & Embed'}
+              {submitting ? 'Saving…' : 'Save'}
             </button>
           </div>
         </form>
@@ -240,7 +240,7 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search knowledge by keyword or semantic query..."
+          placeholder="Search these facts"
           className="w-full pl-9 pr-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm"
         />
       </div>
@@ -248,13 +248,13 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
       {/* Records List */}
       <div className="space-y-2">
         {loading ? (
-          <div className="p-8 text-center text-xs text-slate-400">Loading knowledge chunks...</div>
-        ) : records.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-400">Loading…</div>
+        ) : visibleRecords.length === 0 ? (
           <div className="p-8 text-center bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 text-xs text-slate-400">
-            No knowledge chunks found. Add chunks above to train this client agent.
+            {records.length === 0 ? 'Nothing saved yet. Add the first fact so the AI can answer questions.' : 'No fact matches your search.'}
           </div>
         ) : (
-          records.map((r) => (
+          visibleRecords.map((r) => (
             <div
               key={r.id}
               className="p-4 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 transition space-y-2"
@@ -266,11 +266,10 @@ export const KnowledgeEditor: React.FC<KnowledgeEditorProps> = ({ clientId }) =>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] text-slate-400">
-                    Chunk #{r.chunkIndex ?? 0}
-                  </span>
                   <button
                     onClick={() => handleDelete(r.id)}
+                    aria-label={`Delete ${r.title}`}
+                    title="Delete"
                     className="p-1 text-slate-400 hover:text-rose-500 transition"
                   >
                     <Trash2 className="w-3.5 h-3.5" />

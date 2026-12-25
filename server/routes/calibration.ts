@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { db } from '../db/database';
 import { recomputeCalibration } from '../services/calibration/recomputeCalibration';
-import { applyReport, getActiveWeights, rejectCalibrationReport } from '../services/calibration/weightOverrides';
+import { applyReport, rejectCalibrationReport, ReportDecidedError, undoAdjustment } from '../services/calibration/weightOverrides';
 import {
   proposeSnippetsFromMetrics,
   approveCaseStudySnippet,
@@ -11,82 +11,41 @@ import { logger } from '../../lib/core/logger';
 
 export const calibrationRouter = Router();
 
-// --- Calibration Reports ---
+// --- Learning from the answers ---
 
-calibrationRouter.get('/calibration/reports', async (req: Request, res: Response) => {
-  try {
-    const { status } = req.query;
-    const reports = await db.listCalibrationReports(status as string | undefined);
-    return res.json(reports);
-  } catch (err: any) {
-    logger.error({ err: err.message }, 'Failed to list calibration reports');
-    return res.status(500).json({ error: 'Failed to list calibration reports' });
-  }
-});
+/** The newest first. */
+calibrationRouter.get('/calibration/reports', async (_req: Request, res: Response) => res.json(await db.listCalibrationReports()));
 
-calibrationRouter.post('/calibration/recompute', async (req: Request, res: Response) => {
-  try {
-    const { windowDays, windowStart, windowEnd } = req.body;
-    const report = await recomputeCalibration({
-      windowDays: windowDays ? Number(windowDays) : 60,
-      windowStart: typeof windowStart === 'string' ? windowStart : undefined,
-      windowEnd: typeof windowEnd === 'string' ? windowEnd : undefined,
-    });
-    return res.status(201).json(report);
-  } catch (err: any) {
-    logger.error({ err: err.message }, 'Failed to recompute calibration');
-    return res.status(500).json({ error: err.message || 'Failed to recompute calibration' });
-  }
-});
+calibrationRouter.post('/calibration/recompute', async (_req: Request, res: Response) => res.status(201).json(await recomputeCalibration()));
 
-calibrationRouter.get('/calibration/reports/:id', async (req: Request, res: Response) => {
-  try {
-    const report = await db.getCalibrationReport(req.params.id);
-    if (!report) return res.status(404).json({ error: 'Calibration report not found' });
-    return res.json(report);
-  } catch (err: any) {
-    logger.error({ err: err.message, id: req.params.id }, 'Failed to get calibration report');
-    return res.status(500).json({ error: 'Failed to get calibration report' });
-  }
-});
-
+/** Nothing changes without a name and at least one picked change. */
 calibrationRouter.post('/calibration/reports/:id/apply', async (req: Request, res: Response) => {
-  const { id } = req.params;
-  const { appliedBy, acceptedSignalTypes } = req.body;
-
+  const { appliedBy, acceptedSignalTypes } = req.body || {};
+  if (typeof appliedBy !== 'string' || !appliedBy.trim()) return res.status(400).json({ error: 'Enter your name first.' });
+  if (!Array.isArray(acceptedSignalTypes) || !acceptedSignalTypes.length) return res.status(400).json({ error: 'Pick at least one change.' });
   try {
-    if (typeof appliedBy !== 'string' || !appliedBy.trim() || !Array.isArray(acceptedSignalTypes)) {
-      return res.status(400).json({ error: 'appliedBy and acceptedSignalTypes are required' });
-    }
-    await applyReport({ reportId: id, appliedBy, acceptedSignalTypes });
-    return res.json(await db.getCalibrationReport(id));
-  } catch (err: any) {
-    logger.error({ err: err.message, id }, 'Failed to apply calibration report');
-    return res.status(500).json({ error: err.message || 'Failed to apply calibration report' });
+    const report = await applyReport({ reportId: req.params.id, appliedBy: appliedBy.trim(), acceptedSignalTypes });
+    return report ? res.json(report) : res.status(404).json({ error: 'Report not found' });
+  } catch (error) {
+    if (error instanceof ReportDecidedError) return res.status(409).json({ error: error.message });
+    throw error;
   }
 });
 
 calibrationRouter.post('/calibration/reports/:id/reject', async (req: Request, res: Response) => {
-  const { id } = req.params;
-  const { rejectedBy = 'operator' } = req.body;
-
-  try {
-    const report = await rejectCalibrationReport(id, rejectedBy);
-    return res.json(report);
-  } catch (err: any) {
-    logger.error({ err: err.message, id }, 'Failed to reject calibration report');
-    return res.status(500).json({ error: 'Failed to reject calibration report' });
-  }
+  const report = await rejectCalibrationReport(req.params.id, String(req.body?.rejectedBy || 'operator'));
+  return report ? res.json(report) : res.status(404).json({ error: 'Report not found' });
 });
 
-calibrationRouter.get('/calibration/weights', async (req: Request, res: Response) => {
-  try {
-    const weights = await getActiveWeights();
-    return res.json(weights);
-  } catch (err: any) {
-    logger.error({ err: err.message }, 'Failed to get active weights');
-    return res.status(500).json({ error: 'Failed to get active weights' });
-  }
+/** The changes that are in use now, and the way back. */
+calibrationRouter.get('/calibration/adjustments', async (_req: Request, res: Response) => {
+  const rows = await db.getActiveSignalWeightOverrides();
+  res.json(rows.map((row) => ({ signalType: row.signalType, points: row.weight, appliedBy: row.appliedBy, appliedAt: row.appliedAt })));
+});
+
+calibrationRouter.delete('/calibration/adjustments/:signalType', async (req: Request, res: Response) => {
+  await undoAdjustment(req.params.signalType);
+  res.json({ ok: true });
 });
 
 // --- Case Study Snippets ---
