@@ -5,11 +5,12 @@ import express from 'express';
 import { classifyInboundMessage, processInboundReply } from '../agents/replyClassifier';
 import { LLMClient } from '../lib/core/llmClient';
 import { db } from '../server/db/database';
+import { answerError, forwardAsyncErrors } from '../server/middleware/asyncErrors';
 import { metricsRouter } from '../server/routes/metrics';
 import { outreachRouter } from '../server/routes/outreach';
 import { repliesRouter } from '../server/routes/replies';
 import { listDueManualFollowUps } from '../server/services/outreach/followUpScheduler';
-import { checkSuppression, clearSuppressionStoreForTesting } from '../server/services/outreach/suppressionAndOutcomeStore';
+import { checkSuppression, clearSuppressionStoreForTesting, markDoNotContact } from '../server/services/outreach/suppressionAndOutcomeStore';
 import type { LeadRecord, RunRecord } from '../src/types';
 
 const DAY = 86_400_000;
@@ -55,6 +56,8 @@ export async function testReplies() {
   app.use(express.json());
   app.use('/replies', repliesRouter);
   app.use(outreachRouter, metricsRouter);
+  app.use(answerError);
+  forwardAsyncErrors(app);
   const server = app.listen(0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const ask = async (path: string, body?: unknown) => {
@@ -87,6 +90,13 @@ export async function testReplies() {
       ['Take me off your list', 'unsubscribe'],
       ['This is spam, leave us alone', 'hostile'],
       ['I am out of the office until January 4', 'auto_reply'],
+      ['band karo', 'unsubscribe'],
+      ['Bhai mat bhejo ye messages', 'unsubscribe'],
+      ['We already have a demo lined up elsewhere', 'not_now'],
+      ["We've already booked a call with another company", 'not_now'],
+      // What we wrote ourselves is no answer. Only the new part above the quote counts.
+      ['Sounds good, I am interested.\n\nOn Mon, Dec 14, 2026 at 9:02 AM Sam Reed wrote:\n> Not interested? Reply "no" and I will not write again. Unsubscribe', 'interested'],
+      ['How much is it?\n\n-----Original Message-----\nFrom: Sam\nIf you want to opt out, reply no.', 'question'],
     ];
     for (const [text, category] of readings) assert.equal((await classifyInboundMessage(text)).category, category, text);
 
@@ -135,6 +145,27 @@ export async function testReplies() {
       assert.equal((await checkSuppression(key)).doNotContact, true, `a no that was recorded by hand blocks ${JSON.stringify(key)}`);
     }
 
+    // The database is down at the moment they say no. Nobody may be told that the block is saved.
+    const { suppressOutreachContact } = db;
+    const lost = await contactedLead();
+    (db as any).suppressOutreachContact = async () => { throw new Error('the database does not answer'); };
+    const unsaved = await ask('/replies', { leadId: lost.id, category: 'unsubscribe' });
+    assert.equal(unsaved.status, 201, 'the answer itself is kept');
+    assert.deepEqual([unsaved.body.reply.status, unsaved.body.reply.requiresHumanReview], ['pending', true], 'it stays on the list until the block is saved');
+    assert.match(unsaved.body.reply.actionTaken, /could not be saved/i);
+    assert.equal(await followUpOf(lost.id, 30), undefined, 'the follow-ups end all the same');
+    assert.equal((await ask('/outreach/opt-out', { channel: 'email', contact: 'lost@example.com' })).status, 503, 'the user reads that it did not work');
+    const again1 = await ask(`/replies/${unsaved.body.reply.id}/resolve`, { handledBy: 'me', actionTaken: 'suppressed_lead' });
+    assert.equal(again1.status, 503);
+    // Saved, but the database does not have it afterwards: that is not saved either.
+    (db as any).suppressOutreachContact = async () => ({});
+    await assert.rejects(markDoNotContact({ email: 'nowhere@example.com', reason: 'no' }), /could not be saved/i);
+    db.suppressOutreachContact = suppressOutreachContact;
+    assert.equal((await ask(`/replies/${unsaved.body.reply.id}/resolve`, { handledBy: 'me', actionTaken: 'suppressed_lead' })).status, 200, 'the second try works');
+    assert.equal((await db.getLead(lost.id))!.status, 'not_interested');
+    clearSuppressionStoreForTesting();
+    assert.equal((await checkSuppression({ email: lost.enrichment!.detectedEmail })).doNotContact, true, 'the block is in the database, so a restart keeps it');
+
     // 5. An out-of-office message is no answer. The next message waits a week.
     const away = await contactedLead();
     await ask('/replies', { leadId: away.id, category: 'auto_reply' });
@@ -181,6 +212,13 @@ export async function testReplies() {
     assert.equal((await ask(`/leads/${second.id}/send`, {})).status, 400, 'one click sends once');
     const overview = (await ask('/operator-overview')).body;
     assert.ok(overview.bounceRate > 0 && overview.bounceRate < 1, `the share of emails that came back is measured: ${overview.bounceRate}`);
+
+    // A sample lead shows how the app looks. It is no result, so no report counts it.
+    const totals = async () => { const { totalLeads, contacted, funnel } = (await ask('/sales/metrics')).body; return [totalLeads, contacted, funnel.stages.discovered]; };
+    const beforeSample = await totals();
+    const sample = await contactedLead({ raw: { isSynthetic: true } });
+    assert.deepEqual(await totals(), beforeSample);
+    assert.equal((await ask(`/leads/${sample.id}/manual-outreach`, { channel: 'phone' })).status, 400, 'nobody can call an invented business');
 
     // 7. A second round, months later, starts with its own first message.
     const again = await contactedLead();

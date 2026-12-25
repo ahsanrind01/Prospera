@@ -350,7 +350,7 @@ Then: page opened +10, demo used +20, something changed +5, already has a text-b
 
 | Grade | Route |
 |---|---|
-| C1 | One person's address, checked |
+| C1 | One person's address, checked in the last 30 days |
 | C2 | One person's address, not checked. A small firm's own Gmail counts too |
 | C3 | Shared inbox such as info@ |
 | C4 | Contact form |
@@ -384,6 +384,8 @@ It runs only when an address can still change the decision. The order is by how 
 ```
 
 **Is it alive?** Does the domain accept mail (own DNS question, free), then QuickEmailVerification, then ZeroBounce. The result is `valid`, `invalid`, `catch_all` (accepts everything, so nobody knows) or `unknown`. An unchecked address is still an address (Law 2).
+
+**A check gets old.** `valid` counts for 30 days and only for the address that was checked (`emailCheck` in `contactRoutes.ts`). After that the address is "not checked" again, the lead window says so, and **Check again** asks once more. An old `valid` from Hunter is checked again too. Reason: people leave and mailboxes are closed, and too many emails that come back put the next ones into the spam folder.
 
 An address that came back once is never used again.
 
@@ -437,11 +439,15 @@ The app does not read your mailbox. On the Replies page you choose the business 
 | Question | `replied` | 4 hours |
 | Passes it on to somebody | `replied` | 8 hours |
 | Not now, wrong person | `replied` | 24 hours |
-| Not interested, unsubscribe, angry | On the do-not-contact list, for good | |
+| Not interested, unsubscribe, angry | On the do-not-contact list, for good: email, phone and the whole website | |
 | Out of office | No answer. The next message waits 7 days | |
 | Email came back | No answer. Another address is searched, or words for a call are written | |
 
 Only a chat message (WhatsApp and others) is sorted by the app: clear words first, then AI. **Only you or clear words can block a business for good.** When AI reads a no, the answer waits for you, because a wrong block loses a client for ever.
+
+**Only what they wrote counts.** Everything from the quoted old message on is cut off first. Our own email says "reply no", so it would read as their no.
+
+**The block is only "saved" when it is in the database.** Each entry is written, read back, and missed ones are reported. If the database does not answer, the app says so (503), the answer stays on the Replies page, and you press "Will not contact them again" once more. On a platform such as Facebook the block holds for that one page, never for everybody there.
 
 **Any answer from a person ends the follow-ups.**
 
@@ -616,7 +622,7 @@ Text from websites and reviews is cleaned and marked as data before it goes into
 
 **Client engine:** see `AGENT.md`. The short form: every question to the database carries the client's id; prices, times and addresses come only from stored data; every message goes out through one function; a client starts in "assist" mode, where a person approves each answer.
 
-**Login** (`server/middleware/auth.ts`): one password, `APP_PASSWORD`. It protects every address under `/api`. Open on purpose: `/api/health`, the login itself, the webhooks of Meta, `/api/delivery/*` (phone system, chat and form on a client's site), and the pages and demos. `tests/login.test.ts` asks every route as a stranger and fails when a new one is open. **Without the password everybody who knows the address can read and change all leads.** That is fine on your own computer only.
+**Login** (`server/middleware/auth.ts`): one password, `APP_PASSWORD`. It protects every address under `/api`. Open on purpose: `/api/health`, the login itself, the webhooks of Meta, `/api/delivery/*` (phone system, chat and form on a client's site), and the pages and demos. `tests/login.test.ts` asks every route as a stranger and fails when a new one is open. **Without the password everybody who knows the address can read and change all leads.** That is fine on your own computer only, so `npm start` (the version for a server) does not start without `APP_PASSWORD` and `DATABASE_URL`. `APP_ACCESS_TOKEN` from an older `.env` file works as the password too, so an update never opens an app that was closed.
 
 **Limits:** 600 requests a minute for the app, 300 contact actions an hour, 10 wrong passwords in 15 minutes.
 
@@ -631,6 +637,9 @@ So that nobody builds it again without a new reason.
 | Second AI judge ("arbiter"), 7-part AI score, AI profile of the buyer, AI offer choice | Several AI calls per lead that judged the same facts again. They used up the free requests, and another model could give another answer. |
 | Screenshot analysis of websites | Cost time on every lead. An owner does not feel "your site looks old". |
 | Comparison with other businesses in the city | Too few businesses of one trade in one city for a fair comparison |
+| "Callback research" as a search type of its own (December 2026) | It found leads for one service only, and every email had to be prepared by hand. Its good parts are in the normal search: the 30-day limit of an email check, the do-not-contact list that is read back, the wording rules for answers |
+| Two tokens at the login (`APP_ACCESS_TOKEN`, `ADMIN_TOKEN`) | One person uses the app, so one password is enough. The browser keeps a signed cookie instead of the tokens |
+| Open address for opt-outs without a login | No email links to it, and a stranger could block your contacts with it |
 | Limit of contacts per city, city pause | Stopped good leads. The waiting list and the 30-day pause do the job. |
 | Search by social pages, Instagram and Facebook scraping | No free plan that is enough, and no way to write first there |
 | Yelp | Its API costs money since 2024 |
@@ -693,7 +702,7 @@ npm test             all tests; no keys, no internet and no database needed
 
 - Tests never use real keys and never touch the budget files in `data/`.
 - A fault gets a failing test first, then the fix.
-- `npm test` has one known failure: `reviewsAndCampaigns` expects the opt-out words "band karo", "mat bhejo" and "rok do", which were taken out of the client engine on 31 August 2026. Either the words come back or the test goes. That is a decision for the owner.
+- All tests pass. Never switch one off to get there.
 
 ---
 

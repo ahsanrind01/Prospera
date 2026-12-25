@@ -22,8 +22,9 @@ export function testProsperaFixes() {
   assert.equal(isBotChallengeHtml(''), false);
 
   // The address of one agent at a brokerage is not the address of the person who decides.
-  const brokerage: any = { name: 'Kentwood Real Estate', category: 'Real estate agency', website: 'https://kentwood.com', contactVerification: { email: 'provider_verified' } };
-  const grade = (email: string) => contactGrade(buildContactRoutes(brokerage, { detectedEmail: email } as any));
+  const brokerage: any = { name: 'Kentwood Real Estate', category: 'Real estate agency', website: 'https://kentwood.com' };
+  const grade = (email: string) => contactGrade(buildContactRoutes(
+    { ...brokerage, contactVerification: { email: 'provider_verified', emailConfirmed: { address: email, at: new Date().toISOString() } } }, { detectedEmail: email } as any));
   assert.equal(grade('denverheather@kentwood.com'), 'C3');
   assert.equal(grade('info@kentwood.com'), 'C3');
 

@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
-import { logger } from '../lib/core/logger';
-import { forwardAsyncErrors } from './middleware/asyncErrors';
+import { answerError, forwardAsyncErrors } from './middleware/asyncErrors';
 import { apiLimiter, requireLogin } from './middleware/auth';
 import { authRouter } from './routes/auth';
 import { calibrationRouter } from './routes/calibration';
@@ -75,15 +74,7 @@ export function createApp(): Express {
   app.use('/api', outreachRouter);
   app.use('/api', metricsRouter);
 
-  // Central API Error Boundary
-  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
-    const requestId = (req as any).requestId || randomUUID();
-    logger.error({ requestId, path: req.path, method: req.method, err: err?.message, stack: err?.stack }, 'Unhandled API error');
-    if (res.headersSent) return;
-    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
-    res.status(status).json({ error: status === 500 ? 'Internal server error' : (err?.message || 'Request failed'), code: err?.code || (status === 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR'), requestId });
-  });
-
+  app.use(answerError);
   forwardAsyncErrors(app);
   return app;
 }

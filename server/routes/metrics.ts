@@ -11,8 +11,11 @@ import { buildEvidenceCoverageMetrics, buildHumanGateMetrics, buildLeadCoverageM
 import { getSecurityPosture } from '../../lib/telemetry/securityPosture';
 import { getProviderCircuitSnapshot } from '../../lib/budget/providerCircuitBreaker';
 import { DEFAULT_MIN_SCORE } from '../../lib/leadEngine/leadDecision';
+import { isSample } from '../../lib/leadEngine/leadStateMachine';
 
 export const metricsRouter = Router();
+
+const realLeads = async () => (await db.listLeads()).filter((lead) => !isSample(lead));
 
 /**
  * GET /api/metrics/operator-overview
@@ -30,7 +33,7 @@ metricsRouter.get('/operator-overview', async (_req: Request, res: Response): Pr
       db.listInboundReplies({ status: 'pending', requiresHumanReview: true }),
       db.listOutreachAttempts(),
       listLeadPages(),
-      db.listLeads(),
+      realLeads(),
     ]);
 
     const sendsToday = attempts.filter((attempt) => {
@@ -94,8 +97,8 @@ metricsRouter.get('/security/posture', (_req: Request, res: Response) => {
 
 metricsRouter.get('/sales/metrics', async (req: Request, res: Response) => {
   try {
-    const allLeads = await db.listLeads();
-    const allRuns = await db.listRuns();
+    const allLeads = await realLeads();
+    const allRuns = (await db.listRuns()).filter((run) => !run.isDemoMode);
     const costEntries = await db.listCosts();
     const telemetryRecords = await db.listAgentTelemetry();
     const statusTransitions = await db.listStatusTransitions();
@@ -315,7 +318,7 @@ metricsRouter.get('/signal-emissions', async (req: Request, res: Response): Prom
   try {
     const days = Math.min(90, Math.max(1, Number(req.query.days || 30)));
     const cutoffMs = Date.now() - days * 86400000;
-    const leads = await db.listLeads();
+    const leads = await realLeads();
 
     // Emission telemetry is based on observation/harvest timestamps, not lead
     // creation time. A temporal refresh of an older lead must be visible here.

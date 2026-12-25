@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { db } from '../db/database';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
-import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
+import { canTransitionLead, isSample } from '../../lib/leadEngine/leadStateMachine';
 import { permissionNeeded } from '../../lib/leadEngine/permission';
 import { normalizeE164Phone } from '../../lib/leadEngine/phone';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
@@ -59,14 +59,15 @@ outreachRouter.post('/outreach/opt-out', outreachLimiter, async (req: Request, r
     return res.status(400).json({ error: 'Valid contact and channel are required.' });
   }
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 200) : 'recipient_opt_out';
-  const control = await db.suppressOutreachContact(`${channel}:${contact}`, channel, reason);
   await markDoNotContact(channel === 'email' ? { email: contact, reason } : { phone: String(req.body.contact), reason });
+  const control = await db.suppressOutreachContact(`${channel}:${contact}`, channel, reason);
   res.json({ ok: true, suppressed: true, control });
 });
 
 outreachRouter.post('/leads/:id/manual-outreach', outreachLimiter, async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  if (isSample(lead)) return res.status(400).json({ error: 'This is a sample lead, so there is nobody to contact.' });
   const allowedChannels = ['email', 'phone', 'whatsapp', 'instagram', 'facebook', 'linkedin', 'contact_form'];
   const channel = String(req.body?.channel || lead.contactStrategy?.recommendedChannel || '');
   if (!allowedChannels.includes(channel)) return res.status(400).json({ error: 'Unsupported manual outreach channel.' });

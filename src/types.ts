@@ -216,6 +216,8 @@ export interface ContactVerification {
   phoneValid?: boolean | null;
   emailDomain?: string | null;
   emailSource?: string | null;
+  /** Which address a checking service confirmed, and when. */
+  emailConfirmed?: { address: string; at: string };
   entityMatch?: 'matched' | 'partial' | 'unmatched' | 'unknown';
 }
 

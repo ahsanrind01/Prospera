@@ -6,7 +6,7 @@ import { LLMClient } from '../lib/core/llmClient';
 import { db } from '../server/db/database';
 import { outreachRouter } from '../server/routes/outreach';
 import { listDueManualFollowUps } from '../server/services/outreach/followUpScheduler';
-import { checkSuppression, clearSuppressionStoreForTesting } from '../server/services/outreach/suppressionAndOutcomeStore';
+import { checkSuppression, clearSuppressionStoreForTesting, markDoNotContact } from '../server/services/outreach/suppressionAndOutcomeStore';
 import type { LeadRecord } from '../src/types';
 
 let count = 0;
@@ -66,6 +66,15 @@ export async function testOutreachRules() {
     const uninterested = await saveLead('sent');
     assert.equal((await post(`/leads/${uninterested.id}/outcome`, { status: 'not_interested' })).status, 200);
     assert.equal((await checkSuppression({ email: uninterested.enrichment!.detectedEmail })).doNotContact, true, 'an answer that was recorded by hand counts too');
+
+    // The block holds for the whole website, but never for everybody who has a page on the same platform.
+    await markDoNotContact({ website: 'https://www.smithplumbing.example.com/dallas?utm_source=google', reason: 'They said no' });
+    assert.equal((await checkSuppression({ website: 'http://smithplumbing.example.com/' })).doNotContact, true, 'another page of the same business');
+    await markDoNotContact({ website: 'https://www.facebook.com/profile.php?id=111', reason: 'They said no' });
+    assert.equal((await checkSuppression({ website: 'https://facebook.com/profile.php?id=111&ref=page' })).doNotContact, true, 'the same page on Facebook');
+    assert.equal((await checkSuppression({ website: 'https://facebook.com/profile.php?id=222' })).doNotContact, false, 'another business on Facebook');
+    await markDoNotContact({ website: 'https://sites.google.com/view/smith-roofing/home', reason: 'They said no' });
+    assert.equal((await checkSuppression({ website: 'https://sites.google.com/view/jones-roofing/home' })).doNotContact, false, 'another business at the same website builder');
 
     // 4. A call or a form that was done by hand.
     const called = await saveLead('qualified_no_contact', {}, { detectedEmail: undefined });

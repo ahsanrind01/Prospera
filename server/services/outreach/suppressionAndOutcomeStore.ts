@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { db } from '../../db/database';
 import { logger } from '../../../lib/core/logger';
 import { normalizeE164Phone } from '../../../lib/leadEngine/phone';
+import { isOwnedBusinessWebsite, websiteHost } from '../../../agents/enrichment/lib/websiteUrl';
 import type { LeadRecord } from '../../../src/types';
 
 export const DEFAULT_COOLDOWN_DAYS = 30;
@@ -47,6 +48,19 @@ function normalizeKey(val: string): string {
   return val.trim().toLowerCase().replace(/^(https?:\/\/)?(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
 }
 
+/**
+ * A no holds for the whole website of a business, whatever page we know. On a
+ * platform such as Facebook it holds for that one page, because the address in
+ * front of it belongs to thousands of businesses.
+ */
+function websiteKeys(website: string): string[] {
+  const page = normalizeKey(website);
+  if (isOwnedBusinessWebsite(website)) return [...new Set([websiteHost(website), page])];
+  // Facebook pages without a name differ only in this number.
+  const id = /[?&]id=(\d+)/.exec(website)?.[1];
+  return [id ? `${page}?id=${id}` : page];
+}
+
 function extractEntityKeys(params: { leadId?: string | null; phone?: string | null; email?: string | null; website?: string | null }): string[] {
   const keys: string[] = [];
   if (params.leadId?.trim()) keys.push(`id:${normalizeKey(params.leadId)}`);
@@ -55,7 +69,7 @@ function extractEntityKeys(params: { leadId?: string | null; phone?: string | nu
     if (normPhone.length >= 7) keys.push(`phone:${normPhone}`);
   }
   if (params.email?.trim()) keys.push(`email:${normalizeKey(params.email)}`);
-  if (params.website?.trim()) keys.push(`web:${normalizeKey(params.website)}`);
+  if (params.website?.trim()) keys.push(...websiteKeys(params.website).map((key) => `web:${key}`));
   return keys;
 }
 
@@ -147,9 +161,16 @@ export async function checkSuppression(params: SuppressionCheckParams): Promise<
   return { isSuppressed: false, inCooldown: false, doNotContact: false };
 }
 
-/**
- * Marks a lead as "Do Not Contact" (permanent suppression).
- */
+/** The block works until the next restart only. Whoever asked for it must hear that, because we promised never to write again. */
+export class BlockNotSaved extends Error {
+  readonly code = 'BLOCK_NOT_SAVED';
+  readonly statusCode = 503;
+  constructor() {
+    super('The do-not-contact entry could not be saved, because the database did not answer. Try again in a minute.');
+  }
+}
+
+/** Marks a business as "do not contact" for good. Throws when that is not safely in the database. */
 export async function markDoNotContact(params: {
   leadId?: string | null;
   phone?: string | null;
@@ -159,27 +180,23 @@ export async function markDoNotContact(params: {
 }): Promise<void> {
   const keys = extractEntityKeys(params);
   const now = new Date().toISOString();
+  const unsaved: string[] = [];
 
   for (const k of keys) {
-    const record: SuppressionRecord = {
-      id: randomUUID(),
-      entityKey: k,
-      channel: 'all',
-      lastContactedAt: null,
-      doNotContact: true,
-      reason: params.reason,
-      createdAt: now,
-      updatedAt: now,
-    };
-    MEMORY_SUPPRESSIONS.set(k, record);
+    MEMORY_SUPPRESSIONS.set(k, {
+      id: randomUUID(), entityKey: k, channel: 'all', lastContactedAt: null, doNotContact: true, reason: params.reason, createdAt: now, updatedAt: now,
+    });
+    // One key that fails does not keep the others out.
     try {
       await db.suppressOutreachContact(k, 'all', params.reason);
+      if (!(await db.getOutreachControl(k))?.suppressed) unsaved.push(k);
     } catch (error: any) {
-      logger.error({ err: error?.message, key: k }, '[SuppressionStore] The do-not-contact entry is only in memory. It is lost at the next restart.');
+      logger.error({ err: error?.message }, '[SuppressionStore] A do-not-contact entry could not be saved');
+      unsaved.push(k);
     }
   }
-
-  logger.info({ keys, reason: params.reason }, '[SuppressionStore] Flagged entity as do_not_contact');
+  if (unsaved.length) throw new BlockNotSaved();
+  logger.info({ entries: keys.length, reason: params.reason }, '[SuppressionStore] Added to the do-not-contact list');
 }
 
 /** The business said no. Blocks its email address, phone and website, so a later search cannot bring it back either. */

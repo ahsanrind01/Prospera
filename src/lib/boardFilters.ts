@@ -1,4 +1,5 @@
 import type { LeadRecord, LeadStatus } from '../types';
+import { buildContactRoutes } from '../../lib/leadEngine/contactRoutes';
 import { serviceOf, SERVICES, servicesOf } from '../../lib/leadEngine/services';
 import { SIGNALS } from '../../lib/signals/signalList';
 import { findTrade } from '../../lib/leadEngine/trades';
@@ -154,7 +155,7 @@ function offers(lead: LeadRecord, { service, alsoFits }: BoardFilters): boolean 
 export function filterLeads(leads: LeadRecord[], filters: BoardFilters, now = Date.now()): LeadRecord[] {
   const is = (wanted: string, value: string | null | undefined) => wanted === 'all' || wanted === value;
   return leads.filter((lead) => {
-    const addressChecked = ['provider_verified', 'operator_verified'].includes(lead.raw.contactVerification?.email || '');
+    const addressChecked = () => buildContactRoutes(lead.raw, lead.enrichment, now).some((route) => route.type === 'email' && route.confidence === 'verified');
     const isOld = now - Date.parse(lead.signalHarvest?.harvestedAt || lead.updatedAt) > OLD_FACTS_MS;
     return is(filters.runId, lead.runId)
       && inStage(lead.status, filters.stage)
@@ -165,7 +166,7 @@ export function filterLeads(leads: LeadRecord[], filters: BoardFilters, now = Da
       && is(filters.website, lead.enrichment?.websiteQuality)
       && is(filters.contact, lead.contactabilityGrade || 'C0')
       && is(filters.evidence, lead.scoring?.evidenceTier)
-      && is(filters.address, addressChecked ? 'checked' : 'unchecked')
+      && (filters.address === 'all' || filters.address === (addressChecked() ? 'checked' : 'unchecked'))
       && is(filters.age, isOld ? 'stale_only' : 'fresh_only')
       && is(filters.allowed, isLeadSuppressed(lead) ? 'suppressed' : 'clear')
       && (!filters.newsOnly || newsOf(lead, now) !== null)

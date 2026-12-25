@@ -10,6 +10,7 @@ export const OPT_OUT_PATTERNS = [
   /no\s*more/i,
   /remove\s*me/i,
   /do\s*not\s*message/i,
+  /\b(?:band\s+karo|mat\s+bhejo|rok\s+do)\b/i,
 ];
 
 function defaultCampaignLanguage(client: { country?: string | null; city?: string | null }): string {

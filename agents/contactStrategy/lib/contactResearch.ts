@@ -1,10 +1,11 @@
 import type { ContactDiscoveryEvidence, ContactResearchRecord, EnrichmentOutput, RawLeadData } from '../../../src/types';
 import { meteredLookup, readAnswer } from '../../../lib/budget/meteredLookup';
 import { isProviderConfigured, MeteredProvider } from '../../../lib/budget/providerBudgetTracker';
+import { EMAIL_CHECK_DAYS } from '../../../lib/leadEngine/contactRoutes';
 import { isOnBusinessDomain, isSideInbox, rankBusinessEmails } from '../../../lib/leadEngine/emailSanity';
 import { marketOf } from '../../../lib/leadEngine/permission';
 import { assessContactVerification } from '../../enrichment/lib/contactVerification';
-import { isOwnedBusinessWebsite } from '../../enrichment/lib/websiteUrl';
+import { isOwnedBusinessWebsite, websiteHost } from '../../enrichment/lib/websiteUrl';
 import { contactResearchCacheKey, getCachedContactResearch, setCachedContactResearch } from './contactResearchCache';
 import { canCheckMailboxes, checkEmail, domainAcceptsMail, EmailStatus, isDeadAddress } from './emailCheck';
 import { findWebPresence } from './webPresence';
@@ -31,8 +32,9 @@ export function pickHunterEmail(emails: any[], domain: string): { email: string;
     .filter((item) => typeof item?.value === 'string' && item.value.toLowerCase().endsWith(`@${domain}`))
     .sort((a, b) => rank(b) - rank(a))[0];
   if (!best) return null;
-  const checked = best.verification?.status;
-  return { email: best.value.toLowerCase(), status: checked === 'valid' ? 'valid' : checked === 'accept_all' ? 'catch_all' : 'unknown' };
+  const { status, date } = best.verification || {};
+  const old = Date.now() - Date.parse(date || '') > EMAIL_CHECK_DAYS * 86_400_000;
+  return { email: best.value.toLowerCase(), status: status === 'valid' && !old ? 'valid' : status === 'accept_all' ? 'catch_all' : 'unknown' };
 }
 
 /** The owner's own name first, then the inbox names most local firms use. */
@@ -116,7 +118,7 @@ export async function researchContacts(
     }
   }
 
-  const domain = site ? new URL(site).hostname.toLowerCase().replace(/^www\./, '') : null;
+  const domain = websiteHost(site) || null;
   if (!settled() && domain && isProviderConfigured('hunter')) {
     const { status, value, reason } = await meteredLookup('hunter', async () => {
       const query = new URLSearchParams({ domain, limit: '10', api_key: process.env.HUNTER_API_KEY!.trim() });
@@ -165,6 +167,7 @@ export function applyContactResearch(raw: RawLeadData, enrichment: EnrichmentOut
   raw.contactVerification = assessContactVerification(raw, enrichment);
   if (found.emailStatus === 'valid') {
     raw.contactVerification.email = 'provider_verified';
+    raw.contactVerification.emailConfirmed = { address: found.email!.toLowerCase(), at: found.records.filter((record) => record.emailStatus === 'valid').at(-1)?.observedAt || new Date().toISOString() };
     raw.contactVerification.hasActuallyVerifiedPath = true;
   } else if (isDeadAddress(found.emailStatus)) {
     raw.contactVerification.email = 'invalid';

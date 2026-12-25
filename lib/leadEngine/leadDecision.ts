@@ -127,7 +127,7 @@ export function decideLead(input: {
   const { raw, enrichment, harvest, minScore = DEFAULT_MIN_SCORE, goOn = false, now = new Date() } = input;
   const inDays = (days: number) => new Date(now.getTime() + days * DAY).toISOString();
   const signals = harvest.signals || [];
-  const routes = buildContactRoutes(raw, enrichment);
+  const routes = buildContactRoutes(raw, enrichment, now.getTime());
   const grade = contactGrade(routes);
   const emailBlockedBy = permissionNeeded(raw, enrichment, 'email');
   const canEmail = ['C1', 'C2', 'C3'].includes(grade) && !emailBlockedBy;

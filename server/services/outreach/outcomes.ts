@@ -33,10 +33,10 @@ export async function recordOutcome(lead: LeadRecord, status: SalesOutcome['stat
     revenueType: details.revenueType ?? before?.revenueType ?? null,
     updatedAt: now,
   };
+  // The emails promise it: who says no is never contacted again. When that cannot be saved, the lead stays where it is and the user hears it.
+  if (status === 'not_interested') await suppressLead(lead, details.reason || 'They are not interested');
   const { transitioned, updated } = await db.transitionLeadStatus(lead.id, lead.status, status, { salesOutcome }, 'sales_outcome');
   if (!transitioned) return null;
-  // The emails promise it: who says no is never contacted again.
-  if (status === 'not_interested') await suppressLead(lead, details.reason || 'They are not interested');
   emitTrace({
     runId: lead.runId, leadId: lead.id, leadName: lead.raw.name, agent: 'human_gate', status: 'completed',
     message: `"${lead.raw.name}" is now "${status.replace(/_/g, ' ')}".${details.lostReason ? ` Reason: ${details.lostReason}.` : ''}${details.notes ? ` Notes: ${details.notes}` : ''}`,

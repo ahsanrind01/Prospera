@@ -16,8 +16,19 @@ export function isConfiguredSecret(value: unknown): value is string {
   ].includes(normalized) && !normalized.startsWith('your_') && !normalized.startsWith('my_');
 }
 
-/** Without APP_PASSWORD everybody who can open the address can use the app. That is fine on your own computer only. */
-export const appPassword = () => process.env.APP_PASSWORD?.trim() || null;
+/**
+ * Without a password everybody who can open the address can use the app. That
+ * is fine on your own computer only. APP_ACCESS_TOKEN is the name that older
+ * .env files use.
+ */
+export const appPassword = () => process.env.APP_PASSWORD?.trim()
+  || (isConfiguredSecret(process.env.APP_ACCESS_TOKEN) ? process.env.APP_ACCESS_TOKEN.trim() : null);
+
+/** What a server that others can reach cannot do without. */
+export const missingInProduction = (): string[] => [
+  ...(isConfiguredSecret(process.env.DATABASE_URL) ? [] : ['DATABASE_URL']),
+  ...(appPassword() ? [] : ['APP_PASSWORD']),
+];
 
 const COOKIE = 'prospera_session';
 const SESSION_MS = 30 * 86_400_000;

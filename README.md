@@ -66,11 +66,26 @@ Together that is enough for about 200 first emails a month. (Calculated, not mea
 
 ## Before others can open the app
 
-1. Set `APP_PASSWORD`. Without it, everybody who knows the address can read and change your leads.
+1. Set `APP_PASSWORD`. Without it, everybody who knows the address can read and change your leads. `npm start` refuses to start without it.
 2. Set `PUBLIC_BASE_URL` to the public address. Only then do hot leads get a page and a demo.
 3. `npm run build`, then `npm start`.
 
 A hosted database with a free plan counts what is read and how long it is awake. The app asks its database every minute, so stop the app when you do not work, or use the local database.
+
+## Updating a copy that you already use
+
+1. Make a copy of your database, and keep your `.env` file. The app adds what is missing to the database at the next start.
+2. **Never change `CHANNEL_CRED_KEY`.** The saved access keys of your clients cannot be read without it.
+3. Get the new version:
+
+```bash
+git checkout main
+git pull
+npm install
+npm run dev
+```
+
+4. `APP_PASSWORD` takes the place of `APP_ACCESS_TOKEN` and `ADMIN_TOKEN`. The old `APP_ACCESS_TOKEN` still works as the password. New settings stand in `.env.example`, and **Settings > Services** shows what is missing.
 
 ## Checks
 
@@ -79,7 +94,7 @@ npm run lint
 npm test
 ```
 
-The tests need no keys, no internet and no database. One test fails since August 2026 and is a decision for you: `PROSPERA_TECHNICAL_SPEC.md` §21.
+The tests need no keys, no internet and no database.
 
 ## Documents
 

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { LeadRecord, ScoringDimension, ServiceId } from '../../types';
-import { buildContactRoutes, emailRoute } from '../../../lib/leadEngine/contactRoutes';
+import { buildContactRoutes, emailCheck, emailRoute } from '../../../lib/leadEngine/contactRoutes';
 import { nextCheckAt } from '../../../lib/leadEngine/nextCheck';
 import { priceOf, serviceById, serviceOf, SERVICES, servicesOf } from '../../../lib/leadEngine/services';
 import { buildBrief } from '../../../agents/drafting/talkingPoints';
@@ -149,7 +149,7 @@ const Contact: React.FC<{ lead: LeadRecord; reviewPacket?: any }> = ({ lead, rev
     const is = (route?: { channel: string; destination: string } | null) => route?.channel === channel && route.destination.toLowerCase() === value.toLowerCase();
     return is(plan?.primaryRoute) ? 'first' : is(plan?.backupRoute) ? 'backup' : null;
   };
-  const checked = ['provider_verified', 'operator_verified'].includes(checks?.email || '');
+  const check = emailCheck(raw, enrichment);
   const lineType = checks?.phoneLineType && checks.phoneLineType !== 'unknown' ? ` (${checks.phoneLineType === 'voip' ? 'internet number' : checks.phoneLineType})` : '';
   const digits = (value: string) => value.replace(/\D/g, '');
   const others = [
@@ -193,7 +193,7 @@ const Contact: React.FC<{ lead: LeadRecord; reviewPacket?: any }> = ({ lead, rev
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className={muted}>{ROUTE_NAMES[route.type] || humanize(route.type)}{route.type === 'phone' && lineType}</span>
                 {use && <Badge tone={use === 'first' ? 'good' : 'none'}>{use === 'first' ? 'Use this first' : 'If that fails'}</Badge>}
-                {route.type === 'email' && <Badge tone={checked ? 'good' : 'warn'}>{checked ? 'Address exists' : 'Not checked'}</Badge>}
+                {route.type === 'email' && <Badge tone={route.confidence === 'verified' ? 'good' : 'warn'}>{route.confidence === 'verified' ? 'Address exists' : check ? `Checked ${check.daysAgo} days ago, so check again` : 'Not checked'}</Badge>}
                 {route.type === 'email' && route.person && <Badge>One person reads it</Badge>}
               </div>
               <div className="flex items-center gap-1">

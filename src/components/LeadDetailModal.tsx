@@ -20,7 +20,7 @@ import { LeadEvidence } from './lead/LeadEvidence';
 import { Section } from './lead/LeadKit';
 import { LeadDetailErrorBoundary } from './LeadDetailErrorBoundary';
 import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
-import { emailRoute } from '../../lib/leadEngine/contactRoutes';
+import { emailCheck, emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { permissionNeeded } from '../../lib/leadEngine/permission';
 import {
   approvalBlocker,
@@ -542,12 +542,17 @@ const LeadDetailDialog: React.FC<
     : permissionReason && !hasPermission
     ? 'This business has to agree before you write. See "Permission to contact" in the Message tab.'
     : null;
+  // An address that is gone brings the email back, and too many of those put the next emails into the spam folder.
+  const oldCheck = ['awaiting_approval', 'approved'].includes(lead.status) && draftChannel === 'email' ? emailCheck(lead.raw, lead.enrichment) : null;
+  const addressIsOld = Boolean(oldCheck && !oldCheck.fresh);
   const nextStepHint = isSynthetic
     ? sampleOnly
     : approveBlockedBy
     ? approveBlockedBy
     : isEditingDraft
     ? 'Save or discard your changes first.'
+    : addressIsOld
+    ? `The address was checked ${oldCheck!.daysAgo} days ago and may be gone by now. Press "Check again" before you write.`
     : lead.status === 'awaiting_approval'
     ? 'Read the draft, then approve or reject. Approving does not send anything.'
     : sendBlockedBy
@@ -1088,7 +1093,7 @@ const LeadDetailDialog: React.FC<
                     Reject
                   </button>
                 )}
-                {onCheckAgain && putAside && !isSynthetic && (
+                {onCheckAgain && (putAside || addressIsOld) && !isSynthetic && (
                   <button
                     type="button"
                     disabled={actionBusy}

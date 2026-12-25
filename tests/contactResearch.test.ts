@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { applyContactResearch, researchContacts } from '../agents/contactStrategy/lib/contactResearch';
+import { applyContactResearch, pickHunterEmail, researchContacts } from '../agents/contactStrategy/lib/contactResearch';
 import { assessContactVerification } from '../agents/enrichment/lib/contactVerification';
 import { resetProviderCircuits } from '../lib/budget/providerCircuitBreaker';
-import { emailRoute } from '../lib/leadEngine/contactRoutes';
+import { buildContactRoutes, emailCheck, emailRoute } from '../lib/leadEngine/contactRoutes';
 import { clearWebSearchCache } from '../lib/search/webSearch';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -164,6 +164,24 @@ export async function testContactResearch() {
     assert.equal(raw.contactVerification.email, 'provider_verified');
     applyContactResearch(raw, enrichment, { email: `mike@${domainOf(gum)}`, emailStatus: 'invalid', records: [], evidence: null });
     assert.equal(emailRoute(raw, enrichment), null);
+
+    // A mailbox that existed in spring can be gone in summer, so a check counts for 30 days, and only for the address that was checked.
+    const confirmed = site(`mike@${domainOf(gum)}`);
+    const business = { ...gum };
+    applyContactResearch(business, confirmed, { email: `mike@${domainOf(gum)}`, emailStatus: 'valid', records: [], evidence: null });
+    const trust = (days: number, enrichment: any = confirmed) => buildContactRoutes(business, enrichment, Date.now() + days * 86_400_000).find((route) => route.type === 'email')?.confidence;
+    assert.deepEqual([trust(1), trust(29), trust(31)], ['verified', 'verified', 'likely']);
+    assert.equal(emailCheck(business, confirmed, Date.now() + 45 * 86_400_000)?.daysAgo, 45);
+    assert.equal(trust(1, site(`new@${domainOf(gum)}`)), 'likely', 'the website shows another address now, which nobody checked');
+    // Leads from before this rule have the date in the list of checks. Without any date, nobody knows how old the check is.
+    const older = { ...gum, contactVerification: { ...business.contactVerification!, emailConfirmed: undefined } };
+    const record = { provider: 'quickemailverification', status: 'completed', email: `mike@${domainOf(gum)}`, emailStatus: 'valid', evidence: [], observedAt: new Date(Date.now() - 10 * 86_400_000).toISOString() };
+    assert.equal(emailCheck(older, { ...confirmed, contactResearch: [record] } as any)?.fresh, true);
+    assert.equal(emailCheck(older, { ...confirmed, contactResearch: [] } as any), null);
+    // Hunter says when it checked an address. An old "valid" is asked again.
+    const day = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+    const listed = (date: string) => pickHunterEmail([{ value: 'mike@smith.com', type: 'personal', confidence: 90, verification: { status: 'valid', date } }], 'smith.com')!.status;
+    assert.deepEqual([listed(day(5)), listed(day(200))], ['valid', 'unknown']);
 
     // 11. An internet-provider mailbox is usable for the first email. The web agency's address is not.
     assert.equal(emailRoute(elm, { detectedEmail: 'elmseptic@comcast.net' } as any), 'elmseptic@comcast.net');

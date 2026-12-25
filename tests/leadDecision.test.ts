@@ -23,7 +23,8 @@ const site = (email: string | null = 'info@smithtree.com', extra: object = {}): 
   reviewIntelligence: { analyzedReviewCount: 10, themes: [] }, ...extra,
 });
 const harvest = (signals: any[], at = NOW.toISOString()): any => ({ mode: 'reviews', signals, ...scoreSignals(signals), stagesCompleted: [], skipped: [], harvestedAt: at });
-const checked = { contactVerification: { email: 'provider_verified' } };
+const checkedOn = (address: string, days = 1) => ({ contactVerification: { email: 'provider_verified', emailConfirmed: { address, at: daysAgo(days) } } });
+const checked = checkedOn('mike@smithtree.com');
 const decide = (raw: any, enrichment: any, signals: any[], minScore = 45) => decideLead({ raw, enrichment, harvest: harvest(signals), minScore, now: NOW });
 
 export function testLeadDecision() {
@@ -147,9 +148,10 @@ export function testLeadDecision() {
   // The contact ladder is about email, because that is how the first message goes out.
   const grade = (raw: object, email: string | null) => contactGrade(buildContactRoutes(business(raw), site(email)));
   assert.equal(grade(checked, 'mike@smithtree.com'), 'C1');
-  assert.equal(grade(checked, 'smithtreecare@gmail.com'), 'C1');
+  assert.equal(grade(checkedOn('mike@smithtree.com', 40), 'mike@smithtree.com'), 'C2', 'a check of 40 days ago says nothing about today');
+  assert.equal(grade(checkedOn('smithtreecare@gmail.com'), 'smithtreecare@gmail.com'), 'C1');
   assert.equal(grade({}, 'mike@smithtree.com'), 'C2');
-  assert.equal(grade(checked, 'info@smithtree.com'), 'C3');
+  assert.equal(grade(checkedOn('info@smithtree.com'), 'info@smithtree.com'), 'C3');
   assert.equal(grade({}, 'bookings@smithtree.com'), 'C3');
   assert.equal(grade({}, 'hello@another-agency.com'), 'C5');
   assert.equal(grade({ phone: '' }, null), 'C0');

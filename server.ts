@@ -5,7 +5,7 @@ import { LLMClient } from './lib/core/llmClient';
 import { logger } from './lib/core/logger';
 import { assertSecretBoxConfiguration } from './server/services/crypto/secretBox';
 import { createApp } from './server/app';
-import { isConfiguredSecret } from './server/middleware/auth';
+import { missingInProduction } from './server/middleware/auth';
 
 // Background Job Workers & Engines
 import { startBackgroundJobs, stopBackgroundJobs } from './server/workers/backgroundJobs';
@@ -14,8 +14,8 @@ async function startServer() {
   assertSecretBoxConfiguration();
   LLMClient.assertEmbeddingConfiguration();
   if (process.env.NODE_ENV === 'production') {
-    const missing = ['DATABASE_URL'].filter((key) => !isConfiguredSecret(process.env[key]));
-    if (missing.length) throw new Error(`Production configuration missing: ${missing.join(', ')}`);
+    const missing = missingInProduction();
+    if (missing.length) throw new Error(`"npm start" needs ${missing.join(' and ')} in the .env file. On your own computer, use "npm run dev".`);
   }
 
   const app = createApp();

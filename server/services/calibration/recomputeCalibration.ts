@@ -1,5 +1,5 @@
 import { logger } from '../../../lib/core/logger';
-import { wasContacted } from '../../../lib/leadEngine/leadStateMachine';
+import { isSample, wasContacted } from '../../../lib/leadEngine/leadStateMachine';
 import { adjustedWeight } from '../../../lib/signals/signalClusters';
 import { rateRange, resultsBy, type Results } from '../../../lib/telemetry/results';
 import type { CalibrationReport, CalibrationStat, HarvestedSignal, LeadRecord, WeightProposal } from '../../../src/types';
@@ -29,7 +29,7 @@ const reasonsToWrite = (lead: LeadRecord): HarvestedSignal[] =>
 export async function recomputeCalibration({ windowDays = 60, now = Date.now() }: { windowDays?: number; now?: number } = {}): Promise<CalibrationReport> {
   const to = now - DAYS_TO_ANSWER * DAY;
   const from = to - windowDays * DAY;
-  const leads = (await db.listLeads()).filter((lead) => wasContacted(lead) && contactedAt(lead) >= from && contactedAt(lead) <= to);
+  const leads = (await db.listLeads()).filter((lead) => !isSample(lead) && wasContacted(lead) && contactedAt(lead) >= from && contactedAt(lead) <= to);
   const leastLeads = Number(process.env.CALIBRATION_MIN_SAMPLE) || 30;
 
   const statOf = (dimension: CalibrationStat['dimension'], row: Results): CalibrationStat => {

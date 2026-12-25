@@ -4,7 +4,7 @@ import { logger } from '../../lib/core/logger';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
 import { db } from '../../server/db/database';
 import { neverContactAgain, recordOutcome } from '../../server/services/outreach/outcomes';
-import { markDoNotContact } from '../../server/services/outreach/suppressionAndOutcomeStore';
+import { BlockNotSaved, markDoNotContact } from '../../server/services/outreach/suppressionAndOutcomeStore';
 import type { InboundReply, ReplyCategory } from '../../src/types';
 
 /**
@@ -37,12 +37,16 @@ const NO: ReplyCategory[] = ['not_interested', 'unsubscribe', 'hostile'];
 const CLEAR_WORDS: ReadonlyArray<[ReplyCategory, RegExp]> = [
   ['unsubscribe', /^\W*(?:no|nope|nah|no,? thanks?|no,? thank you|stop|end|quit|cancel)\W*$/i],
   ['unsubscribe', /\b(?:unsubscribe|remove (?:me|us)|take (?:me|us) off|opt(?:ing)? out|stop (?:emailing|writing|texting|messaging|contacting|calling)|(?:do not|don['’]?t) (?:email|write|text|message|contact|call) (?:me|us))\b/i],
+  // Roman Urdu for "stop it" and "do not send".
+  ['unsubscribe', /\b(?:band\s+karo|mat\s+bhejo|rok\s+do)\b/i],
   ['hostile', /\b(?:never (?:email|write|text|message|contact|call) (?:me|us)|leave (?:me|us) alone|harass(?:ing|ment)|this is spam|spamm(?:ing|er)|screw (?:off|you)|go away|get lost)\b/i],
   ['auto_reply', /\b(?:out of (?:the )?office|auto(?:matic)?[- ]?(?:reply|response)|on (?:\w+ )?leave|away from my desk)\b/i],
   // "Not interested in a website, but …" and "not right now" are for the user to read.
   ['not_interested', /^(?!.*(?:\?|\b(?:but|right now|at the moment|at this time|currently|for now|yet|later|until|next)\b)).*(?:(?:\bnot|n['’]t) (?:\w+ ){0,2}interested|\bno,? thank(?:s| you)\b|\bnot for us\b|(?:\bwill|['’]ll|\bgoing to|\bhave to) pass(?: on (?:this|it|that))?\s*(?:[.!,]|$))/is],
   ['wrong_person', /\b(?:wrong person|no longer (?:with|works)|left the company|not the right person|not responsible for)\b/i],
   ['not_now', /\b(?:reach back out|check back|circle back|follow up in|next (?:quarter|month|year)|busy right now|(?:not|n['’]t) (?:\w+ )?interested (?:right now|at the moment|at this time|for now|yet))\b/i],
+  // They talk to somebody else already. That is no wish for our demo, and no "never again" either.
+  ['not_now', /\balready\b[^.!?]*\b(?:elsewhere|(?:some(?:one|body) else|another|other) ?(?:company|agency|provider|firm|vendor|team)?)\b/i],
   ['interested', /\b(?:demo|calendar link|schedule a call|book a time|hop on a call|speak next|call next|available at|let['’]s (?:chat|talk)|set up a time|zoom|(?:stop|come|drop|swing) by|(?<!(?:\bnot|n['’]t) (?:\w+ ){0,2})interested)\b/i],
   ['referral', /\b(?:speak (?:with|to)|forward(?:ed|ing) (?:this|it|to)|reach out to|contact my colleague|talk to our|head of|director of|manager is)\b/i],
   ['question', /\?|\b(?:more (?:details|info|information)|send (?:over |me )?(?:details|information|info)|pricing|how much|what does it cost|brochure|tell me more)\b/i],
@@ -50,9 +54,12 @@ const CLEAR_WORDS: ReadonlyArray<[ReplyCategory, RegExp]> = [
 
 const BY_AI: ReplyCategory[] = ['interested', 'question', 'referral', 'not_now', 'wrong_person', 'not_interested', 'unsubscribe', 'hostile', 'auto_reply'];
 
-/** Reads one chat message. */
+/** Where the quoted old message or the signature begins. Our own email says "reply no", so it must not be read as their answer. */
+const QUOTE = /^(?:[ \t]*>|On .+ wrote:|From:\s|--[ \t]*$|-+[ \t]*Original Message)/im;
+
+/** Reads one answer: only what they wrote themselves. */
 export async function classifyInboundMessage(text: string): Promise<ReplyClassification> {
-  const message = (text || '').trim();
+  const message = (text || '').split(QUOTE)[0].trim();
   const clear = CLEAR_WORDS.find(([, words]) => words.test(message));
   if (clear) return { category: clear[0], confidence: 1, sentiment: SENTIMENT[clear[0]], extractedIntent: null };
 
@@ -109,15 +116,22 @@ export async function processInboundReply(input: {
   const now = new Date();
   const lead = input.leadId ? await db.getLead(input.leadId) : null;
   const channel = input.channel || 'email';
-  const saysNo = NO.includes(category) && read.confidence === 1;
+  let saysNo = NO.includes(category) && read.confidence === 1;
   const noAnswer = category === 'auto_reply' || category === 'bounce_notification';
 
   let actionTaken: string | null = null;
   if (saysNo) {
     const reason = `They answered: ${category === 'hostile' ? 'an angry no' : category === 'unsubscribe' ? 'no more messages' : 'not interested'}`;
-    if (input.senderContact?.includes('@')) await markDoNotContact({ email: input.senderContact, reason });
-    if (lead) await neverContactAgain(lead, reason);
-    actionTaken = 'Added to the do-not-contact list. No more messages to this business.';
+    try {
+      if (input.senderContact?.includes('@')) await markDoNotContact({ email: input.senderContact, reason });
+      if (lead) await neverContactAgain(lead, reason);
+      actionTaken = 'Added to the do-not-contact list. No more messages to this business.';
+    } catch (error) {
+      if (!(error instanceof BlockNotSaved)) throw error;
+      // The answer waits for the user, who can press "Will not contact them again" once the database works.
+      saysNo = false;
+      actionTaken = 'They said no, but the do-not-contact entry could not be saved. Choose "Will not contact them again" to try it once more.';
+    }
   } else if (noAnswer) {
     actionTaken = category === 'auto_reply' ? 'An automatic message. The next message waits a week.' : 'The email came back. That address is not used again.';
   } else if (lead) {

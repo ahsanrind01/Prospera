@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { createApp } from '../server/app';
+import { missingInProduction } from '../server/middleware/auth';
 
 type Layer = { regexp: RegExp; handle: { stack?: Layer[] }; route?: { path: string; methods: Record<string, boolean> } };
 
@@ -22,7 +23,7 @@ const OPEN = [
 ];
 
 export async function testLogin() {
-  const before = process.env.APP_PASSWORD;
+  const env = { ...process.env };
   const app = createApp();
   const server = app.listen(0);
   const ask = (method: string, path: string, cookie = '', body?: unknown) => fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, {
@@ -36,6 +37,7 @@ export async function testLogin() {
 
     // 1. Without a password everything works as before. That is right on your own computer.
     delete process.env.APP_PASSWORD;
+    delete process.env.APP_ACCESS_TOKEN;
     assert.equal((await ask('GET', '/api/leads')).status, 200);
     assert.deepEqual(await (await ask('GET', '/api/auth/session')).json(), { loggedIn: true });
 
@@ -66,8 +68,23 @@ export async function testLogin() {
     // 4. A new password ends the sessions that were opened with the old one.
     process.env.APP_PASSWORD = 'another sentence';
     assert.equal((await ask('GET', '/api/leads', cookie)).status, 401);
+
+    // 5. An .env file from the version before had another name for it. That app must not stand open after an update.
+    delete process.env.APP_PASSWORD;
+    process.env.APP_ACCESS_TOKEN = 'the token from before';
+    assert.equal((await ask('GET', '/api/leads')).status, 401);
+    assert.equal((await ask('POST', '/api/auth/session', '', { password: 'the token from before' })).status, 200);
+    process.env.APP_ACCESS_TOKEN = 'your_application_access_token_here';
+    assert.equal((await ask('GET', '/api/leads')).status, 200, 'the example text in the file is no password');
+
+    // 6. "npm start" is for a server that others can reach. Without a password or a database it does not start.
+    delete process.env.APP_ACCESS_TOKEN;
+    delete process.env.DATABASE_URL;
+    assert.deepEqual(missingInProduction(), ['DATABASE_URL', 'APP_PASSWORD']);
+    Object.assign(process.env, { DATABASE_URL: 'postgresql://user@db.example.com/prospera', APP_PASSWORD: 'a long sentence' });
+    assert.deepEqual(missingInProduction(), []);
   } finally {
-    if (before === undefined) delete process.env.APP_PASSWORD; else process.env.APP_PASSWORD = before;
+    for (const key of ['APP_PASSWORD', 'APP_ACCESS_TOKEN', 'DATABASE_URL']) if (env[key] === undefined) delete process.env[key]; else process.env[key] = env[key];
     server.close();
   }
 }

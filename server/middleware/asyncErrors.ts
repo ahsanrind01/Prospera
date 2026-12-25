@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type { Express, NextFunction, Request, Response } from 'express';
+import { logger } from '../../lib/core/logger';
 
 type Handler = (req: Request, res: Response, next: NextFunction) => unknown;
 type Layer = { handle: Handler & { stack?: Layer[] }; route?: { stack: Layer[] } };
@@ -23,4 +25,13 @@ export function forwardAsyncErrors(app: Express): void {
     }
   };
   visit((app as unknown as { _router: { stack: Layer[] } })._router.stack);
+}
+
+/** What the browser gets when a route fails. An error with a status of its own also says why. */
+export function answerError(err: any, req: Request, res: Response, _next: NextFunction): void {
+  const requestId = (req as any).requestId || randomUUID();
+  logger.error({ requestId, path: req.path, method: req.method, err: err?.message, stack: err?.stack }, 'Unhandled API error');
+  if (res.headersSent) return;
+  const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+  res.status(status).json({ error: status === 500 ? 'Internal server error' : (err?.message || 'Request failed'), code: err?.code || (status === 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR'), requestId });
 }
