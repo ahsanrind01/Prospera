@@ -10,7 +10,6 @@ import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
 import { continueLead, withBusiness } from '../../orchestrator/leadProcessor';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
 import { LeadRecord, EnrichmentOutput, LeadStatus, DraftingOutput } from '../../src/types';
-import { bestLeadsFirst } from '../../lib/leadEngine/leadOrder';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { MISSING_SENDER } from '../../lib/leadEngine/sender';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
@@ -25,21 +24,6 @@ function ensureReviewIntelligence(lead: LeadRecord): LeadRecord {
     ? { ...lead, enrichment: { ...(lead.enrichment as EnrichmentOutput), reviewIntelligence } }
     : lead;
 }
-
-/** Leads explicitly sent by an operator to the prospect review queue. */
-leadsRouter.get('/leads/review-queue', async (_req: Request, res: Response) => {
-  try {
-    const queueable = new Set<LeadStatus>(['awaiting_approval']);
-    const items = bestLeadsFirst((await db.listLeads())
-      .filter((lead) => queueable.has(lead.status))
-    )
-      .map(ensureReviewIntelligence);
-    res.json({ items, count: items.length });
-  } catch (err: any) {
-    logger.error({ err: err?.message || String(err) }, 'Failed to list prospect review queue');
-    res.status(503).json({ error: 'Prospect review queue is temporarily unavailable', code: 'PERSISTENCE_READ_FAILED' });
-  }
-});
 
 const PUT_ASIDE: LeadStatus[] = ['verification_required', 'qualified_no_contact', 'nurture'];
 

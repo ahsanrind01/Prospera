@@ -25,8 +25,9 @@ import { LeadRecord, LeadStatus, RunRecord, SalesOutcomeStatus } from '../types'
 import { businessKeys } from '../../agents/finder/businessKeys';
 import { bestLeadsFirst } from '../../lib/leadEngine/leadOrder';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
-import { LeadCard, isLeadSuppressed, leadPriority, leadScore } from './LeadCard';
-import { CONTACT_GRADE_OPTIONS, contactGrade, priorityLabel, statusLabel, websiteLabel } from '../lib/labels';
+import { LeadCard, leadScore } from './LeadCard';
+import { ADVANCED_FILTERS, DEFAULT_FILTERS, filterLeads, isLeadSuppressed, STAGE_COLUMNS, STAGE_FILTERS, type BoardFilters, type StageColumn } from '../lib/boardFilters';
+import { CONTACT_GRADE_OPTIONS, contactGrade, dispositionLabel, starRating, statusLabel, websiteLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface LeadBoardProps {
@@ -55,85 +56,8 @@ interface LeadBoardProps {
   onSelectedRunIdChange?: (runId: string) => void;
 }
 
-const STAGE_COLUMNS: {
-  status: 'in_progress' | 'awaiting_approval' | 'approved_sent' | 'in_pipeline' | 'follow_up' | 'closed_outcomes' | 'not_fit' | 'errors';
-  label: string;
-  badgeBg: string;
-  text: string;
-  desc: string;
-  statuses: LeadStatus[];
-}[] = [
-  {
-    status: 'in_progress',
-    label: '1. Finding and checking',
-    badgeBg: 'bg-[#E9EEF2]',
-    text: 'text-[#5C7690]',
-    desc: 'Prospera is still working on these',
-    statuses: ['found', 'enriching', 'enriched', 'intelligence_gathered', 'scoring', 'scored', 'arbitrating', 'arbitrated', 'drafting', 'drafted'],
-  },
-  {
-    status: 'awaiting_approval',
-    label: '2. Ready for you',
-    badgeBg: 'bg-[#F6ECDC]',
-    text: 'text-[#A8763F]',
-    desc: 'Approve an email, contact them by hand, or answer a question',
-    statuses: ['awaiting_approval', 'qualified_no_contact', 'verification_required'],
-  },
-  {
-    status: 'approved_sent',
-    label: '3. Approved and sent',
-    badgeBg: 'bg-[#E9F0E9]',
-    text: 'text-[#4B6B53]',
-    desc: 'You approved these, or already contacted them',
-    statuses: ['approved', 'sent', 'contacted'],
-  },
-  {
-    status: 'in_pipeline',
-    label: '4. In conversation',
-    badgeBg: 'bg-[#EFE9F0]',
-    text: 'text-[#7A6683]',
-    desc: 'They replied, booked a meeting or got a proposal',
-    statuses: ['replied', 'interested', 'meeting_booked', 'proposal_sent'],
-  },
-  {
-    status: 'follow_up',
-    label: '5. Follow up later',
-    badgeBg: 'bg-[#FFF8E8]',
-    text: 'text-[#8A6427]',
-    desc: 'Nothing to do now. Prospera checks these again and tells you when something changes',
-    statuses: ['nurture'],
-  },
-  {
-    status: 'closed_outcomes',
-    label: '6. Won or lost',
-    badgeBg: 'bg-[#E9F0E9]',
-    text: 'text-[#4B6B53]',
-    desc: 'Finished: won, lost or not interested',
-    statuses: ['won', 'lost', 'not_interested'],
-  },
-  {
-    status: 'not_fit',
-    label: '7. Not a fit',
-    badgeBg: 'bg-[#F5E9E5]',
-    text: 'text-[#A85F4F]',
-    desc: 'Rejected by you or by the checks',
-    statuses: ['rejected'],
-  },
-  {
-    status: 'errors',
-    label: '8. Needs retry',
-    badgeBg: 'bg-[#FFF8E8]',
-    text: 'text-[#8A6427]',
-    desc: 'Something went wrong while checking these',
-    statuses: ['failed'],
-  },
-];
-
 type SortBy = 'score' | 'confidence' | 'newest';
 const isSortBy = (value: unknown): value is SortBy => ['score', 'confidence', 'newest'].includes(String(value));
-/** Facts older than this are shown as old. */
-const OLD_FACTS_MS = 30 * 86_400_000;
-
 const SELECT_CLASS =
   'bg-[#FAF8F4] border border-[#E6E0D4] rounded-lg px-2.5 py-1.5 text-[12.5px] text-[#58524A] focus:outline-none focus:border-[#5B7F63] cursor-pointer';
 
@@ -162,62 +86,51 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   // Persistent State Initializers (URL + LocalStorage)
   // ----------------------------------------------------
   const getInitialState = () => {
+    let saved: Record<string, string> = {};
+    let link = new URLSearchParams();
     try {
-      const searchParams = new URLSearchParams(window.location.search);
-      const local = JSON.parse(localStorage.getItem('prospera_cockpit_view_state_v3') || '{}');
-      const sortBy = searchParams.get('sort') || local.sortBy;
-
-      return {
-        viewMode: (searchParams.get('view') as 'board' | 'table') || local.viewMode || 'board',
-        searchQuery: searchParams.get('q') || local.searchQuery || '',
-        priorityFilter: searchParams.get('priority') || local.priorityFilter || 'all',
-        qualityFilter: searchParams.get('quality') || local.qualityFilter || 'all',
-        stageFilter: searchParams.get('stage') || local.stageFilter || 'all',
-        sortBy: isSortBy(sortBy) ? sortBy : 'score' as const,
-        selectedRunId: searchParams.get('runId') || local.selectedRunId || 'all',
-      };
-    } catch {
-      return {
-        viewMode: 'board' as const,
-        searchQuery: '',
-        priorityFilter: 'all',
-        qualityFilter: 'all',
-        stageFilter: 'all',
-        sortBy: 'score' as const,
-        selectedRunId: 'all',
-      };
-    }
+      link = new URLSearchParams(window.location.search);
+      saved = JSON.parse(localStorage.getItem('prospera_cockpit_view_state_v3') || '{}');
+    } catch { /* Without a saved view the board starts with everything. */ }
+    const sortBy = link.get('sort') || saved.sortBy;
+    return {
+      viewMode: (link.get('view') || saved.viewMode) === 'table' ? 'table' as const : 'board' as const,
+      sortBy: isSortBy(sortBy) ? sortBy : 'score' as const,
+      filters: {
+        ...DEFAULT_FILTERS,
+        text: link.get('q') || saved.searchQuery || '',
+        // An old link can name a stage that no longer exists.
+        stage: STAGE_FILTERS.find((option) => option.value === (link.get('stage') || saved.stageFilter))?.value || 'all',
+        interest: link.get('interest') || saved.interestFilter || 'all',
+        website: link.get('quality') || saved.qualityFilter || 'all',
+        runId: link.get('runId') || 'all',
+      } as BoardFilters,
+    };
   };
 
-  const initial = getInitialState();
+  const [initial] = useState(getInitialState);
   const [viewMode, setViewMode] = useState<'board' | 'table'>(initial.viewMode);
-  const [searchQuery, setSearchQuery] = useState(initial.searchQuery);
-  const [priorityFilter, setPriorityFilter] = useState<string>(initial.priorityFilter);
-  const [qualityFilter, setQualityFilter] = useState<string>(initial.qualityFilter);
-  const [stageFilter, setStageFilter] = useState<string>(initial.stageFilter);
-  const [confidenceFilter, setConfidenceFilter] = useState<'all' | 'high' | 'low'>('all');
-  const [contactFilter, setContactFilter] = useState<'all' | 'checked' | 'unchecked'>('all');
-  const [contactabilityFilter, setContactabilityFilter] = useState<string>('all');
-  const [dispositionFilter, setDispositionFilter] = useState<string>('all');
-  const [freshnessFilter, setFreshnessFilter] = useState<'all' | 'fresh_only' | 'stale_only'>('all');
-  const [suppressionFilter, setSuppressionFilter] = useState<'all' | 'clear' | 'suppressed'>('all');
-  const [newsOnly, setNewsOnly] = useState(false);
+  const [filters, setFilters] = useState<BoardFilters>(initial.filters);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
   const [sortBy, setSortBy] = useState<SortBy>(initial.sortBy);
-
-  const [selectedRunId, setSelectedRunId] = useState<string>(initial.selectedRunId);
+  const setFilter = (change: Partial<BoardFilters>) => setFilters((current) => ({ ...current, ...change }));
+  const selectedRunId = filters.runId;
+  const hasRuns = runs.length > 0;
+  const chooseRun = (runId: string) => {
+    setFilter({ runId });
+    onSelectedRunIdChange?.(runId);
+  };
 
   useEffect(() => {
     if (selectedRunIdProp !== undefined && selectedRunIdProp !== selectedRunId) {
-      setSelectedRunId(selectedRunIdProp);
+      setFilter({ runId: selectedRunIdProp });
     }
   }, [selectedRunIdProp]);
 
   useEffect(() => {
     if (!stageRequest) return;
-    resetFilters();
     setExpandedColumn(null);
-    setStageFilter(stageRequest.stage);
+    setFilters((current) => ({ ...DEFAULT_FILTERS, runId: current.runId, stage: stageRequest.stage }));
   }, [stageRequest?.id]);
 
   // Multi-select bulk state
@@ -230,26 +143,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     if (bulkDoneId) setSelectedLeadIds(new Set());
   }, [bulkDoneId]);
 
-  const resetFilters = () => {
-    setSearchQuery('');
-    setPriorityFilter('all');
-    setQualityFilter('all');
-    setStageFilter('all');
-    setConfidenceFilter('all');
-    setContactFilter('all');
-    setContactabilityFilter('all');
-    setDispositionFilter('all');
-    setFreshnessFilter('all');
-    setSuppressionFilter('all');
-    setNewsOnly(false);
-  };
-  const advancedFilterCount =
-    [confidenceFilter, contactFilter, freshnessFilter, suppressionFilter].filter((value) => value !== 'all').length +
-    (newsOnly ? 1 : 0);
-  const activeFilterCount =
-    advancedFilterCount +
-    [priorityFilter, qualityFilter, stageFilter, contactabilityFilter, dispositionFilter].filter((value) => value !== 'all').length +
-    (searchQuery.trim() ? 1 : 0);
+  // The chosen search is not a filter: it stays when the filters are cleared.
+  const resetFilters = () => setFilters((current) => ({ ...DEFAULT_FILTERS, runId: current.runId }));
+  const isOn = (name: keyof BoardFilters) => name !== 'runId' && String(filters[name]).trim() !== DEFAULT_FILTERS[name].toString();
+  const advancedFilterCount = ADVANCED_FILTERS.filter(isOn).length;
+  const activeFilterCount = (Object.keys(DEFAULT_FILTERS) as Array<keyof BoardFilters>).filter(isOn).length;
 
   // Table pagination state
   const [pageSize, setPageSize] = useState<number>(25);
@@ -286,121 +184,35 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     });
   };
 
-  // Sync state to URL and LocalStorage
+  // Keep the view in the address bar and in the browser
   useEffect(() => {
-    const stateToSave = {
-      viewMode,
-      searchQuery,
-      priorityFilter,
-      qualityFilter,
-      stageFilter,
-      sortBy,
-      selectedRunId,
-    };
-    localStorage.setItem('prospera_cockpit_view_state_v3', JSON.stringify(stateToSave));
-
+    localStorage.setItem('prospera_cockpit_view_state_v3', JSON.stringify({
+      viewMode, sortBy, searchQuery: filters.text, stageFilter: filters.stage, interestFilter: filters.interest, qualityFilter: filters.website,
+    }));
     const params = new URLSearchParams();
     if (viewMode !== 'board') params.set('view', viewMode);
-    if (searchQuery) params.set('q', searchQuery);
-    if (priorityFilter !== 'all') params.set('priority', priorityFilter);
-    if (qualityFilter !== 'all') params.set('quality', qualityFilter);
-    if (stageFilter !== 'all') params.set('stage', stageFilter);
+    if (filters.text) params.set('q', filters.text);
+    if (filters.stage !== 'all') params.set('stage', filters.stage);
+    if (filters.interest !== 'all') params.set('interest', filters.interest);
+    if (filters.website !== 'all') params.set('quality', filters.website);
     if (sortBy !== 'score') params.set('sort', sortBy);
-    if (selectedRunId !== 'all') params.set('runId', selectedRunId);
+    // "All searches" is written too: without it the app opens the newest search.
+    if (selectedRunId !== 'all' || hasRuns) params.set('runId', selectedRunId);
+    window.history.replaceState({}, '', `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`);
+  }, [viewMode, sortBy, filters, hasRuns]);
 
-    const newUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
-    window.history.replaceState({}, '', newUrl);
-  }, [viewMode, searchQuery, priorityFilter, qualityFilter, stageFilter, sortBy, selectedRunId]);
-
-  // Reset pagination on filter change
+  // Go back to the first page when the list changes
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, priorityFilter, qualityFilter, stageFilter, sortBy, selectedRunId, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, freshnessFilter, suppressionFilter, newsOnly, pageSize]);
+  }, [filters, sortBy, pageSize]);
 
-  // ----------------------------------------------------
-  // Filter and Sort Pipeline
-  // ----------------------------------------------------
   const filteredAndSortedLeads = useMemo(() => {
-    const result = leads.filter((lead) => {
-      // 1. Run ID filter
-      if (selectedRunId !== 'all' && lead.runId !== selectedRunId) {
-        return false;
-      }
-
-      // 2. Search query match
-      const query = searchQuery.trim().toLowerCase();
-      const matchesSearch =
-        query === '' ||
-        lead.raw.name.toLowerCase().includes(query) ||
-        (lead.raw.address || '').toLowerCase().includes(query) ||
-        (lead.raw.category && lead.raw.category.toLowerCase().includes(query)) ||
-        (lead.raw.city && lead.raw.city.toLowerCase().includes(query)) ||
-        (lead.raw.phone && lead.raw.phone.toLowerCase().includes(query)) ||
-        (lead.raw.website && lead.raw.website.toLowerCase().includes(query)) ||
-        (lead.raw.socialProfile?.handle && lead.raw.socialProfile.handle.toLowerCase().includes(query)) ||
-        lead.raw.socialLinks?.some((link) => link.url.toLowerCase().includes(query) || link.platform.includes(query)) ||
-        (lead.raw.socialDiscovery?.instagramHandle && lead.raw.socialDiscovery.instagramHandle.toLowerCase().includes(query)) ||
-        (lead.raw.decisionMakerResearch?.name || '').toLowerCase().includes(query) ||
-        (lead.decisionSummary?.door || '').toLowerCase().includes(query);
-
-      // 3. Priority filter
-      const priority = leadPriority(lead);
-      const matchesPriority = priorityFilter === 'all' || priority === priorityFilter;
-
-      // 4. Website quality filter
-      const matchesQuality =
-        qualityFilter === 'all' || lead.enrichment?.websiteQuality === qualityFilter;
-
-      // 5. Stage filter (Fix: Sent/Contacted includes both statuses)
-      const matchesStage =
-        stageFilter === 'all' ||
-        (stageFilter === 'pipeline' && ['replied', 'interested', 'meeting_booked', 'proposal_sent'].includes(lead.status)) ||
-        (stageFilter === 'sent' || stageFilter === 'contacted' ? (lead.status === 'sent' || lead.status === 'contacted') : lead.status === stageFilter);
-
-      const confidence = lead.scoring?.evidenceConfidence ?? 0;
-      const matchesConfidence = confidenceFilter === 'all' || (confidenceFilter === 'high' ? confidence >= 70 : confidence < 70);
-
-      const emailChecked = ['provider_verified', 'operator_verified'].includes(lead.raw.contactVerification?.email || '');
-      const matchesContact = contactFilter === 'all' || (contactFilter === 'checked') === emailChecked;
-
-      // Age of the facts
-      const isStale = Date.now() - Date.parse(lead.signalHarvest?.harvestedAt || lead.updatedAt) > OLD_FACTS_MS;
-      const matchesFreshness = freshnessFilter === 'all' || (freshnessFilter === 'stale_only') === isStale;
-
-      const matchesNews = !newsOnly || Boolean(lead.currentTrigger);
-
-      // Suppression filter
-      const isSuppressed = isLeadSuppressed(lead);
-      const matchesSuppression = suppressionFilter === 'all' || (suppressionFilter === 'suppressed' ? isSuppressed : !isSuppressed);
-
-      // Contactability Rung filter
-      const rung = lead.contactabilityGrade || 'C0';
-      const matchesContactability = contactabilityFilter === 'all' || rung === contactabilityFilter;
-
-      // Disposition filter
-      const disp = lead.disposition || '';
-      const matchesDisposition = dispositionFilter === 'all' || disp.toLowerCase() === dispositionFilter.toLowerCase();
-
-      return (
-        matchesSearch &&
-        matchesPriority &&
-        matchesQuality &&
-        matchesStage &&
-        matchesConfidence &&
-        matchesContact &&
-        matchesContactability &&
-        matchesDisposition &&
-        matchesFreshness &&
-        matchesSuppression &&
-        matchesNews
-      );
-    });
-
+    const result = filterLeads(leads, filters);
     if (sortBy === 'score') return bestLeadsFirst(result);
     return result.sort((a, b) => sortBy === 'confidence'
       ? (b.scoring?.evidenceConfidence ?? 0) - (a.scoring?.evidenceConfidence ?? 0)
       : Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  }, [leads, selectedRunId, searchQuery, priorityFilter, qualityFilter, stageFilter, confidenceFilter, contactFilter, contactabilityFilter, dispositionFilter, freshnessFilter, suppressionFilter, newsOnly, sortBy]);
+  }, [leads, filters, sortBy]);
 
   // Inform parent of current filtered queue for modal next/prev navigation
   useEffect(() => {
@@ -436,11 +248,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     setSelectedLeadIds(new Set(visibleIds));
   };
 
-  const selectAllP1 = () => {
-    const p1Ids = filteredAndSortedLeads
-      .filter((l) => (l.priority || l.scoring?.priority) === 'P1')
-      .map((l) => l.id);
-    setSelectedLeadIds(new Set(p1Ids));
+  const selectAllHot = () => {
+    setSelectedLeadIds(new Set(filteredAndSortedLeads.filter((lead) => lead.disposition === 'hot').map((lead) => lead.id)));
   };
 
   const clearSelection = () => {
@@ -464,7 +273,9 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   const visibleIds = useMemo(() => new Set(filteredAndSortedLeads.map((lead) => lead.id)), [filteredAndSortedLeads]);
   const hiddenSelectedCount = Array.from(selectedLeadIds).filter((id) => !visibleIds.has(id)).length;
   const selectedRun = runs.find((run) => run.id === selectedRunId);
-  const renderCard = (lead: LeadRecord, column: (typeof STAGE_COLUMNS)[number], detailed: boolean) => (
+  // A stage without leads takes no room on the board. One line below names them.
+  const emptyStages = STAGE_COLUMNS.filter((column) => !filteredAndSortedLeads.some((lead) => column.statuses.includes(lead.status))).map((column) => column.label.replace(/^\d+\. /, ''));
+  const renderCard = (lead: LeadRecord, column: StageColumn, detailed: boolean) => (
     <LeadCard
       key={lead.id}
       lead={lead}
@@ -516,10 +327,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               <History className="h-3.5 w-3.5 absolute left-3 text-[#857C70] pointer-events-none" />
               <select
                 value={selectedRunId}
-                onChange={(e) => {
-                  setSelectedRunId(e.target.value);
-                  onSelectedRunIdChange?.(e.target.value);
-                }}
+                onChange={(e) => chooseRun(e.target.value)}
                 className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-full pl-8 pr-4 py-1.5 text-[12px] text-[#58524A] focus:outline-none focus:border-[#5B7F63] transition-colors cursor-pointer max-w-[220px] truncate"
                 title="Choose which search to show"
                 aria-label="Choose which search to show"
@@ -538,10 +346,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             <Search className="h-3.5 w-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#857C70]" />
             <input
               type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              value={filters.text}
+              onChange={(e) => setFilter({ text: e.target.value })}
               placeholder="Search leads…"
-              aria-label="Search leads by business, location, contact, social profile, or sales angle"
+              aria-label="Search leads by name, place, phone number, email, website or problem"
+              title="Name, place, phone number, email, website or problem"
               className="bg-[#FAF8F4] border border-[#E6E0D4] rounded-full pl-9 pr-3.5 py-1.5 text-[12.5px] text-[#2C2924] placeholder-[#857C70] focus:outline-none focus:border-[#5B7F63] w-44 sm:w-52 transition-colors"
             />
           </div>
@@ -602,41 +411,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       {/* Filter Chips Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 mb-4 border-b border-[#F0EBE0] text-[12px]">
         <div className="flex flex-wrap items-center gap-2">
-          <select aria-label="Filter by stage" value={stageFilter} onChange={(e) => setStageFilter(e.target.value)} className={SELECT_CLASS}>
-            <option value="all">All stages</option>
-            <option value="awaiting_approval">Waiting for review</option>
-            <option value="approved">Approved</option>
-            <option value="sent">Marked as sent or contacted</option>
-            <option value="pipeline">In conversation</option>
-            <option value="qualified_no_contact">Contact by hand</option>
-            <option value="verification_required">Waits for your answer</option>
-            <option value="nurture">Follow up later</option>
-            <option value="won">Won</option>
-            <option value="lost">Lost</option>
-            <option value="rejected">Not a fit</option>
-            <option value="failed">Needs retry</option>
+          <select aria-label="Filter by stage" value={filters.stage} onChange={(e) => setFilter({ stage: e.target.value })} className={SELECT_CLASS}>
+            {STAGE_FILTERS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
 
-          <select aria-label="Filter by priority" value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value)} className={SELECT_CLASS}>
-            <option value="all">Any priority</option>
-            <option value="P1">Highest priority</option>
-            <option value="P2">Strong</option>
-            <option value="P3">Moderate</option>
-            <option value="P4">Low</option>
-            <option value="REJECT">Not a fit</option>
-          </select>
-
-          <select aria-label="Filter by website quality" value={qualityFilter} onChange={(e) => setQualityFilter(e.target.value)} className={SELECT_CLASS}>
-            <option value="all">Any website</option>
-            <option value="none">No working website</option>
-            <option value="poor">Weak website</option>
-            <option value="decent">Decent website</option>
-            <option value="good">Good website</option>
-            <option value="excellent">Excellent website</option>
-            <option value="unknown">Website not read</option>
-          </select>
-
-          <select aria-label="Filter by interest level" value={dispositionFilter} onChange={(e) => setDispositionFilter(e.target.value)} className={SELECT_CLASS} title="How promising the lead is overall">
+          <select aria-label="Filter by how promising a lead is" value={filters.interest} onChange={(e) => setFilter({ interest: e.target.value })} className={SELECT_CLASS}>
             <option value="all">Hot, warm or cold</option>
             <option value="hot">Hot</option>
             <option value="warm">Warm</option>
@@ -644,42 +423,53 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
             <option value="reject">Not a fit</option>
           </select>
 
-          <select aria-label="Filter by way to contact" value={contactabilityFilter} onChange={(e) => setContactabilityFilter(e.target.value)} className={SELECT_CLASS} title="The best way found to contact the business">
-            <option value="all">Any contact route</option>
-            {CONTACT_GRADE_OPTIONS.map(({ grade, label }) => <option key={grade} value={grade}>{label}</option>)}
-          </select>
-
           <button type="button" onClick={() => setShowAdvancedFilters((value) => !value)} aria-expanded={showAdvancedFilters} className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E0D4] text-[12.5px] text-[#58524A] hover:bg-[#F4F1EA] transition-colors cursor-pointer">
             <Filter className="h-3 w-3" /> {showAdvancedFilters ? 'Fewer filters' : 'More filters'}{!showAdvancedFilters && advancedFilterCount > 0 ? ` (${advancedFilterCount} on)` : ''}
           </button>
 
           {showAdvancedFilters && <>
-            <select aria-label="Filter by evidence confidence" value={confidenceFilter} onChange={(e) => setConfidenceFilter(e.target.value as 'all' | 'high' | 'low')} className={SELECT_CLASS}>
-              <option value="all">Any evidence</option>
-              <option value="high">Strong evidence</option>
-              <option value="low">Weak evidence</option>
+            <select aria-label="Filter by website" value={filters.website} onChange={(e) => setFilter({ website: e.target.value })} className={SELECT_CLASS}>
+              <option value="all">Any website</option>
+              <option value="none">No working website</option>
+              <option value="poor">Weak website</option>
+              <option value="decent">Decent website</option>
+              <option value="good">Good website</option>
+              <option value="excellent">Excellent website</option>
+              <option value="unknown">Website not read</option>
             </select>
 
-            <select aria-label="Filter by checked email address" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as typeof contactFilter)} className={SELECT_CLASS}>
+            <select aria-label="Filter by way to contact" value={filters.contact} onChange={(e) => setFilter({ contact: e.target.value })} className={SELECT_CLASS}>
+              <option value="all">Any way to contact</option>
+              {CONTACT_GRADE_OPTIONS.map(({ grade, label }) => <option key={grade} value={grade}>{label}</option>)}
+            </select>
+
+            <select aria-label="Filter by checked email address" value={filters.address} onChange={(e) => setFilter({ address: e.target.value })} className={SELECT_CLASS}>
               <option value="all">Address checked or not</option>
               <option value="checked">Address checked</option>
               <option value="unchecked">Address not checked</option>
             </select>
 
-            <select aria-label="Filter by freshness" value={freshnessFilter} onChange={(e) => setFreshnessFilter(e.target.value as any)} className={SELECT_CLASS}>
+            <select aria-label="Filter by evidence" value={filters.evidence} onChange={(e) => setFilter({ evidence: e.target.value })} className={SELECT_CLASS}>
+              <option value="all">Any evidence</option>
+              <option value="verified">Strong evidence</option>
+              <option value="supported">Good evidence</option>
+              <option value="thin">Weak evidence</option>
+            </select>
+
+            <select aria-label="Filter by age of the facts" value={filters.age} onChange={(e) => setFilter({ age: e.target.value })} className={SELECT_CLASS}>
               <option value="all">Checked at any time</option>
               <option value="fresh_only">Checked in the last 30 days</option>
               <option value="stale_only">Checked longer ago</option>
             </select>
 
-            <select aria-label="Filter by suppression" value={suppressionFilter} onChange={(e) => setSuppressionFilter(e.target.value as any)} className={SELECT_CLASS}>
+            <select aria-label="Filter by permission to contact" value={filters.allowed} onChange={(e) => setFilter({ allowed: e.target.value })} className={SELECT_CLASS}>
               <option value="all">Contact allowed or not</option>
               <option value="clear">Allowed to contact</option>
               <option value="suppressed">Do not contact</option>
             </select>
 
             <label className="flex items-center gap-1.5 text-[#58524A] px-1 cursor-pointer">
-              <input type="checkbox" checked={newsOnly} onChange={(e) => setNewsOnly(e.target.checked)} className="accent-[#7A6683]" />
+              <input type="checkbox" checked={filters.newsOnly} onChange={(e) => setFilter({ newsOnly: e.target.checked })} className="accent-[#5B7F63]" />
               Only leads with something new
             </label>
           </>}
@@ -722,8 +512,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                 Select all {filteredAndSortedLeads.length}
               </button>
               <span>·</span>
-              <button onClick={selectAllP1} className="hover:text-white underline">
-                Select highest priority
+              <button onClick={selectAllHot} className="hover:text-white underline">
+                Select the hot ones
               </button>
             </div>
           </div>
@@ -806,7 +596,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
           {activeFilterCount > 0 ? (
             <button type="button" onClick={resetFilters} className="mt-4 rounded-full bg-[#5B7F63] px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-[#4B6B53] cursor-pointer">Clear filters</button>
           ) : selectedRunId !== 'all' && runs.length > 1 ? (
-            <button type="button" onClick={() => { setSelectedRunId('all'); onSelectedRunIdChange?.('all'); }} className="mt-4 rounded-full bg-[#5B7F63] px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-[#4B6B53] cursor-pointer">Show all searches</button>
+            <button type="button" onClick={() => chooseRun('all')} className="mt-4 rounded-full bg-[#5B7F63] px-4 py-2 text-[12.5px] font-semibold text-white hover:bg-[#4B6B53] cursor-pointer">Show all searches</button>
           ) : null}
         </div>
       ) : viewMode === 'board' ? (
@@ -840,6 +630,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                   <div className="flex items-center gap-1 bg-white dark:bg-[#21262d] p-1 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] overflow-x-auto text-[12px]">
                     {STAGE_COLUMNS.map((col) => {
                       const count = filteredAndSortedLeads.filter((l) => getStageGroup(l.status) === col.status).length;
+                      if (!count && col.status !== expandedColumn) return null;
                       return (
                         <button
                           key={col.status}
@@ -890,24 +681,11 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                   ) : (
                     <>
                       {activeCol.status === 'awaiting_approval' && (
-                        <div className="mb-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[12px]">
-                          {(() => {
-                            const count = (status: LeadStatus) => allColumnLeads.filter((lead) => lead.status === status).length;
-                            return [
-                              { title: 'Emails to approve', sub: 'read them, change them, approve them', count: count('awaiting_approval'), accent: 'border-amber-300 dark:border-amber-800', bg: 'bg-amber-50 dark:bg-amber-950/30', text: 'text-amber-800 dark:text-amber-300' },
-                              { title: 'Contact by hand', sub: 'no address to write to, but the text is ready', count: count('qualified_no_contact'), accent: 'border-slate-300 dark:border-slate-700', bg: 'bg-slate-50 dark:bg-slate-900/40', text: 'text-slate-700 dark:text-slate-300' },
-                              { title: 'Waits for your answer', sub: 'one open question about the business', count: count('verification_required'), accent: 'border-[#CAD8E2]', bg: 'bg-[#E9EEF2]', text: 'text-[#405B73]' },
-                            ].map((b) => (
-                              <div key={b.title} className={`rounded-xl border ${b.accent} ${b.bg} px-3 py-2`}>
-                                <div className={`text-[12px] font-bold ${b.text}`}>{b.title}</div>
-                                <div className={`text-[11px] text-[#736B60] dark:text-[#8b949e]`}>{b.sub}</div>
-                                <div className={`mt-1 text-[14px] font-extrabold ${b.text}`}>
-                                  {b.count} {b.count === 1 ? 'lead' : 'leads'}
-                                </div>
-                              </div>
-                            ));
-                          })()}
-                        </div>
+                        <p className="mb-3 text-[12.5px] text-[#58524A]">
+                          {([['awaiting_approval', 'with an email to approve'], ['qualified_no_contact', 'to contact by hand'], ['verification_required', 'with a question for you']] as const)
+                            .map(([status, words]) => [allColumnLeads.filter((lead) => lead.status === status).length, words] as const)
+                            .filter(([count]) => count > 0).map(([count, words]) => `${count} ${words}`).join(' · ')}
+                        </p>
                       )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3.5">
                         {allColumnLeads.map((lead) => renderCard(lead, activeCol, true))}
@@ -934,20 +712,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               const isSomeColSelected =
                 !isAllColSelected && allColumnLeads.some((l) => selectedLeadIds.has(l.id));
 
-              // An empty stage shrinks to a labelled strip, so the stages that
-              // hold leads fit on screen with less sideways scrolling.
-              if (allColumnLeads.length === 0) {
-                return (
-                  <div
-                    key={col.status}
-                    title={`${col.label}: no leads. ${col.desc}`}
-                    className="w-11 shrink-0 rounded-2xl border border-dashed border-[#E6E0D4] bg-[#FAF8F4] h-[calc(100vh-270px)] min-h-[580px] max-h-[760px] flex flex-col items-center gap-3 py-3"
-                  >
-                    <span className="text-[12px] text-[#736B60]">0</span>
-                    <span className="text-[12.5px] font-medium text-[#736B60] [writing-mode:vertical-rl]">{col.label}</span>
-                  </div>
-                );
-              }
+              if (allColumnLeads.length === 0) return null;
 
               return (
                 <div
@@ -1024,7 +789,8 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                 </div>
               );
             })}
-          </div>
+            </div>
+            {emptyStages.length > 0 && <p className="mt-3 text-[12px] text-[#736B60]">No leads in: {emptyStages.join(', ')}.</p>}
           </div>
         )
       ) : (
@@ -1051,10 +817,10 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                   <th className="py-2.5 px-3">Business</th>
                   <th className="py-2.5 px-3">Score</th>
                   <th className="py-2.5 px-3">Stage</th>
-                  <th className="py-2.5 px-3">Website</th>
-                  <th className="py-2.5 px-3">Best opening</th>
+                  <th className="py-2.5 px-3">Problem to talk about</th>
                   <th className="py-2.5 px-3">Contact</th>
-                  <th className="py-2.5 px-3">Owner</th>
+                  <th className="py-2.5 px-3">Google rating</th>
+                  <th className="py-2.5 px-3">Website</th>
                   <th className="py-2.5 px-3"><span className="sr-only">Action</span></th>
                 </tr>
               </thead>
@@ -1109,15 +875,16 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <span className="font-semibold text-[#2C2924]">{score ?? '—'}</span>
-                        <div className="text-[12px] text-[#736B60]">{score === null ? 'No score yet' : priorityLabel(leadPriority(lead))}</div>
+                        <div className="text-[12px] text-[#736B60]">{score === null ? 'No score yet' : dispositionLabel(lead.disposition)}</div>
                       </td>
                       <td className="py-3 px-3 text-[#2C2924]">{statusLabel(lead.status)}</td>
-                      <td className="py-3 px-3 text-[#58524A]">{websiteLabel(lead.enrichment?.websiteQuality)}</td>
                       <td className="py-3 px-3 text-[#58524A]">{lead.decisionSummary?.door || 'Not checked yet'}</td>
                       <td className="py-3 px-3" title={contact.detail}>
-                        <span className={hasEmail ? 'font-medium text-[#4B6B53]' : 'text-[#736B60]'}>{contact.label}</span>
+                        <span className={`whitespace-nowrap ${hasEmail ? 'font-medium text-[#4B6B53]' : 'text-[#2C2924]'}`}>{emailRoute(lead.raw, lead.enrichment) || lead.raw.phone || contact.label}</span>
+                        <div className="text-[12px] text-[#736B60]">{[lead.raw.decisionMakerResearch?.name, contact.label].filter(Boolean).join(' · ')}</div>
                       </td>
-                      <td className="py-3 px-3 text-[#58524A]">{lead.raw.decisionMakerResearch?.name || 'Not found'}</td>
+                      <td className="py-3 px-3 whitespace-nowrap text-[#58524A]">{lead.raw.rating ? `${starRating(lead.raw.rating)} (${lead.raw.userRatingsTotal ?? '?'})` : 'None'}</td>
+                      <td className="py-3 px-3 text-[#58524A]">{websiteLabel(lead.enrichment?.websiteQuality)}</td>
                       <td className="py-3 px-3 text-right">
                         <button
                           onClick={(e) => {

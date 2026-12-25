@@ -105,7 +105,7 @@ export async function harvestSignals(input: {
     const scores = scoreSignals(found, await getActiveAdjustments());
     emitTrace({
       runId, leadId, leadName: raw.name, agent: 'signal_harvest', status: 'completed',
-      message: `Found ${found.length} signal(s): demand ${scores.moneyScore}, lost inquiries ${scores.painScore}.`,
+      message: `Found ${found.length} ${found.length === 1 ? 'signal' : 'signals'}. Signs of money: ${scores.moneyScore} of 100. Lost inquiries: ${scores.painScore} of 100.`,
       data: { moneyScore: scores.moneyScore, painScore: scores.painScore, signalCount: found.length, signals: found.map((signal) => signal.type) },
     });
     return { mode, signals: found, ...scores, stagesCompleted: ['stage0_local'], skipped: [], harvestedAt: new Date().toISOString() };

@@ -3,22 +3,19 @@ import { CheckSquare, Square, Mail, MessageSquare, Send, RefreshCw, Sparkles } f
 import { LeadRecord, LeadStatus } from '../types';
 import {
   channelLabel,
-  contactGrade,
   dispositionLabel,
   emailSource,
   formatValue,
-  priorityLabel,
+  humanize,
   approvalBlocker,
+  starRating,
   statusLabel,
   websiteLabel,
-  type Tone,
 } from '../lib/labels';
+import { isLeadSuppressed } from '../lib/boardFilters';
+import { newsOf } from '../lib/leadFacts';
+import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { nextCheckAt } from '../../lib/leadEngine/nextCheck';
-
-export const isLeadSuppressed = (lead: LeadRecord) =>
-  Boolean(lead.contactStrategy?.suppressionState?.isSuppressed || (lead.raw as any)?.suppressionState?.isSuppressed);
-
-export const leadPriority = (lead: LeadRecord) => lead.priority || lead.scoring?.priority || null;
 
 /** Unfinished leads store 0; treat that as "no score yet", not as a bad score. */
 export const leadScore = (lead: LeadRecord): number | null => {
@@ -45,11 +42,10 @@ const Chip: React.FC<{ tone?: string; title?: string; children: React.ReactNode 
 
 export const ScoreBadge: React.FC<{ lead: LeadRecord }> = ({ lead }) => {
   const score = leadScore(lead);
-  const priority = leadPriority(lead);
   if (score === null) return null;
   return (
     <span
-      title={`Score ${score} out of 100 · ${priorityLabel(priority)}`}
+      title={`Score ${score} of 100 · ${dispositionLabel(lead.disposition)}`}
       className={`shrink-0 px-2 py-0.5 rounded-full text-[12px] font-semibold ${score >= 75 ? GOOD : score >= 50 ? NOTICE : NEUTRAL}`}
     >
       {score}
@@ -57,27 +53,18 @@ export const ScoreBadge: React.FC<{ lead: LeadRecord }> = ({ lead }) => {
   );
 };
 
-/** Plain wording for the signals that matter when scanning a list. */
-const SIGNAL_CHIPS: Array<{ types: string[]; label: string; title: string; tone: string }> = [
-  { types: ['ads_to_weak_landing'], label: 'Ads lead to a weak page', title: 'Pays for ads that open a broken or slow page', tone: NOTICE },
-  { types: ['customer_reported_unreachable'], label: 'Customers say nobody answers', title: 'Seen in public reviews', tone: PROBLEM },
-  { types: ['emergency_promise_closed_hours'], label: 'Promises 24/7, but closes', title: 'The website promises help at any hour, but the Google hours say closed', tone: PROBLEM },
-  { types: ['booking_path_broken', 'inquiry_form_broken'], label: 'Contact link does not work', title: 'We opened the link twice and the page does not exist', tone: PROBLEM },
-  { types: ['local_services_ads'], label: 'Pays Google per lead', title: 'Listed in Google\'s Local Services Ads. Google charges for each lead there, also for some calls that nobody answers.', tone: INFO },
-  { types: ['google_ads_active'], label: 'Runs Google ads', title: 'Google showed an ad of this business', tone: INFO },
-  { types: ['google_ads_pixel'], label: 'Tracks Google ads', title: 'Google Ads tag found on the website', tone: INFO },
-  { types: ['call_tracking'], label: 'Pays for call tracking', title: 'Phone calls are worth money to this business', tone: INFO },
-  { types: ['meta_pixel'], label: 'Tracks Facebook ads', title: 'Facebook tracking tag found on the website', tone: INFO },
-  { types: ['booking_saas'], label: 'Uses a booking tool', title: 'An online booking service was found', tone: INFO },
-  { types: ['aggregator_listing'], label: 'Listed on a marketplace', title: 'Found on a directory or marketplace', tone: INFO },
-];
-
 const hasOpenedPage = (lead: LeadRecord) => Boolean(lead.signalHarvest?.signals?.some((signal) => signal.kind === 'engagement'));
 
 const needsManualCheck = (lead: LeadRecord) =>
   Boolean(lead.enrichment?.promptInjectionDetected);
 
-const EMAIL_TONES: Record<Tone, string> = { good: GOOD, info: INFO, warn: NOTICE, bad: PROBLEM };
+/** The problems and the signs of money besides the main problem, in the same words as in the lead window. */
+const otherSigns = (lead: LeadRecord): string[] => {
+  const names = [...(lead.signalHarvest?.signals || [])]
+    .filter((signal) => signal.kind === 'pain' || signal.kind === 'money')
+    .sort((a, b) => b.weight - a.weight).map((signal) => humanize(signal.type));
+  return [...new Set(names)].filter((name) => name !== lead.decisionSummary?.door).slice(0, 4);
+};
 
 /** One line that says why the lead stands where it is. */
 const whyHere = (lead: LeadRecord): string | null => {
@@ -111,14 +98,18 @@ export const LeadCard: React.FC<LeadCardProps> = ({
   const isSample = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
   const step = STEPS[lead.status];
   const channel = lead.draft?.channel || lead.contactStrategy?.recommendedChannel;
-  const grade = lead.contactabilityGrade;
-  const source = emailSource(lead);
+  const email = detailed ? emailRoute(lead.raw, lead.enrichment) : null;
+  const source = email ? emailSource(lead) : null;
   const owner = lead.raw.decisionMakerResearch;
   const reason = detailed ? whyHere(lead) : null;
-  const problem = detailed || lead.decisionSummary?.door === 'No clear problem found' ? null : lead.decisionSummary?.door;
+  const news = newsOf(lead);
+  const place = lead.raw.city || (lead.raw.address || '').split(',')[0];
+  const rating = lead.raw.rating ? `${starRating(lead.raw.rating)} (${lead.raw.userRatingsTotal ?? '?'})` : null;
+  const problem = lead.decisionSummary?.door === 'No clear problem found' ? null : lead.decisionSummary?.door;
+  const others = detailed ? otherSigns(lead) : [];
   // On the narrow board only a weak website is worth the room.
   const quality = lead.enrichment?.websiteQuality;
-  const showWebsite = quality && (detailed || quality === 'none' || quality === 'poor');
+  const showWebsite = !detailed && (quality === 'none' || quality === 'poor');
   const nextCheck = reason ? nextCheckAt(lead) : null;
   const blocker = lead.status === 'awaiting_approval' ? approvalBlocker(lead) : null;
   const stop = (action?: () => void) => (event: React.MouseEvent) => {
@@ -153,8 +144,8 @@ export const LeadCard: React.FC<LeadCardProps> = ({
                 {lead.raw.name}
               </button>
             </h4>
-            <p className="text-[12px] text-[#736B60] truncate mt-0.5" title={`${lead.raw.category || 'Local business'} · ${lead.raw.city || lead.raw.address}`}>
-              {lead.raw.category || 'Local business'} · {lead.raw.city || (lead.raw.address || '').split(',')[0]}
+            <p className={`text-[12px] text-[#736B60] mt-0.5 ${detailed ? '' : 'truncate'}`} title={[lead.raw.category, lead.raw.address || place, rating && `${rating} on Google`].filter(Boolean).join(' · ')}>
+              {[lead.raw.category || 'Local business', place, rating].filter(Boolean).join(' · ')}
             </p>
           </div>
           <ScoreBadge lead={lead} />
@@ -181,7 +172,7 @@ export const LeadCard: React.FC<LeadCardProps> = ({
           {showStatus && <Chip tone={INFO}>{lead.status === 'verification_required' && needsManualCheck(lead) ? 'Needs your check' : statusLabel(lead.status)}</Chip>}
           {isDuplicate && <Chip tone={NOTICE} title="Another lead has the same Google listing, phone number or website">Possible duplicate</Chip>}
           {hasOpenedPage(lead) && <Chip tone={GOOD} title="Somebody opened the page or the demo that you sent. Write or call now.">Opened your page</Chip>}
-          {lead.currentTrigger && <Chip tone="bg-[#EFE9F0] text-[#7A6683]" title={lead.currentTrigger}><Sparkles className="h-3 w-3" /> Something new</Chip>}
+          {news && <Chip tone="bg-[#EFE9F0] text-[#7A6683]" title={news}><Sparkles className="h-3 w-3" /> Something new</Chip>}
           {!step && leadScore(lead) === null && <Chip tone={NOTICE}>No score</Chip>}
           {showWebsite && <Chip>{websiteLabel(quality)}</Chip>}
           {channel && (
@@ -191,18 +182,24 @@ export const LeadCard: React.FC<LeadCardProps> = ({
             </Chip>
           )}
 
-          {detailed && (
-            <>
-              {lead.disposition && <Chip tone={lead.disposition === 'hot' ? GOOD : NEUTRAL}>{dispositionLabel(lead.disposition)}</Chip>}
-              {grade && <Chip tone={grade === 'C0' ? PROBLEM : NEUTRAL} title={contactGrade(grade).detail}>{contactGrade(grade).label}</Chip>}
-              {source && <Chip tone={EMAIL_TONES[source.tone]} title={source.note}>Email: {source.label.charAt(0).toLowerCase()}{source.label.slice(1)}</Chip>}
-              {SIGNAL_CHIPS.filter((chip) => lead.signalHarvest?.signals?.some((signal) => chip.types.includes(signal.type))).map((chip) => (
-                <Chip key={chip.label} tone={chip.tone} title={chip.title}>{chip.label}</Chip>
-              ))}
-              {owner?.name && <Chip title={owner.evidence}>Ask for {owner.name}</Chip>}
-            </>
-          )}
         </div>
+
+        {detailed && (
+          <dl className="space-y-1 text-[12px] leading-snug text-[#58524A]">
+            {others.length > 0 && <div><dt className="inline text-[#736B60]">Also: </dt><dd className="inline">{others.join(', ')}</dd></div>}
+            {(email || lead.raw.phone) && (
+              <div>
+                <dt className="sr-only">Contact</dt>
+                <dd className="break-words">
+                  {owner?.name && <span className="block">Ask for {owner.name}</span>}
+                  {email && <span className="block" title={source?.note}>{email}</span>}
+                  {lead.raw.phone && <span className="block">{lead.raw.phone}</span>}
+                </dd>
+              </div>
+            )}
+            {quality && <div><dt className="sr-only">Website</dt><dd>{websiteLabel(quality)}</dd></div>}
+          </dl>
+        )}
 
         {reason && (
           <p className="text-[12px] text-[#58524A] leading-relaxed">

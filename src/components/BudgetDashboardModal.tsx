@@ -286,10 +286,10 @@ export const BudgetDashboardModal: React.FC<BudgetDashboardModalProps> = ({ isOp
                 <span className="text-xl font-bold font-mono text-slate-900 dark:text-white">
                   {externalProviders.length}
                 </span>
-                <span className="text-xs text-slate-500">connected</span>
+                <span className="text-xs text-slate-500">in use</span>
               </div>
               <p className="mt-2 text-[12px] text-slate-500 leading-tight">
-                Only services with a key are listed.
+                With a key, or used this month.
               </p>
             </div>
           </div>

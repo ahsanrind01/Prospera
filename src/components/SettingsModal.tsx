@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Bot, Database, Check, AlertCircle, Cpu, Layers, ShieldCheck, MapPin, RefreshCw, Moon, Sun, Activity, Terminal, Coins, TrendingUp, Inbox } from 'lucide-react';
+import { X, Cpu, RefreshCw, Terminal, Coins, TrendingUp } from 'lucide-react';
 import {
   apiClient,
   providerHealthSchema,
@@ -14,26 +14,32 @@ interface SettingsModalProps {
   onClose: () => void;
   configStatus: any;
   onRunTemporalMonitor?: () => Promise<any>;
-  onRefresh?: () => Promise<void>;
-  theme?: 'light' | 'dark';
-  onToggleTheme?: () => void;
-  onOpenConsole?: () => void;
-  onOpenActivity?: () => void;
-  onOpenLogs?: () => void;
-  onOpenBudgets?: () => void;
-  onOpenAnalytics?: () => void;
-  onOpenReviewQueue?: () => void;
+  onRefresh?: () => Promise<void> | void;
+  onOpenLogs: () => void;
+  onOpenBudgets: () => void;
+  onOpenAnalytics: () => void;
 }
 
+const STATES: Record<string, string> = { ready: 'Ready', paused: 'Paused', used_up: 'Used up', not_set: 'No key', not_installed: 'Not installed' };
+const muted = 'text-[#736B60] dark:text-[#8b949e]';
+const strong = 'text-[#2C2924] dark:text-[#f0f6fc]';
+const button = 'shrink-0 inline-flex items-center gap-1.5 rounded-full border border-[#E6E0D4] dark:border-[#30363d] px-3 py-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d] disabled:opacity-50';
+
+const Box: React.FC<{ title: string; note?: React.ReactNode; action?: React.ReactNode; children?: React.ReactNode }> = ({ title, note, action, children }) => (
+  <section className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3">
+    <div className="flex items-start justify-between gap-4">
+      <div>
+        <h3 className={`text-[13px] font-medium ${strong}`}>{title}</h3>
+        {note && <p className={`mt-0.5 text-[12px] ${muted}`}>{note}</p>}
+      </div>
+      {action}
+    </div>
+    {children}
+  </section>
+);
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
-  isOpen,
-  onClose,
-  configStatus,
-  onRunTemporalMonitor,
-  onRefresh,
-  theme = 'light',
-  onToggleTheme,
-  onOpenConsole, onOpenActivity, onOpenLogs, onOpenBudgets, onOpenAnalytics, onOpenReviewQueue,
+  isOpen, onClose, configStatus, onRunTemporalMonitor, onRefresh, onOpenLogs, onOpenBudgets, onOpenAnalytics,
 }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isMonitoring, setIsMonitoring] = useState(false);
@@ -112,6 +118,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isSaved = configStatus?.persistenceMode === 'postgresql';
+  const cooldownDays = configStatus?.qualityPolicy?.outreachCooldownDays;
+  const failing = Object.entries(providerHealth?.reliability || {}).filter(([, health]: [string, any]) => health.failures > 0) as [string, any][];
+  const paused = (providerHealth?.circuits || []).filter((circuit: any) => circuit.phase !== 'closed').map((circuit: any) => humanize(circuit.provider));
+  const lastCheck = monitorState?.result;
+  const isChecking = isMonitoring || Boolean(monitorState?.running);
+
   return (
     <div
       role="presentation"
@@ -138,203 +151,84 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="p-6 space-y-6 text-[12.5px] bg-[#FDFCFA] dark:bg-[#0d1117] overflow-y-auto custom-scrollbar">
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] px-4 py-3">
-            <div className="flex items-center gap-2 text-[#58524A] dark:text-[#c9d1d9]">
-              <Activity className="h-4 w-4 text-[#5C7690]" />
-              <div>
-                <p className="font-medium">Saved data</p>
-                <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">{configStatus?.totalLeads ?? 0} leads · {configStatus?.totalRuns ?? 0} searches</p>
-              </div>
-            </div>
-            <button type="button" onClick={() => void refreshWorkspace()} disabled={!onRefresh || isRefreshing} className="inline-flex items-center gap-1.5 rounded-full border border-[#E6E0D4] dark:border-[#30363d] px-3 py-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d] disabled:opacity-50">
-              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} /> Refresh
-            </button>
-          </div>
-          {onToggleTheme && (
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] px-4 py-3">
-              <div className="flex items-center gap-2 text-[#58524A] dark:text-[#c9d1d9]">
-                {theme === 'dark' ? <Moon className="h-4 w-4 text-[#79c0ff]" /> : <Sun className="h-4 w-4 text-[#A8763F]" />}
-                <div><p className="font-medium">Appearance</p><p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">{theme === 'dark' ? 'Dark' : 'Light'} colours are on</p></div>
-              </div>
-              <button type="button" onClick={onToggleTheme} className="rounded-full border border-[#E6E0D4] dark:border-[#30363d] px-3 py-1.5 text-[12px] font-medium text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]">Switch to {theme === 'dark' ? 'light' : 'dark'}</button>
-            </div>
-          )}
+        <div className="p-6 space-y-4 text-[12.5px] bg-[#FDFCFA] dark:bg-[#0d1117] overflow-y-auto custom-scrollbar">
           {feedback && <p className="rounded-xl bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.16)] px-3 py-2 text-[12px] text-[#3F5A45] dark:text-[#7ee787]" role="status">{feedback}</p>}
-          <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3">
-            <div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Open another screen</p><p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">Reports, costs and logs are here.</p></div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              <button type="button" onClick={() => { onOpenConsole?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Activity className="h-3.5 w-3.5 text-[#5C7690]" />Operations</button>
-              <button type="button" onClick={() => { onOpenActivity?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Activity className="h-3.5 w-3.5 text-[#5C7690]" />Live activity</button>
-              <button type="button" onClick={() => { onOpenLogs?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Terminal className="h-3.5 w-3.5 text-[#5C7690]" />Technical logs</button>
-              <button type="button" onClick={() => { onOpenBudgets?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Coins className="h-3.5 w-3.5 text-[#A8763F]" />Costs and limits</button>
-              <button type="button" onClick={() => { onOpenAnalytics?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><TrendingUp className="h-3.5 w-3.5 text-[#5B7F63]" />Results and reports</button>
-              <button type="button" onClick={() => { onOpenReviewQueue?.(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]"><Inbox className="h-3.5 w-3.5 text-[#A8763F]" />Leads to review</button>
+
+          <Box title="Reports">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {([
+                [TrendingUp, 'Results and reports', onOpenAnalytics],
+                [Coins, 'Costs and limits', onOpenBudgets],
+                [Terminal, 'Technical logs', onOpenLogs],
+              ] as [React.ElementType, string, () => void][]).map(([Icon, label, open]) => (
+                <button key={label} type="button" onClick={() => { open(); onClose(); }} className="inline-flex items-center gap-2 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] px-3 py-2 text-left text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F4F1EA] dark:hover:bg-[#21262d]">
+                  <Icon className="h-3.5 w-3.5 text-[#5B7F63]" /> {label}
+                </button>
+              ))}
             </div>
-          </div>
-          {Object.keys(providerHealth?.reliability || {}).length > 0 && <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3"><div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">How well the services are working</p><p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">Share of recent requests that worked.</p></div><div className="grid grid-cols-1 sm:grid-cols-3 gap-2">{Object.entries(providerHealth.reliability || {}).map(([provider, health]: [string, any]) => <div key={provider} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5 text-[12px]"><div className="flex justify-between"><strong>{humanize(provider)}</strong><span>{health.successRate ?? '—'}%</span></div><p className="text-[#736B60] mt-1">{health.failures} of {health.attempts} requests failed</p></div>)}</div>{(providerHealth.circuits || []).some((c: any) => c.phase !== 'closed') && <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">Paused after repeated failures: {providerHealth.circuits.filter((c: any) => c.phase !== 'closed').map((c: any) => humanize(c.provider)).join(', ') || 'none'}</p>}</div>}
-          {configStatus?.qualityPolicy && <div className="rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] bg-white dark:bg-[#161b22] p-4 space-y-3"><div><p className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Safety rules</p><p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">These protect you and the people you contact. They are set on the server and cannot be changed here.</p></div><div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[12px]">{[['Wait before contacting again', `${configStatus.qualityPolicy.outreachCooldownDays} days`], ['Sending messages', 'Off, you send them yourself'], ['Businesses that said no', 'Never contacted again']].map(([name, value]) => <div key={String(name)} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">{name}</span><strong>{value}</strong></div>)}</div></div>}
-          {/* Server-Side Secrets & Security Notice */}
-          <div className="bg-[#E9F0E9] border border-[#CDDCC9] p-4 rounded-2xl flex items-start gap-3 text-[#3F5A45]">
-            <ShieldCheck className="h-4.5 w-4.5 text-[#5B7F63] shrink-0 mt-0.5" strokeWidth={1.75} />
-            <div className="space-y-1">
-              <span className="font-medium block">
-                Your API keys stay on the server
-              </span>
-              <p className="text-[12px] leading-relaxed text-[#4B6B53]">
-                They are never sent to this browser.
+          </Box>
+
+          <Box
+            title="Saved data"
+            note={<>
+              {configStatus?.totalLeads ?? 0} leads · {configStatus?.totalRuns ?? 0} searches
+              {configStatus && !isSaved && <strong className="block font-medium text-[#A8763F]">There is no database, so all leads are lost when the server restarts. Set DATABASE_URL.</strong>}
+            </>}
+            action={<button type="button" onClick={() => void refreshWorkspace()} disabled={!onRefresh || isRefreshing} className={button}>
+              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} /> Refresh
+            </button>}
+          />
+
+          <Box
+            title="Check saved leads for changes"
+            note="Looks again for new reviews, a new website or new contact details. The app also does this by itself."
+            action={onRunTemporalMonitor && <button type="button" onClick={() => void runMonitor()} disabled={isChecking} className={button}>{isChecking ? 'Checking…' : 'Check now'}</button>}
+          >
+            {monitorState && (
+              <p className={`text-[12px] ${muted}`} aria-live="polite">
+                {monitorState.running ? 'Checking now. You can keep working.' : lastCheck ? `Last check: ${lastCheck.checked} leads checked · ${lastCheck.newReviews} new reviews · ${lastCheck.changes} changes found${lastCheck.stillDue ? ` · ${lastCheck.stillDue} more wait for the next check` : ''}${lastCheck.errors.length ? ` · ${lastCheck.errors.length} errors: ${lastCheck.errors[0]}` : ''}.` : monitorState.error ? `Last check failed: ${monitorState.error}` : 'Not run yet.'}
               </p>
-            </div>
-          </div>
+            )}
+            {lastCheck?.leads?.length > 0 && <p className={`text-[12px] ${muted}`}>Checked: {lastCheck.leads.map((checked: { name: string }) => checked.name).join(', ')}</p>}
+          </Box>
 
-          {/* Environment Status Breakdown */}
-          <div className="bg-white p-5 rounded-2xl border border-[#E6E0D4] space-y-3">
-            <span className="font-medium text-[#2C2924] flex items-center gap-1.5">
-              <Bot className="h-4 w-4 text-[#5B7F63]" strokeWidth={1.75} />
-              <span>Services</span>
-            </span>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
-              {/* Gemini API Key */}
-              <div className="p-3.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] space-y-1.5">
-                <span className="text-[11px] text-[#857C70] block">Language model</span>
-                <div className="flex items-center gap-1.5">
-                  {configStatus?.hasGeminiKey ? (
-                    <span className="text-[#5B7F63] font-medium flex items-center gap-1">
-                      <Check className="h-3.5 w-3.5" /> Connected
-                    </span>
-                  ) : (
-                    <span className="text-[#A8763F] font-medium flex items-center gap-1">
-                      <AlertCircle className="h-3.5 w-3.5" /> Not set
-                    </span>
-                  )}
-                </div>
-                <span className="text-[12px] text-[#736B60] block">
-                  {configStatus?.llmProvider || 'Not set up'}
-                </span>
-              </div>
-
-              {/* Discovery providers */}
-              <div className="p-3.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] space-y-1.5">
-                <span className="text-[11px] text-[#857C70] block">Google Maps search</span>
-                <div className="flex items-center gap-1.5">
-                  {configStatus?.hasSerpApiKey || configStatus?.hasApifyKey ? (
-                    <span className="text-[#5B7F63] font-medium flex items-center gap-1">
-                      <Check className="h-3.5 w-3.5" /> Connected
-                    </span>
-                  ) : (
-                    <span className="text-[#A8763F] font-medium flex items-center gap-1">
-                      <MapPin className="h-3.5 w-3.5" /> Not set
-                    </span>
-                  )}
-                </div>
-                <span className="text-[12px] text-[#736B60] block">
-                  {[configStatus?.hasSerpApiKey && 'SerpAPI', configStatus?.hasApifyKey && 'Apify'].filter(Boolean).join(', then ') || 'Needs a free key'}
-                </span>
-              </div>
-
-              {/* PostgreSQL Database */}
-              <div className="p-3.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] space-y-1.5">
-                <span className="text-[11px] text-[#857C70] block">Storage</span>
-                <div className="flex items-center gap-1.5">
-                  <span className={`${configStatus?.persistenceMode === 'postgresql' ? 'text-[#5B7F63]' : 'text-[#A8763F]'} font-medium flex items-center gap-1`}>
-                    <Database className="h-3.5 w-3.5" /> {configStatus?.persistenceMode === 'postgresql' ? 'Connected' : 'Not saved'}
-                  </span>
-                </div>
-                <span className="text-[12px] text-[#736B60] block">{configStatus?.persistenceMode === 'postgresql' ? 'PostgreSQL' : 'Leads are lost when the server restarts'}</span>
-              </div>
-
-              <div className="p-3.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] space-y-1.5">
-                <span className="text-[11px] text-[#857C70] block">Google reviews</span>
-                <span className={`${configStatus?.hasApifyKey || configStatus?.hasSerpApiKey ? 'text-[#5B7F63]' : 'text-[#A8763F]'} font-medium flex items-center gap-1`}>
-                  {configStatus?.hasApifyKey || configStatus?.hasSerpApiKey ? <><Check className="h-3.5 w-3.5" /> Connected</> : <><AlertCircle className="h-3.5 w-3.5" /> Not set</>}
-                </span>
-                <span className="text-[12px] text-[#736B60] block">
-                  {[configStatus?.hasApifyKey && 'Apify', configStatus?.hasSerpApiKey && 'SerpAPI'].filter(Boolean).join(', then ') || 'Needs a free key'}
-                </span>
-              </div>
-            </div>
-
+          <Box title="Services" note="Who does each job. The first one is tried first; the next one is used when it cannot answer. Your keys stay on the server.">
             {(providerHealth?.warnings || []).length > 0 && (
               <ul className="rounded-xl border border-[#EAD9BD] dark:border-[#5a4520] bg-[#FBF5EA] dark:bg-[#2b2111] p-3 space-y-1.5 text-[12px] text-[#7A5527] dark:text-[#e3b341]">
                 {providerHealth.warnings.map((warning: string) => <li key={warning} className="break-words">{warning}</li>)}
               </ul>
             )}
-
+            {!providerHealth && <p className={`text-[12px] ${muted}`}>The state of the services could not be loaded.</p>}
             {(providerHealth?.services || []).length > 0 && (
-              <div className="space-y-2 text-[12px]">
-                <p className="text-[#736B60]">Who does each job. The first one is tried first; the next one is used when it cannot answer.</p>
-                <div className="divide-y divide-[#F0EBE0] dark:divide-[#30363d] rounded-xl border border-[#F0EBE0]">
-                  {providerHealth.services.map((group: any) => (
-                    <div key={group.job} className="p-3 sm:grid sm:grid-cols-[9.5rem_1fr] sm:gap-3">
-                      <span className="block font-medium text-[#58524A] mb-1 sm:mb-0">{group.job}</span>
-                      <ol className="space-y-1">
-                        {group.steps.map((step: any, index: number) => (
-                          <li key={step.name} className="flex items-baseline justify-between gap-3">
-                            <span className={step.state === 'not_set' ? 'text-[#857C70]' : 'text-[#2C2924]'}>{index + 1}. {step.name}</span>
-                            <span className={`shrink-0 text-right ${step.state === 'ready' ? 'text-[#5B7F63]' : step.state === 'not_set' ? 'text-[#857C70]' : 'text-[#A8763F]'}`}>
-                              {{ ready: 'Ready', paused: 'Paused', used_up: 'Used up', not_set: 'No key', not_installed: 'Not installed' }[step.state as string]}{step.detail ? ` · ${step.detail}` : ''}
-                            </span>
-                          </li>
-                        ))}
-                      </ol>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Agent Pipeline Breakdown */}
-          <div className="bg-white p-5 rounded-2xl border border-[#E6E0D4] space-y-3">
-            <span className="font-medium text-[#2C2924] flex items-center gap-1.5">
-              <Layers className="h-4 w-4 text-[#5B7F63]" strokeWidth={1.75} />
-              <span>How it works</span>
-            </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px]">
-              <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0]">
-                <strong className="text-[#5C7690] font-medium">Finds leads — </strong>
-                <span className="text-[#58524A]">searches Google Maps and keeps every business for later searches</span>
-              </div>
-              <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0]">
-                <strong className="text-[#5C7690] font-medium">Checks websites — </strong>
-                <span className="text-[#58524A]">reads the website and the worst reviews for a problem you can solve</span>
-              </div>
-              <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0]">
-                <strong className="text-[#A8763F] font-medium">Scores leads — </strong>
-                <span className="text-[#58524A]">counts facts only: a clear problem, signs of money, a way to reach them</span>
-              </div>
-              <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0]">
-                <strong className="text-[#7A6683] font-medium">Finds the address — </strong>
-                <span className="text-[#58524A]">looks for the owner and checks the email address</span>
-              </div>
-              <div className="p-2.5 bg-[#FAF8F4] rounded-xl border border-[#F0EBE0] sm:col-span-2">
-                <strong className="text-[#5B7F63] font-medium">Writes a draft — </strong>
-                <span className="text-[#58524A]">you read it, approve it and send it yourself</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-[#E6E0D4] flex items-center justify-between gap-4">
-            <div>
-              <span className="font-medium text-[#2C2924] block">Check for changes</span>
-              <p className="text-[12px] text-[#736B60] mt-1">Looks at your saved leads again for new reviews, websites or contact details.</p>
-            </div>
-            {onRunTemporalMonitor && <button type="button" onClick={() => void runMonitor()} disabled={isMonitoring || monitorState?.running} className="shrink-0 px-3 py-1.5 rounded-full bg-[#E9F0E9] text-[#3F5A45] text-[12px] font-medium hover:bg-[#DCE9DC] disabled:opacity-50">{isMonitoring || monitorState?.running ? 'Checking…' : 'Check now'}</button>}
-          </div>
-          <div className="bg-[#FAF8F4] dark:bg-[#161b22] border border-[#F0EBE0] dark:border-[#30363d] rounded-xl px-3 py-2.5 text-[12px] text-[#58524A] dark:text-[#c9d1d9]" aria-live="polite">
-            {!monitorState ? 'Not run yet.' : monitorState.running ? 'Checking now. You can keep working.' : monitorState.result ? `Last check: ${monitorState.result.checked} leads checked · ${monitorState.result.newReviews} new reviews · ${monitorState.result.changes} changes found${monitorState.result.stillDue ? ` · ${monitorState.result.stillDue} more wait for the next check` : ''}${monitorState.result.errors.length ? ` · ${monitorState.result.errors.length} errors: ${monitorState.result.errors[0]}` : ''}.` : monitorState.error ? `Last check failed: ${monitorState.error}` : 'Not run yet.'}
-          </div>
-          {monitorState?.result?.leads?.length > 0 && (
-            <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2.5 text-[12px] text-[#58524A] dark:text-[#c9d1d9]">
-              <p className="font-medium mb-1">Leads checked</p>
-              <div className="flex flex-wrap gap-1.5">
-                {monitorState.result.leads.map((checked: { leadId: string; name: string }) => (
-                  <span key={checked.leadId} className="rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#F0EBE0] dark:border-[#30363d] px-2 py-0.5">{checked.name}</span>
+              <div className="divide-y divide-[#F0EBE0] dark:divide-[#30363d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d] text-[12px]">
+                {providerHealth.services.map((group: any) => (
+                  <div key={group.job} className="p-3 sm:grid sm:grid-cols-[9.5rem_1fr] sm:gap-3">
+                    <span className={`block font-medium mb-1 sm:mb-0 ${strong}`}>{group.job}</span>
+                    <ol className="space-y-1">
+                      {group.steps.map((step: any, index: number) => (
+                        <li key={step.name} className="flex items-baseline justify-between gap-3">
+                          <span className={step.state === 'not_set' ? muted : strong}>{index + 1}. {step.name}</span>
+                          <span className={`shrink-0 text-right ${step.state === 'ready' ? 'text-[#5B7F63] dark:text-[#7ee787]' : step.state === 'not_set' ? muted : 'text-[#A8763F]'}`}>
+                            {STATES[step.state]}{step.detail ? ` · ${step.detail}` : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
                 ))}
               </div>
-            </div>
-          )}
+            )}
+            {failing.length > 0 && (
+              <p className={`text-[12px] ${muted}`}>
+                Failed requests: {failing.map(([provider, health]) => `${humanize(provider)} ${health.failures} of ${health.attempts}`).join(', ')}
+                {paused.length > 0 && `. Paused for a while after repeated failures: ${paused.join(', ')}`}
+              </p>
+            )}
+          </Box>
+
+          <p className={`px-1 text-[12px] ${muted}`}>
+            The app sends nothing by itself. {cooldownDays ? `It waits ${cooldownDays} days before you can contact the same business again, and` : 'It'} never lets you contact a business that said no.
+          </p>
         </div>
 
         <div className="px-6 py-4 border-t border-[#F0EBE0] dark:border-[#30363d] bg-white dark:bg-[#161b22] flex justify-end gap-2 shrink-0">

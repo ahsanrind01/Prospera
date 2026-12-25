@@ -479,6 +479,29 @@ How: the server keeps the leads in memory and asks the database only which rows 
 
 In production the app refuses to start without a database. In development it goes on in memory and says at the top of the screen that nothing is being saved. One failed question to the database ends one request, not the app.
 
+### 14.6 The screens and their data (`src/`)
+
+Rule: a fact stands once, with its source. A box without data is left out, and what is not known is named in one list. A number that can be clicked shows exactly that many leads.
+
+| Screen | Part | Data |
+|---|---|---|
+| Front page | Numbers at the top | `lib/boardFilters.ts`: the leads in the stages "Needs you" and "Approved or later", from all searches |
+| | Columns, filters, text search | `lib/boardFilters.ts`. Every status stands in exactly one column (tested). Hot, warm and later come from `disposition`; there is no second filter for the priority, because it is worked out from the same value |
+| | "Something new" | `newsOf` in `lib/leadFacts.ts`: a stored change signal that has not expired |
+| Lead window | Why this lead | `decisionSummary`, `signalHarvest` |
+| | Score | `scoring` (four parts) and corrections by hand |
+| | Contact | `raw`, `enrichment.contactResearch`, `contactabilityGrade` |
+| | The business | `raw` (Google), company register, opening hours |
+| | Website | `enrichment`: findings, pages read, tools, tracking |
+| | Not known | `notKnown` in `lib/leadFacts.ts`: what is missing, and why |
+| | Evidence | Signals with source and date, search for the address, stored facts (`/api/leads/:id/review-packet`), history |
+| Operations | Summary | `/api/operator-overview` |
+| | Replies, Follow-ups | `/api/replies/queue`, `/api/outreach/follow-ups` |
+| | What works, Improve scoring | `lib/telemetry/results.ts`, `/api/calibration` |
+| | Clients, Conversations, AI replies | `/api/clients`, `/api/conversations`. These pages show up with the first client. The app has no form for a new client yet: `POST /api/clients` makes one |
+| Settings | Services | `/api/providers/health` |
+| | Reports | `/api/sales/metrics`, `/api/signal-emissions`, `/api/provider-budgets`, `/api/trace-events` |
+
 ---
 
 ## 15. Services and limits

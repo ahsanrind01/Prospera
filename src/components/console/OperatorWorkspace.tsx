@@ -9,7 +9,6 @@ import {
   Clock,
   Layers,
   CalendarClock,
-  ClipboardCheck,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
 import { conversationApi } from '../../lib/conversationApi';
@@ -24,14 +23,12 @@ import { RecordAnswer } from './RecordAnswer';
 import { ReplySlaQueue } from './ReplySlaQueue';
 import { OperatorOverview } from './OperatorOverview';
 import { FollowUpQueue } from './FollowUpQueue';
-import { ProspectReviewQueue } from './ProspectReviewQueue';
 import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 import type { LeadRecord } from '../../types';
 
 export type OperatorView =
   | 'overview'
   | 'approvals'
-  | 'prospects'
   | 'replies'
   | 'followups'
   | 'inbox'
@@ -40,15 +37,14 @@ export type OperatorView =
   | 'proofs'
   | 'calibration';
 
-// Daily work first, then clients, then the reports.
-const TABS: { view: OperatorView; label: string; Icon: React.ElementType; startsGroup?: boolean }[] = [
+// Daily work first, then clients, then the reports. The pages for clients show up with the first client: until then they can only be empty.
+const TABS: { view: OperatorView; label: string; Icon: React.ElementType; forClients?: boolean }[] = [
   { view: 'overview', label: 'Summary', Icon: BarChart3 },
   { view: 'replies', label: 'Replies', Icon: Clock },
-  { view: 'prospects', label: 'Leads to review', Icon: ClipboardCheck },
   { view: 'followups', label: 'Follow-ups', Icon: CalendarClock },
-  { view: 'clients', label: 'Clients', Icon: Building2, startsGroup: true },
-  { view: 'inbox', label: 'Conversations', Icon: MessageSquare },
-  { view: 'approvals', label: 'AI replies to approve', Icon: ShieldCheck },
+  { view: 'clients', label: 'Clients', Icon: Building2, forClients: true },
+  { view: 'inbox', label: 'Conversations', Icon: MessageSquare, forClients: true },
+  { view: 'approvals', label: 'AI replies to approve', Icon: ShieldCheck, forClients: true },
   { view: 'performance', label: 'What works', Icon: Layers },
   { view: 'calibration', label: 'Improve scoring', Icon: Sliders },
   { view: 'proofs', label: 'Pages and demos', Icon: Sparkles },
@@ -62,7 +58,6 @@ export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (le
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState<number>(0);
   const [pendingRepliesCount, setPendingRepliesCount] = useState<number>(0);
-  const [pendingProspectsCount, setPendingProspectsCount] = useState<number>(0);
   /** The business whose answer the user wants to write down, chosen in the list of follow-ups. */
   const [answeredLeadId, setAnsweredLeadId] = useState<string | null>(null);
   const [savedAnswers, setSavedAnswers] = useState(0);
@@ -89,12 +84,6 @@ export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (le
       } catch {
         // ignore
       }
-      try {
-        const prospectRes = await apiClient.get<{ count?: number; items?: any[] }>('/api/leads/review-queue');
-        setPendingProspectsCount(prospectRes?.count ?? prospectRes?.items?.length ?? 0);
-      } catch {
-        // Prospect review is independent from client-conversation operations.
-      }
     } catch (err) {
       console.error('Failed to load operator clients:', err);
     }
@@ -112,13 +101,12 @@ export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (le
       {/* Sub-Navigation Bar */}
       <div className="bg-white dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <nav aria-label="Operations" className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
-          {TABS.map(({ view, label, Icon, startsGroup }) => {
-            const count = { approvals: pendingCount, prospects: pendingProspectsCount, replies: pendingRepliesCount }[view as string] || 0;
+          {TABS.filter((tab) => !tab.forClients || clients.length > 0).map(({ view, label, Icon }) => {
+            const count = { approvals: pendingCount, replies: pendingRepliesCount }[view as string] || 0;
             const active = currentView === view;
             return (
-              <React.Fragment key={view}>
-                {startsGroup && <span aria-hidden="true" className="mx-1 hidden h-6 w-px bg-slate-200 dark:bg-slate-700 sm:block" />}
                 <button
+                  key={view}
                   type="button"
                   onClick={() => { setAnsweredLeadId(null); setCurrentView(view); }}
                   aria-current={active ? 'page' : undefined}
@@ -132,7 +120,6 @@ export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (le
                     <span className={`rounded-full px-1.5 text-[11px] font-bold ${active ? 'bg-white text-indigo-700' : 'bg-amber-500 text-white'}`}>{count}</span>
                   )}
                 </button>
-              </React.Fragment>
             );
           })}
         </nav>
@@ -146,7 +133,6 @@ export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (le
       <div>
         {currentView === 'overview' && <OperatorOverview onReplyCountChange={setPendingRepliesCount} />}
         {currentView === 'approvals' && <ApprovalQueue onActionComplete={fetchClientsAndCounts} />}
-        {currentView === 'prospects' && <ProspectReviewQueue onCountChange={setPendingProspectsCount} onOpenLead={onOpenLead} />}
         {currentView === 'replies' && (
           <div className="space-y-5">
             <RecordAnswer leadId={answeredLeadId} onSaved={() => setSavedAnswers((count) => count + 1)} />

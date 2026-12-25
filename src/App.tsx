@@ -42,6 +42,7 @@ export default function App() {
   // The newest search is picked once, on the first load. After that the
   // operator's own choice stands, including "All searches".
   const hasPickedInitialRun = useRef(false);
+  const [openedWithAllSearches] = useState(() => new URLSearchParams(window.location.search).get('runId') === 'all');
   const [initialLoad, setInitialLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
   const activeRunId = activeRun?.id ?? null;
@@ -225,7 +226,7 @@ export default function App() {
       if (!hasPickedInitialRun.current) {
         hasPickedInitialRun.current = true;
         const preferred = running?.id || runsList[0]?.id || 'all';
-        setWorkspaceRunId((current) => (current !== 'all' && runsList.some((run) => run.id === current) ? current : preferred));
+        setWorkspaceRunId((current) => ((current === 'all' ? openedWithAllSearches : runsList.some((run) => run.id === current)) ? current : preferred));
       }
     }
     if (runsData && leadsLoaded) return setInitialLoad('ready');
@@ -763,7 +764,6 @@ export default function App() {
     <div className="min-h-screen bg-[#FAF8F4] text-[#2C2924] flex flex-col font-sans relative" id="prospera-app-root">
       {/* Top Header */}
       <Header
-        runs={runs}
         leads={leads}
         activeRun={activeRun}
         liveUpdatesLost={liveUpdatesLost}
@@ -771,7 +771,7 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenSettings={() => setIsSettingsOpen(true)}
-        onOpenReviewQueue={() => showBoardStage('awaiting_approval')}
+        onShowStage={showBoardStage}
         onOpenActivityDrawer={() => setIsActivityDrawerOpen(true)}
         onGoHome={() => setSidebarTab('find')}
         onCancelRun={handleCancelRun}
@@ -870,7 +870,7 @@ export default function App() {
                   </h4>
                 </div>
                 <p className="text-[12.5px] text-[#736B60] dark:text-[#8b949e] leading-relaxed">
-                  Your daily work after a lead is found: answer replies, approve messages, do follow-ups, and look after clients.
+                  Your work after the first message: write down answers, send follow-ups, and see what works.
                 </p>
               </div>
             )}
@@ -1056,14 +1056,9 @@ export default function App() {
           configStatus={configStatus}
           onRunTemporalMonitor={handleRunTemporalMonitor}
           onRefresh={fetchAllData}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          onOpenConsole={() => setSidebarTab('operator_console')}
-          onOpenActivity={() => setIsActivityDrawerOpen(true)}
           onOpenLogs={() => handleOpenLogs()}
           onOpenBudgets={() => setIsBudgetDashboardOpen(true)}
           onOpenAnalytics={() => setIsDashboardOpen(true)}
-          onOpenReviewQueue={() => showBoardStage('awaiting_approval')}
         />
       </Suspense>
 

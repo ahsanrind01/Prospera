@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   TrendingUp,
@@ -18,11 +18,10 @@ import {
   Radio,
 } from 'lucide-react';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
-import { findTrade } from '../../lib/leadEngine/trades';
-import { resultsBy, type Results } from '../../lib/telemetry/results';
+import type { Results } from '../../lib/telemetry/results';
 import { ResultsTable } from './ResultsTable';
 import { LeadRecord, SearchedPlace } from '../types';
-import { contactGrade, dispositionLabel, humanize, leadCount, priorityLabel, statusLabel } from '../lib/labels';
+import { contactGrade, dispositionLabel, humanize, leadCount, priorityLabel, statusLabel, websiteLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 import {
   apiClient,
@@ -80,22 +79,10 @@ interface MetricsData {
   channelResults: Results[];
   operationalMetrics?: {
     humanReviewTimeMs?: { average?: number | null; median?: number | null; p95?: number | null };
-    runsPerHour?: number | null;
-    runsInWindow?: number;
+    runMetrics?: unknown[];
     qualifiedLeadsPerRun?: number | null;
-    agentSuccessRate?: number | null;
-    llmCostUsd?: number;
   };
-  verification?: {
-    totalPhoneVerified: number;
-    totalEmailVerified: number;
-    totalWhatsAppVerified: number;
-  };
-  evidenceCoverage?: { outreachDrafts?: { total: number; linked: number; coverageRate: number | null }; scoringDimensions?: { total: number; linked: number; coverageRate: number | null } };
-  dataCoverage?: { reviewText?: { coverageRate: number | null }; verifiedEmail?: { coverageRate: number | null }; ownerResponseSignal?: { amongReviewSamples: number | null } };
-  humanGateMetrics?: { verificationRequired: number; rate: number | null; reasons: Record<string, { count: number; rate: number | null }> };
-  providerReliability?: Record<string, { attempts: number; successRate: number | null; failureRate: number | null; timeoutRate: number | null }>;
-  securityPosture?: { controls: Array<{ control: string; status: string }> };
+  dataCoverage?: { reviewText?: { coverageRate: number | null }; verifiedEmail?: { coverageRate: number | null } };
 }
 
 interface AgentMetric { agent: string; executions: number; successRate: number | null; averageLatencyMs: number | null; p95LatencyMs: number | null; averageCostUsd: number | null; costCoverage: number; }
@@ -103,24 +90,15 @@ interface AgentMetric { agent: string; executions: number; successRate: number |
 const formatMinutes = (milliseconds?: number | null) =>
   milliseconds == null ? '—' : milliseconds < 60000 ? 'Under 1 min' : `${Math.round(milliseconds / 60000)} min`;
 
+const percent = (value?: number | null) => (value == null ? '—' : `${value}%`);
+const dollars = (value?: number | null) => (value == null ? '—' : `$${value}`);
+
 /** One cell of the table. A spreadsheet runs text that starts with these signs as a formula, and names come from the web. */
 const csvCell = (value: unknown) => {
   const text = String(value ?? '').replace(/\s+/g, ' ');
   const safe = /^[=+\-@]/.test(text) && !/^[+-]?[\d\s().-]+$/.test(text) ? `'${text}` : text;
   return `"${safe.replace(/"/g, '""')}"`;
 };
-
-/** The first rows only. The full tables are on the "What works" page of the console. */
-const ShortResults: React.FC<{ rows: Results[] }> = ({ rows }) => rows.length === 0 ? <p className="text-[12px] text-[#736B60]">No results yet.</p> : (
-  <div className="space-y-1.5 text-[12px]">
-    {rows.slice(0, 8).map((row) => (
-      <div key={row.key} className="flex items-center justify-between gap-3 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] px-2.5 py-2">
-        <span className="truncate" title={row.key}>{row.key}</span>
-        <span className="shrink-0 text-[#5C7690] dark:text-[#79c0ff]">{leadCount(row.leads)} · {row.contacted} contacted · {row.good} good {row.good === 1 ? 'answer' : 'answers'}</span>
-      </div>
-    ))}
-  </div>
-);
 
 const SIGNAL_SOURCES: Record<string, string> = {
   local_html: 'Website', psi_api: 'Speed test', places_api: 'Google Maps', apify_maps: 'Google Maps', google_search: 'Google search',
@@ -132,7 +110,6 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'funnel' | 'calibration' | 'market' | 'emissions'>('funnel');
-  const [windowHours, setWindowHours] = useState(24);
   const [agentMetrics, setAgentMetrics] = useState<AgentMetric[]>([]);
   const [rejectionFeedback, setRejectionFeedback] = useState<{ total: number; withReason: number; reasons: { reason: string; count: number }[] } | null>(null);
   const [signalEmissionsData, setSignalEmissionsData] = useState<{
@@ -159,7 +136,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
     try {
       const [data, telemetry, feedback, emissions, places] = await Promise.all([
         apiClient.get<any>(
-          `/api/sales/metrics?windowHours=${windowHours}`,
+          '/api/sales/metrics',
           undefined,
           salesMetricsSchema
         ),
@@ -191,7 +168,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
     if (isOpen) {
       void fetchMetricsData();
     }
-  }, [isOpen, windowHours]);
+  }, [isOpen]);
 
   const exportAsJson = () => {
     const dataStr = JSON.stringify({ metrics, agentMetrics, rejectionFeedback, leads }, null, 2);
@@ -205,12 +182,13 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   };
 
   const exportAsCsv = () => {
-    const headers = ['Name', 'Category', 'City', 'Phone', 'Email', 'Contact', 'Website', 'Owner', 'Score', 'Priority', 'Decision', 'Reason to write', 'What a customer wrote or we saw', 'Status', 'Revenue', 'Lead ID'];
+    const headers = ['Name', 'Category', 'City', 'Address', 'Phone', 'Email', 'Contact', 'Website', 'Website quality', 'Owner', 'Google rating', 'Reviews', 'Google Maps', 'Score', 'Decision', 'Reason to write', 'What a customer wrote or we saw', 'All signals', 'Status', 'Revenue', 'Found on', 'Lead ID'];
     const rows = leads.map((l) => [
-      l.raw.name, l.raw.category, l.raw.city || l.raw.address, l.raw.phone, emailRoute(l.raw, l.enrichment),
-      contactGrade(l.contactability || l.contactabilityGrade).label, l.raw.website, l.enrichment?.ownerName || l.raw.decisionMakerResearch?.name,
-      l.finalScore ?? l.scoring?.score, priorityLabel(l.priority), dispositionLabel(l.disposition),
-      l.decisionSummary?.door, l.decisionSummary?.doorQuote, statusLabel(l.status), l.salesOutcome?.revenueAmount, l.id,
+      l.raw.name, l.raw.category, l.raw.city, l.raw.address, l.raw.phone, emailRoute(l.raw, l.enrichment),
+      contactGrade(l.contactability || l.contactabilityGrade).label, l.raw.website, websiteLabel(l.enrichment?.websiteQuality), l.enrichment?.ownerName || l.raw.decisionMakerResearch?.name,
+      l.raw.rating, l.raw.userRatingsTotal, l.raw.googleMapsUrl, l.finalScore ?? l.scoring?.score, dispositionLabel(l.disposition),
+      l.decisionSummary?.door, l.decisionSummary?.doorQuote, [...new Set((l.signalHarvest?.signals || []).map((signal) => humanize(signal.type)))].join('; '),
+      statusLabel(l.status), l.salesOutcome?.revenueAmount, l.createdAt.slice(0, 10), l.id,
     ]);
     const csvContent = [headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -223,11 +201,6 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   };
 
   useEscapeKey(isOpen, onClose);
-  const results = useMemo(() => ({
-    reasons: isOpen ? resultsBy(leads.filter((lead) => lead.decisionSummary?.door && lead.disposition !== 'reject'), (lead) => [lead.decisionSummary!.door]) : [],
-    trades: isOpen ? resultsBy(leads, (lead) => [(findTrade(lead.raw.category) || findTrade(lead.raw.requestedCategory))?.name || lead.raw.category || 'Unknown trade']) : [],
-  }), [isOpen, leads]);
-
   if (!isOpen) return null;
 
   return (
@@ -277,16 +250,6 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
               >
                 Download all data (JSON)
               </button>
-              <select
-                value={windowHours}
-                onChange={(e) => setWindowHours(Number(e.target.value))}
-                className="rounded-full border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] px-3 py-1.5 text-[12px] text-[#58524A] dark:text-[#c9d1d9]"
-                aria-label="Time period"
-              >
-                <option value={24}>Last 24 hours</option>
-                <option value={168}>Last 7 days</option>
-                <option value={720}>Last 30 days</option>
-              </select>
               <button
                 onClick={onClose}
                 className="h-8 w-8 rounded-full border border-[#E6E0D4] dark:border-[#30363d] flex items-center justify-center text-[#736B60] dark:text-[#8b949e] hover:text-[#2C2924] dark:hover:text-[#f0f6fc] hover:bg-[#FAF8F4] dark:hover:bg-[#21262d] transition-colors cursor-pointer"
@@ -381,10 +344,9 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                 <div className="space-y-5">
                   {/* Hero Metric KPI Tiles */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-                    {/* 1. Leads Found */}
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
                       <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block font-semibold ">
-                        Leads found
+                        Leads checked
                       </span>
                       <div className="text-[26px] font-bold text-[#2C2924] dark:text-[#f0f6fc]">
                         {metrics.totalLeads}
@@ -398,16 +360,15 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                       </p>
                     </div>
 
-                    {/* 2. P1 Leads */}
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
                       <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block font-semibold ">
-                        Contact first
+                        Hot leads
                       </span>
                       <div className="text-[26px] font-bold text-[#4B6B53] dark:text-[#7ee787]">
                         {metrics.p1Leads}
                       </div>
                       <div className="text-[12px] text-[#736B60] dark:text-[#8b949e]">
-                        The best scores
+                        Contact these first
                       </div>
                     </div>
 
@@ -552,17 +513,6 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
               {/* TAB 2: SCORING & CALIBRATION */}
               {activeTab === 'calibration' && (
                 <div className="space-y-5">
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 space-y-3">
-                      <div className="flex items-center justify-between"><span className="font-semibold text-[12px] ">Results by type of business</span></div>
-                      <ShortResults rows={results.trades} />
-                    </div>
-                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 space-y-3">
-                      <div className="flex items-center justify-between"><span className="font-semibold text-[12px] ">Which reason to write gets answers?</span></div>
-                      <ShortResults rows={results.reasons} />
-                    </div>
-                  </div>
-                  {/* Benchmarks & Velocity */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <div className="bg-white dark:bg-[#161b22] p-4 rounded-2xl border border-[#E6E0D4] dark:border-[#30363d] shadow-xs space-y-1">
                       <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-semibold block">
@@ -596,43 +546,17 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                       </span>
                     </div>
                   </div>
-                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs">
-                    <div className="flex items-center justify-between gap-3 mb-3">
-                      <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">System checks</span>
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e]">From saved records</span>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
-                      <div><span className="text-[#736B60] dark:text-[#8b949e] block">Searches in this period</span><strong>{metrics.operationalMetrics?.runsInWindow ?? 0}</strong></div>
-                      <div><span className="text-[#736B60] dark:text-[#8b949e] block">Good leads per search</span><strong>{metrics.operationalMetrics?.qualifiedLeadsPerRun == null ? '—' : metrics.operationalMetrics.qualifiedLeadsPerRun.toFixed(1)}</strong></div>
-                      <div><span className="text-[#736B60] dark:text-[#8b949e] block">Steps that worked</span><strong>{metrics.operationalMetrics?.agentSuccessRate == null ? '—' : `${Math.round(metrics.operationalMetrics.agentSuccessRate * 100)}%`}</strong></div>
-                      <div><span className="text-[#736B60] dark:text-[#8b949e] block">AI cost</span><strong>{metrics.operationalMetrics?.llmCostUsd == null ? '—' : `$${metrics.operationalMetrics.llmCostUsd.toFixed(4)}`}</strong></div>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Backed up by evidence</span><div className="grid grid-cols-2 gap-2 text-[12px]"><div><span className="text-[#736B60] block">Score points</span><strong>{metrics.evidenceCoverage?.scoringDimensions?.coverageRate == null ? '—' : `${metrics.evidenceCoverage.scoringDimensions.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Emails</span><strong>{metrics.evidenceCoverage?.outreachDrafts?.coverageRate == null ? '—' : `${metrics.evidenceCoverage.outreachDrafts.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Review text</span><strong>{metrics.dataCoverage?.reviewText?.coverageRate == null ? '—' : `${metrics.dataCoverage.reviewText.coverageRate}%`}</strong></div><div><span className="text-[#736B60] block">Checked email address</span><strong>{metrics.dataCoverage?.verifiedEmail?.coverageRate == null ? '—' : `${metrics.dataCoverage.verifiedEmail.coverageRate}%`}</strong></div></div></div>
-                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Safety checks</span><div className="grid grid-cols-2 gap-2 text-[12px]"><div><span className="text-[#736B60] block">Held for a check</span><strong>{metrics.humanGateMetrics?.rate == null ? '—' : `${metrics.humanGateMetrics.rate}%`}</strong></div><div><span className="text-[#736B60] block">Owner replies to reviews</span><strong>{metrics.dataCoverage?.ownerResponseSignal?.amongReviewSamples == null ? '—' : `${metrics.dataCoverage.ownerResponseSignal.amongReviewSamples}%`}</strong></div><div><span className="text-[#736B60] block">Security controls</span><strong>{metrics.securityPosture?.controls?.filter((control) => control.status === 'implemented').length ?? 0} implemented</strong></div></div>{metrics.humanGateMetrics?.reasons && <div className="flex flex-wrap gap-1.5">{Object.entries(metrics.humanGateMetrics.reasons).slice(0, 6).map(([reason, value]) => <span key={reason} className="rounded-full bg-[#FAF8F4] dark:bg-[#21262d] px-2 py-1 text-[11px]">{reason.replace(/_/g, ' ')} · {(value as { count: number }).count}</span>)}</div>}</div>
-                  </div>
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs">
-                      <div className="flex items-center justify-between mb-3"><span className="font-semibold text-[13px]">How each step performs</span><span className="text-[12px] text-[#736B60]">Speed and cost</span></div>
-                      {agentMetrics.length === 0 ? <p className="text-[12px] text-[#736B60]">Nothing recorded yet.</p> : <div className="space-y-2">{agentMetrics.map((agent) => <div key={agent.agent} className="grid grid-cols-[1fr_auto_auto_auto] gap-2 text-[12px] border-b border-[#F0EBE0] dark:border-[#30363d] pb-2"><span className="capitalize">{agent.agent.replace(/_/g, ' ')}</span><span>{agent.averageLatencyMs == null ? '—' : `${Math.round(agent.averageLatencyMs)}ms`}</span><span>{agent.successRate == null ? '—' : `${Math.round(agent.successRate * 100)}% ok`}</span><span>{agent.averageCostUsd == null ? '—' : `$${agent.averageCostUsd.toFixed(4)}`}</span></div>)}</div>}
-                    </div>
-                    <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3"><span className="font-semibold text-[13px]">Cost</span><div className="grid grid-cols-2 gap-2 text-[12px]"><div><span className="text-[#736B60] block">Per good lead</span><strong>{metrics.unitEconomics?.costPerQualifiedLead == null ? '—' : `$${metrics.unitEconomics.costPerQualifiedLead}`}</strong></div><div><span className="text-[#736B60] block">Per meeting</span><strong>{metrics.unitEconomics?.costPerMeeting == null ? '—' : `$${metrics.unitEconomics.costPerMeeting}`}</strong></div><div><span className="text-[#736B60] block">Per customer</span><strong>{metrics.unitEconomics?.costPerCustomer == null ? '—' : `$${metrics.unitEconomics.costPerCustomer}`}</strong></div><div><span className="text-[#736B60] block">Recorded total</span><strong>{metrics.unitEconomics ? `$${metrics.unitEconomics.knownCostUsd}` : '—'}</strong></div></div><p className="text-[12px] text-[#736B60]">{metrics.unitEconomics?.note || 'No costs were recorded.'}</p></div>
-                  </div>
-                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs"><div className="flex justify-between"><span className="font-semibold text-[13px]">Why you rejected leads</span><span className="text-[12px] text-[#736B60]">{rejectionFeedback?.total ?? 0} rejected</span></div><p className="text-[12px] text-[#736B60] mt-1">For your information only. They do not change the scoring.</p>{rejectionFeedback?.reasons?.length ? <div className="flex flex-wrap gap-2 mt-3">{rejectionFeedback.reasons.slice(0, 8).map((item) => <span key={item.reason} className="rounded-full bg-[#F5E9E5] dark:bg-[rgba(248,81,73,0.15)] px-2.5 py-1 text-[12px] text-[#A85F4F] dark:text-[#ff7b72]">{item.reason} · {item.count}</span>)}</div> : <p className="text-[12px] text-[#736B60] mt-3">No written rejection reasons yet.</p>}</div>
-
-                  {/* Priority Cohorts Calibration Table */}
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
                     <div>
                       <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc] block">
-                        Do high-priority leads do better?
+                        Do hot leads bring more answers than warm ones?
                       </span>
                       <p className="text-[12px] text-[#736B60] dark:text-[#8b949e] mt-0.5">
-                        Compare results by priority. With only a few results the numbers can mislead.
+                        With only a few results the numbers can mislead. The same table per trade and per reason to write is in Operations, under What works.
                       </p>
                     </div>
 
-                    <ResultsTable label="Priority" rows={metrics.priorityResults} name={(key) => priorityLabel(key as any)} />
+                    <ResultsTable label="Lead" rows={metrics.priorityResults} name={(key) => priorityLabel(key as any)} />
                   </div>
                   <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
                     <div>
@@ -641,6 +565,37 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                     </div>
                     <ResultsTable label="Channel" rows={metrics.channelResults} name={humanize} />
                   </div>
+                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs"><div className="flex justify-between"><span className="font-semibold text-[13px]">Why you rejected leads</span><span className="text-[12px] text-[#736B60]">{rejectionFeedback?.total ?? 0} rejected</span></div><p className="text-[12px] text-[#736B60] mt-1">For your information only. They do not change the scoring.</p>{rejectionFeedback?.reasons?.length ? <div className="flex flex-wrap gap-2 mt-3">{rejectionFeedback.reasons.slice(0, 8).map((item) => <span key={item.reason} className="rounded-full bg-[#F5E9E5] dark:bg-[rgba(248,81,73,0.15)] px-2.5 py-1 text-[12px] text-[#A85F4F] dark:text-[#ff7b72]">{item.reason} · {item.count}</span>)}</div> : <p className="text-[12px] text-[#736B60] mt-3">No written rejection reasons yet.</p>}</div>
+                  <details className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs text-[12px] text-[#58524A] dark:text-[#c9d1d9]">
+                    <summary className="cursor-pointer text-[13px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">Costs and speed of the app</summary>
+                    <dl className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {([
+                        ['Searches', metrics.operationalMetrics?.runMetrics?.length ?? '—'],
+                        ['Leads worth contacting per search', metrics.operationalMetrics?.qualifiedLeadsPerRun?.toFixed(1) ?? '—'],
+                        ['Leads with an email address that was checked', percent(metrics.dataCoverage?.verifiedEmail?.coverageRate)],
+                        ['Leads with reviews that we read', percent(metrics.dataCoverage?.reviewText?.coverageRate)],
+                        ['Recorded cost', dollars(metrics.unitEconomics?.knownCostUsd)],
+                        ['Cost per lead worth contacting', dollars(metrics.unitEconomics?.costPerQualifiedLead)],
+                        ['Cost per meeting', dollars(metrics.unitEconomics?.costPerMeeting)],
+                        ['Cost per customer', dollars(metrics.unitEconomics?.costPerCustomer)],
+                      ] as [string, React.ReactNode][]).map(([label, value]) => (
+                        <div key={label}><dt className="text-[#736B60] dark:text-[#8b949e]">{label}</dt><dd className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{value}</dd></div>
+                      ))}
+                    </dl>
+                    <p className="mt-2 text-[#736B60] dark:text-[#8b949e]">{metrics.unitEconomics?.note || 'No costs were recorded.'}</p>
+                    {agentMetrics.length > 0 && (
+                      <table className="mt-4 w-full text-left">
+                        <thead><tr className="text-[#736B60] dark:text-[#8b949e]"><th className="py-1 font-medium">Step</th><th className="py-1 font-medium">Usual time</th><th className="py-1 font-medium">Worked</th></tr></thead>
+                        <tbody>{agentMetrics.map((step) => (
+                          <tr key={step.agent} className="border-t border-[#F0EBE0] dark:border-[#30363d]">
+                            <td className="py-1.5">{humanize(step.agent)}</td>
+                            <td className="py-1.5">{step.averageLatencyMs == null ? '—' : step.averageLatencyMs < 1000 ? 'Under 1 second' : `${(step.averageLatencyMs / 1000).toFixed(1)} seconds`}</td>
+                            <td className="py-1.5">{percent(step.successRate == null ? null : Math.round(step.successRate * 100))}</td>
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    )}
+                  </details>
                 </div>
               )}
 
@@ -663,7 +618,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
                             <div key={i} className="flex items-center justify-between text-[12px] p-2.5 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d]">
                               <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{ind.name}</span>
                               <span className="text-[#736B60] dark:text-[#8b949e]">
-                                {leadCount(ind.total)} ({ind.qualified} good, {ind.p1} contact first)
+                                {leadCount(ind.total)} ({ind.qualified} worth contacting, {ind.p1} hot)
                               </span>
                             </div>
                           ))

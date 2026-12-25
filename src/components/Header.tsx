@@ -6,15 +6,14 @@ import {
   Plus,
   Leaf,
   Activity,
-  Search,
   Sun,
   Moon,
   WifiOff,
 } from 'lucide-react';
 import { LeadRecord, RunRecord } from '../types';
+import { APPROVED_OR_LATER, inStage, NEEDS_YOU } from '../lib/boardFilters';
 
 interface HeaderProps {
-  runs: RunRecord[];
   leads: LeadRecord[];
   activeRun: RunRecord | null;
   isRunActive?: boolean;
@@ -22,19 +21,15 @@ interface HeaderProps {
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
   onOpenSettings: () => void;
-  onOpenReviewQueue?: () => void;
+  /** Show the leads of one stage, from all searches. */
+  onShowStage?: (stage: string) => void;
   onNewSearch: () => void;
   onGoHome?: () => void;
   onOpenActivityDrawer?: () => void;
   onCancelRun?: () => void;
 }
 
-const APPROVED_OR_LATER = new Set([
-  'approved', 'sent', 'contacted', 'replied', 'interested', 'not_interested', 'meeting_booked', 'proposal_sent', 'won', 'lost',
-]);
-
 export const Header: React.FC<HeaderProps> = ({
-  runs,
   leads,
   activeRun,
   isRunActive,
@@ -42,15 +37,15 @@ export const Header: React.FC<HeaderProps> = ({
   theme = 'light',
   onToggleTheme,
   onOpenSettings,
-  onOpenReviewQueue,
+  onShowStage,
   onNewSearch,
   onGoHome,
   onOpenActivityDrawer,
   onCancelRun,
 }) => {
-  const awaitingCount = leads.filter((l) => l.status === 'awaiting_approval').length;
-  const approvedCount = leads.filter((l) => APPROVED_OR_LATER.has(l.status)).length;
-  const discoveredCount = Math.max(runs.reduce((total, run) => total + (run.rawCandidatesDiscovered || 0), 0), leads.length);
+  // Each number is what a click on it shows.
+  const waiting = leads.filter((lead) => inStage(lead.status, NEEDS_YOU)).length;
+  const approved = leads.filter((lead) => inStage(lead.status, APPROVED_OR_LATER)).length;
 
   return (
     <header className="sticky top-0 z-40 bg-[#FAF8F4]/90 backdrop-blur-md border-b border-[#E6E0D4]" id="header-root">
@@ -73,27 +68,26 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </button>
 
-          {/* Quiet metrics — no color-per-metric shouting */}
           <div className="hidden md:flex items-center divide-x divide-[#E6E0D4] dark:divide-[#30363d] border border-[#E6E0D4] rounded-full px-1">
             <button
               type="button"
-              onClick={onOpenReviewQueue}
+              onClick={() => onShowStage?.(NEEDS_YOU)}
               className="flex items-center gap-1.5 pl-3 pr-3.5 py-1.5 rounded-l-full text-[12px] text-[#58524A] hover:bg-[#F4F1EA] transition-colors cursor-pointer"
-              title="Show the leads waiting for your decision"
+              title="Emails to approve, businesses to contact by hand and open questions, from all searches"
             >
               <Inbox className="h-3.5 w-3.5 text-[#A8763F]" strokeWidth={1.75} />
-              <span><strong className="font-semibold text-[#2C2924]">{awaitingCount}</strong> to review</span>
+              <span><strong className="font-semibold text-[#2C2924]">{waiting}</strong> {waiting === 1 ? 'needs' : 'need'} you</span>
             </button>
 
-            <div className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[#58524A]" title="Leads you approved, including those already contacted">
+            <button
+              type="button"
+              onClick={() => onShowStage?.(APPROVED_OR_LATER)}
+              className="flex items-center gap-1.5 pl-3 pr-3.5 py-1.5 rounded-r-full text-[12px] text-[#58524A] hover:bg-[#F4F1EA] transition-colors cursor-pointer"
+              title="Leads that you approved or contacted, from all searches"
+            >
               <CheckCircle2 className="h-3.5 w-3.5 text-[#5B7F63]" strokeWidth={1.75} />
-              <span><strong className="font-semibold text-[#2C2924]">{approvedCount}</strong> approved</span>
-            </div>
-
-            <div className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 text-[12px] text-[#58524A]" title="Businesses found in all your searches, before filtering">
-              <Search className="h-3.5 w-3.5 text-[#5C7690]" strokeWidth={1.75} />
-              <span><strong className="font-semibold text-[#2C2924]">{discoveredCount}</strong> found in <strong className="font-semibold text-[#2C2924]">{runs.length}</strong> {runs.length === 1 ? 'search' : 'searches'}</span>
-            </div>
+              <span><strong className="font-semibold text-[#2C2924]">{approved}</strong> approved or contacted</span>
+            </button>
           </div>
 
           {/* Action buttons */}

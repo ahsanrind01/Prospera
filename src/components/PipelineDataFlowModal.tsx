@@ -93,9 +93,8 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
 
   // Selected lead object for direct state inspection
   const activeLead = useMemo(() => {
-    if (selectedLeadId === 'all') return availableLeads[0] || leads[0] || null;
     return leads.find((l) => l.id === selectedLeadId) || null;
-  }, [leads, availableLeads, selectedLeadId]);
+  }, [leads, selectedLeadId]);
 
   const activeLeadProviderPayload = useMemo(() => {
     if (!activeLead) return null;
@@ -831,12 +830,6 @@ export const PipelineDataFlowModal: React.FC<PipelineDataFlowModalProps> = ({
                           >
                             {humanize(evt.status)}
                           </span>
-                          {evt.data?.dataFlow?.kind && (
-                            <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 shrink-0">
-                              {String(evt.data.dataFlow.kind).replace(/_/g, ' ')}
-                            </span>
-                          )}
-
                           <p className="font-medium text-slate-800 dark:text-slate-200 truncate">
                             {evt.leadName ? <strong>[{evt.leadName}] </strong> : ''}
                             {evt.message}

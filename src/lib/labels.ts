@@ -24,7 +24,7 @@ const STATUS_LABELS: Record<string, string> = {
   enriched: 'Website checked',
   scored: 'Scored',
   drafting: 'Writing draft',
-  awaiting_approval: 'Waiting for your review',
+  awaiting_approval: 'Message to approve',
   qualified_no_contact: 'Contact by hand',
   verification_required: 'Waits for your answer',
   approved: 'Approved',
@@ -43,11 +43,12 @@ const STATUS_LABELS: Record<string, string> = {
 };
 export const statusLabel = (status?: string | null) => (status ? STATUS_LABELS[status] || humanize(status) : 'Unknown');
 
+/** The priority is worked out from hot, warm and later, so it uses the same words. */
 const PRIORITY_LABELS: Record<string, string> = {
-  P1: 'Highest priority',
-  P2: 'Strong',
-  P3: 'Moderate',
-  P4: 'Low',
+  P1: 'Hot',
+  P2: 'Warm, 60 points or more',
+  P3: 'Warm, less than 60 points',
+  P4: 'Follow up later',
   REJECT: 'Not a fit',
 };
 export const priorityLabel = (priority?: string | null) => (priority ? PRIORITY_LABELS[priority] || priority : 'Not ranked');
@@ -165,4 +166,4 @@ export function formatValue(value: unknown): string {
 export const leadCount = (count: number) => `${count} ${count === 1 ? 'lead' : 'leads'}`;
 
 /** A star rating with one digit after the point, as Google shows it. */
-export const starRating = (rating: number) => `${Number(rating.toFixed(1))}★`;
+export const starRating = (rating: number) => `${rating.toFixed(1)}★`;

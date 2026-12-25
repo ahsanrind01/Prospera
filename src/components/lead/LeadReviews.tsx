@@ -22,7 +22,7 @@ interface ReadReview { review: PublicReviewSnippet; time: number | null; complai
 const Review: React.FC<ReadReview> = ({ review, time, complaint }) => (
   <article className={`border-t pt-3 ${line}`}>
     <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] ${muted}`}>
-      <span className="font-medium">{review.rating != null ? starRating(review.rating) : 'No stars'}</span>
+      <span className="font-medium">{review.rating != null ? `${review.rating}★` : 'No stars'}</span>
       <span title={time === null ? undefined : new Date(time).toLocaleDateString()} className={time !== null && Date.now() - time > YEAR ? TEXT_TONES.warn : undefined}>{ageOf(time)}</span>
       {complaint && <Badge tone="warn">{complaint}</Badge>}
       {review.sourceUrl && <Out href={review.sourceUrl}>Open</Out>}

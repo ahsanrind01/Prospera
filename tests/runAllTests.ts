@@ -35,6 +35,7 @@ import { testContactResearch } from './contactResearch.test';
 import { testDatabaseSchema } from './databaseSchema.test';
 import { testProsperaFixes } from './prosperaFixes.test';
 import { testLeadFacts } from './leadFacts.test';
+import { testBoardFilters } from './boardFilters.test';
 import { testLeadDecision } from './leadDecision.test';
 import { testResearch } from './research.test';
 import { testOutreachWriter } from './outreachWriter.test';
@@ -94,6 +95,7 @@ async function runAllTests() {
     { name: 'Pages That Block Us Or Give Orders To The AI', fn: testUntrustedPages },
     { name: 'Statuses, Reports And Words On The Screens', fn: testRecords },
     { name: 'What The Lead Window Says About Facts', fn: testLeadFacts },
+    { name: 'Columns And Filters Of The Board', fn: testBoardFilters },
     { name: 'A Failed Request Does Not Stop The App', fn: testRequestErrors },
     { name: 'Only What Is New Goes to the Screens', fn: testLeadNews },
     { name: 'Nobody Opens The App Without The Password', fn: testLogin },
