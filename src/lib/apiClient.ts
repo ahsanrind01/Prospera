@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { LeadRecord } from '../types';
 
 /** Reading a website, the reviews and an address takes longer than a normal request. */
 export const LEAD_WORK_TIMEOUT_MS = 180_000;
@@ -446,3 +447,7 @@ export const apiClient = {
   delete: <T>(url: string, options?: RequestOptions, schema?: z.ZodType<T>) =>
     requestJson<T>(url, { method: 'DELETE', ...options }, schema),
 };
+
+/** Sends one email through the app. It waits longer than other requests: a lost answer is asked for again, so that nobody gets the email twice. */
+export const sendEmailNow = (leadId: string, touch: number) =>
+  apiClient.post<{ lead: LeadRecord; test: boolean; message: string }>(`/api/leads/${leadId}/send-email`, { touch }, { timeoutMs: 120_000 });

@@ -26,7 +26,7 @@ const TOUCHES = [1, 2, 3, 4] as const;
 
 /**
  * The next message for every lead that got the first one and did not answer.
- * It only lists them: the user sends each one and marks it here. An answer,
+ * It only lists them: each one goes out when the user says so. An answer,
  * whatever it says, ends the follow-ups.
  */
 export async function listDueManualFollowUps(now = new Date()): Promise<FollowUpQueueItem[]> {
@@ -35,18 +35,20 @@ export async function listDueManualFollowUps(now = new Date()): Promise<FollowUp
   for (const lead of leads) {
     if (!lead.draft || !['sent', 'contacted'].includes(lead.status)) continue;
     const { channel, sequence } = lead.draft;
-    const sentAt = attempts
-      .filter((attempt) => attempt.leadId === lead.id && attempt.channel === channel && attempt.status !== 'failed')
-      .map((attempt) => Date.parse(String(attempt.createdAt)))
+    const sent = attempts
+      // "sending" is not sent yet: the app waits for a clear answer.
+      .filter((attempt) => attempt.leadId === lead.id && attempt.channel === channel && !['failed', 'sending'].includes(attempt.status))
       // Messages from an earlier round do not count: these texts are new.
-      .filter((at) => at >= (Date.parse(lead.sentAt || '') || 0))
-      .sort((a, b) => a - b);
+      .filter((attempt) => Date.parse(attempt.createdAt) >= (Date.parse(lead.sentAt || '') || 0))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const sentAt = sent.map((attempt) => Date.parse(attempt.createdAt));
     // A sequence can skip a number: a third message is only written when there is something new to say.
     const written = TOUCHES.filter((touch) => sequence?.[`touch${touch}`]?.message);
     const touch = written[sentAt.length];
     if (!sentAt.length || !touch || touch === 1) continue;
     const next = sequence[`touch${touch}`] as OutreachTouch;
-    const contact = channel === 'email' ? emailRoute(lead.raw, lead.enrichment) : lead.raw.phone || null;
+    // A follow-up belongs to the first email, so it goes where that one went.
+    const contact = channel === 'email' ? sent[0].contactKey.slice('email:'.length) || emailRoute(lead.raw, lead.enrichment) : lead.raw.phone || null;
     if ((await checkSuppression({ leadId: lead.id, email: channel === 'email' ? contact : null, phone: lead.raw.phone, website: lead.raw.website })).doNotContact) continue;
     const away = replies.filter((reply) => reply.leadId === lead.id && reply.category === 'auto_reply').map((reply) => Date.parse(reply.createdAt) + AWAY_PAUSE_DAYS * DAY);
     const dueAt = Math.max(sentAt[0] + Number(next.delayDays || 0) * DAY, sentAt[sentAt.length - 1] + SHORTEST_PAUSE_DAYS * DAY, ...away);

@@ -1,5 +1,5 @@
 import React from 'react';
-import type { HarvestedSignal, LeadRecord, LeadTruthClaim } from '../../types';
+import type { HarvestedSignal, LeadRecord, LeadTruthClaim, OutreachAttempt } from '../../types';
 import { channelLabel, formatValue, humanize, statusLabel, type Tone } from '../../lib/labels';
 import { factInWords, signalSource, sourceName } from '../../lib/leadFacts';
 import { canSolve } from '../../../lib/signals/signalList';
@@ -172,10 +172,22 @@ const PASSING = new Set(['found', 'enriching', 'enriched', 'scored', 'drafting']
 
 const DECISIONS: Record<string, string> = { approved: 'Approved', rejected: 'Rejected', score_overridden: 'Score changed', draft_edited: 'Message changed' };
 
+const CAME_BACK: Record<string, string> = {
+  bounce_hard: 'came back, the address does not exist', bounce_soft: 'could not be delivered', blocked: 'refused by their mail server', dropped: 'stopped by SendCorex',
+};
+
+function whatBecameOfIt({ status, report, providerMessageId }: OutreachAttempt): string {
+  if (report === 'complaint') return ': marked as spam';
+  if (status === 'failed') return `: ${CAME_BACK[report || ''] || 'came back'}`;
+  if (status === 'sending') return ': no clear answer yet if it went out';
+  if (status === 'delivered') return ': sent by the app, arrived';
+  return providerMessageId ? ': sent by the app' : '';
+}
+
 const History: React.FC<{ packet: any }> = ({ packet }) => {
   const steps: any[] = [...(packet.statusTransitions || [])].reverse();
   const main = steps.filter((step) => !PASSING.has(step.toStatus));
-  const contacts: any[] = (packet.outreachAttempts || []).filter((attempt: any) => attempt.status !== 'failed');
+  const contacts: OutreachAttempt[] = packet.outreachAttempts || [];
   const decisions: any[] = (packet.humanReviews || []).filter((review: any) => DECISIONS[review.action]);
   const cost = Number(packet.costs?.totalUsd || 0);
   const Step: React.FC<{ step: any }> = ({ step }) => (
@@ -185,7 +197,7 @@ const History: React.FC<{ packet: any }> = ({ packet }) => {
     <Section title="History">
       <Facts rows={[
         ['First seen', packet.sourceObservations?.length > 0 && <span className="flex flex-col">{packet.sourceObservations.map((seen: any, index: number) => <Origin key={index} name={sourceName(seen.sourceKind)} url={seen.sourceUrl} seen={seen.observedAt} />)}</span>],
-        ['Contacted', contacts.length > 0 && <span className="flex flex-col">{contacts.map((attempt) => <span key={attempt.idempotencyKey || attempt.createdAt}>{channelLabel(attempt.channel)}, {timeOf(attempt.createdAt)}</span>)}</span>],
+        ['Contacted', contacts.length > 0 && <span className="flex flex-col">{contacts.map((attempt) => <span key={attempt.idempotencyKey || attempt.createdAt}>{channelLabel(attempt.channel)}, {timeOf(attempt.createdAt)}{whatBecameOfIt(attempt)}</span>)}</span>],
         ['Your decisions', decisions.length > 0 && <span className="flex flex-col">{decisions.map((review) => <span key={review.id}>{DECISIONS[review.action]}{review.reason ? `: ${review.reason}` : ''}, {timeOf(review.completedAt || review.startedAt)}</span>)}</span>],
         ['Cost', cost > 0 && `$${cost.toFixed(4)} (${[...new Set((packet.costs.entries || []).map((entry: any) => humanize(entry.provider)))].join(', ')})`],
       ]} />

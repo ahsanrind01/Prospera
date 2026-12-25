@@ -7,6 +7,7 @@ import { getUnifiedBudgetSnapshot } from '../../lib/budget/budgetManager';
 import { getApifyAccountTokens, getBudgetSnapshot as getApifyBudgetSnapshot } from '../../lib/budget/apifyBudgetTracker';
 import { getProviderBudgetSnapshot } from '../../lib/budget/providerBudgetTracker';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
+import { sendcorexKey } from '../services/outreach/sendcorex';
 import { DEFAULT_COOLDOWN_DAYS } from '../services/outreach/suppressionAndOutcomeStore';
 import { recheckState, startRecheck } from '../workers/recheckLeads';
 
@@ -43,6 +44,7 @@ systemRouter.get('/config-status', async (req: Request, res: Response) => {
     hasSerpApiKey: configured(process.env.SERPAPI_KEY || process.env.SERPAPI_API_KEY),
     hasFirecrawlKey: configured(process.env.FIRECRAWL_API_KEY),
     hasTavilyKey: configured(process.env.TAVILY_API_KEY),
+    appSendsEmail: Boolean(sendcorexKey()),
     llmProvider: LLMClient.getProvider(),
     totalRuns: runs.length,
     totalLeads: leads.length,

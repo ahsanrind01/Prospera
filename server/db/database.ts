@@ -75,6 +75,7 @@ import {
   PainSignalType,
   InboundReply,
   DiscoveryCell,
+  OutreachAttempt,
 } from '../../src/types';
 import { logger } from '../../lib/core/logger';
 import { assertLeadTransition } from '../../lib/leadEngine/leadStateMachine';
@@ -121,6 +122,10 @@ const reasonOf = (err: any): string => err?.cause?.message || err?.message || St
 const connectionString =
   process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/prospera';
 
+/** The columns of `outreach_attempts` under the names of OutreachAttempt. */
+const ATTEMPT_COLUMNS = `idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt",
+  provider_message_id AS "providerMessageId", message_id AS "messageId", touch, report, reported_at AS "reportedAt"`;
+
 /** A business that a search found. "waiting" means that nobody worked on it yet. */
 export interface FoundBusiness {
   id: string;
@@ -150,14 +155,7 @@ class DatabaseService {
       suppressionReason?: string | null;
       updatedAt: string;
     }>,
-    outreachAttempts: [] as Array<{
-      idempotencyKey: string;
-      contactKey: string;
-      leadId: string;
-      channel: string;
-      status: string;
-      createdAt: string;
-    }>,
+    outreachAttempts: [] as OutreachAttempt[],
     agentTelemetry: [] as AgentTelemetryRecord[],
     costLedger: [] as CostLedgerEntry[],
     statusTransitions: [] as Array<{
@@ -423,6 +421,11 @@ class DatabaseService {
             provider_message_id TEXT,
             created_at TEXT NOT NULL
           );
+          ALTER TABLE outreach_attempts ADD COLUMN IF NOT EXISTS provider_message_id TEXT;
+          ALTER TABLE outreach_attempts ADD COLUMN IF NOT EXISTS message_id TEXT;
+          ALTER TABLE outreach_attempts ADD COLUMN IF NOT EXISTS touch INTEGER;
+          ALTER TABLE outreach_attempts ADD COLUMN IF NOT EXISTS report TEXT;
+          ALTER TABLE outreach_attempts ADD COLUMN IF NOT EXISTS reported_at TEXT;
           CREATE INDEX IF NOT EXISTS outreach_attempts_contact_idx ON outreach_attempts (contact_key, created_at);
 
           CREATE TABLE IF NOT EXISTS agent_telemetry (
@@ -1789,28 +1792,28 @@ class DatabaseService {
     })).reverse();
   }
 
-  async listOutreachAttemptsForLead(leadId: string): Promise<Array<Record<string, unknown>>> {
+  async listOutreachAttemptsForLead(leadId: string): Promise<OutreachAttempt[]> {
     await this.init();
     if (this.useMemoryFallback || !this.pool) return this.memoryFallback.outreachAttempts.filter((attempt) => attempt.leadId === leadId);
     const result = await this.pool.query(
-      `SELECT idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt"
+      `SELECT ${ATTEMPT_COLUMNS}
        FROM outreach_attempts WHERE lead_id = $1 ORDER BY created_at DESC`, [leadId]
     );
     return result.rows;
   }
 
-  async listOutreachAttempts(): Promise<Array<Record<string, unknown>>> {
+  async listOutreachAttempts(): Promise<OutreachAttempt[]> {
     await this.init();
     if (this.useMemoryFallback || !this.pool) return [...this.memoryFallback.outreachAttempts];
     const result = await this.pool.query(
-      `SELECT idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt"
+      `SELECT ${ATTEMPT_COLUMNS}
        FROM outreach_attempts ORDER BY created_at DESC`
     );
     return result.rows;
   }
 
   /** `reached` is false when nobody got it, for example a call without an answer. */
-  async recordManualOutreachAttempt(idempotencyKey: string, contactKey: string, leadId: string, channel: string, reached = true): Promise<{ claimed: boolean; existing?: Record<string, unknown> }> {
+  async recordManualOutreachAttempt(idempotencyKey: string, contactKey: string, leadId: string, channel: string, reached = true): Promise<{ claimed: boolean; existing?: OutreachAttempt }> {
     await this.init();
     const now = new Date().toISOString();
     const status = reached ? 'manual_recorded' : 'failed';
@@ -1825,12 +1828,63 @@ class DatabaseService {
       `INSERT INTO outreach_attempts (idempotency_key, contact_key, lead_id, channel, status, created_at)
        VALUES ($1, $2, $3, $4, $6, $5)
        ON CONFLICT (idempotency_key) DO NOTHING
-       RETURNING idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt"`,
+       RETURNING ${ATTEMPT_COLUMNS}`,
       [idempotencyKey, contactKey, leadId, channel, now, status]
     );
     if (result.rowCount) return { claimed: true, existing: result.rows[0] };
-    const existing = await this.pool.query('SELECT idempotency_key AS "idempotencyKey", contact_key AS "contactKey", lead_id AS "leadId", channel, status, created_at AS "createdAt" FROM outreach_attempts WHERE idempotency_key = $1 LIMIT 1', [idempotencyKey]);
+    const existing = await this.pool.query(`SELECT ${ATTEMPT_COLUMNS} FROM outreach_attempts WHERE idempotency_key = $1 LIMIT 1`, [idempotencyKey]);
     return { claimed: false, existing: existing.rows[0] };
+  }
+
+  /**
+   * Reserves one email before it is handed over, so that a crash or a second
+   * click cannot send it twice. Returns null when the business said no, was
+   * contacted in the last 30 days (first email only), or the lead moved on.
+   */
+  async claimEmail(idempotencyKey: string, contactKey: string, leadId: string, touch: number): Promise<OutreachAttempt | null> {
+    await this.init();
+    const now = new Date();
+    const cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const stages: LeadStatus[] = touch === 1 ? ['approved'] : ['sent', 'contacted'];
+    if (this.useMemoryFallback || !this.pool) {
+      const { outreachAttempts: attempts, outreachControls, leads: saved } = this.memoryFallback;
+      if (outreachControls[contactKey]?.suppressed || !stages.includes(saved[leadId]?.status) || attempts.some((attempt) => attempt.idempotencyKey === idempotencyKey
+        || (touch === 1 && attempt.contactKey === contactKey && attempt.status !== 'failed' && attempt.createdAt >= cutoff))) return null;
+      const attempt: OutreachAttempt = { idempotencyKey, contactKey, leadId, channel: 'email', status: 'sending', createdAt: now.toISOString(), touch };
+      attempts.push(attempt);
+      return { ...attempt };
+    }
+    const result = await this.pool.query(
+      `INSERT INTO outreach_attempts (idempotency_key, contact_key, lead_id, channel, status, touch, created_at)
+       SELECT $1, $2, $3, 'email', 'sending', $4::int, $5
+       WHERE EXISTS (SELECT 1 FROM leads WHERE id = $3 AND status = ANY($6::text[]))
+         AND NOT EXISTS (SELECT 1 FROM outreach_contact_controls WHERE contact_key = $2 AND suppressed)
+         AND ($4::int > 1 OR NOT EXISTS (SELECT 1 FROM outreach_attempts WHERE contact_key = $2 AND created_at >= $7 AND status <> 'failed'))
+       ON CONFLICT (idempotency_key) DO NOTHING
+       RETURNING ${ATTEMPT_COLUMNS}`,
+      [idempotencyKey, contactKey, leadId, touch, now.toISOString(), stages, cutoff]
+    );
+    return result.rows[0] || null;
+  }
+
+  async updateOutreachAttempt(idempotencyKey: string, changes: Partial<Pick<OutreachAttempt, 'status' | 'providerMessageId' | 'messageId' | 'report' | 'reportedAt'>>): Promise<void> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) {
+      const attempt = this.memoryFallback.outreachAttempts.find((item) => item.idempotencyKey === idempotencyKey);
+      if (attempt) Object.assign(attempt, changes);
+      return;
+    }
+    await this.db.update(outreachAttempts).set(changes).where(eq(outreachAttempts.idempotencyKey, idempotencyKey));
+  }
+
+  /** The reserved email was refused or only tested, so nothing went out. */
+  async releaseEmail(idempotencyKey: string): Promise<void> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      this.memoryFallback.outreachAttempts = this.memoryFallback.outreachAttempts.filter((attempt) => attempt.idempotencyKey !== idempotencyKey);
+      return;
+    }
+    await this.pool.query("DELETE FROM outreach_attempts WHERE idempotency_key = $1 AND status = 'sending'", [idempotencyKey]);
   }
 
   /** The email came back, so nobody got it. Such an attempt does not count for the 30-day pause, the follow-ups or the reports. */

@@ -9,7 +9,7 @@ import { emitTrace } from '../../orchestrator/telemetryEvents';
 import { outreachLimiter } from '../middleware/auth';
 import { OutreachChannel, LeadRecord } from '../../src/types';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
-import { listDueManualFollowUps } from '../services/outreach/followUpScheduler';
+import { followUpsToSend, NotSent, sendLeadEmail, sendTestEmail } from '../services/outreach/emailSending';
 import { recordOutcome } from '../services/outreach/outcomes';
 import { checkSuppression, markDoNotContact } from '../services/outreach/suppressionAndOutcomeStore';
 
@@ -17,7 +17,7 @@ export const outreachRouter = Router();
 
 outreachRouter.get('/outreach/follow-ups', async (_req: Request, res: Response) => {
   try {
-    res.json({ generatedAt: new Date().toISOString(), automatedSending: false, queue: await listDueManualFollowUps() });
+    res.json({ generatedAt: new Date().toISOString(), queue: await followUpsToSend() });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to build follow-up queue' });
   }
@@ -90,26 +90,34 @@ outreachRouter.post('/leads/:id/manual-outreach', outreachLimiter, async (req: R
   res.json({ ok: true, manual: true, attempt: result.existing, lead: await db.getLead(lead.id) });
 });
 
-outreachRouter.post('/leads/:id/send', outreachLimiter, async (req: Request, res: Response) => {
+async function answerSending(res: Response, work: () => Promise<unknown>): Promise<void> {
+  try {
+    res.json(await work());
+  } catch (error) {
+    if (!(error instanceof NotSent)) throw error;
+    res.status(error.statusCode).json({ error: error.message, code: error.code });
+  }
+}
+
+const touchSchema = z.object({ touch: z.number().int().min(1).max(4).default(1) }).strict();
+
+/** The app sends the email that the user approved, or a follow-up that is due. One click sends one email. */
+outreachRouter.post('/leads/:id/send-email', outreachLimiter, async (req: Request, res: Response) => {
+  const parsed = touchSchema.safeParse(req.body || {});
+  if (!parsed.success) return res.status(400).json({ error: 'Choose message 1, 2, 3 or 4.', code: 'VALIDATION_ERROR' });
+  await answerSending(res, () => sendLeadEmail(req.params.id, parsed.data.touch));
+});
+
+outreachRouter.post('/outreach/test-email', outreachLimiter, async (_req: Request, res: Response) => {
+  await answerSending(res, async () => ({ message: await sendTestEmail() }));
+});
+
+/** The user sent the first message from their own mailbox. */
+outreachRouter.post('/leads/:id/mark-sent', outreachLimiter, async (req: Request, res: Response) => {
   const lead = await db.getLead(req.params.id);
   if (!lead) return res.status(404).json({ error: 'Lead not found' });
-
-  if (lead.raw?.isSynthetic || lead.isSynthetic) {
-    return res
-      .status(400)
-      .json({ error: 'Cannot approve or send outreach to a synthetic demo lead' });
-  }
-
-  if (lead.status !== 'approved') {
-    return res.status(400).json({
-      error:
-        'Lead must be explicitly approved before sending. Autonomous sending is strictly disabled.',
-    });
-  }
-
-  if (process.env.PRODUCTION_SENDING_ENABLED === 'true') {
-    return res.status(503).json({ error: 'Live sending is not enabled until a channel adapter with delivery/complaint webhooks is configured.', code: 'LIVE_SENDER_NOT_CONFIGURED' });
-  }
+  if (isSample(lead)) return res.status(400).json({ error: 'This is a sample lead, so there is nobody to write to.' });
+  if (lead.status !== 'approved') return res.status(400).json({ error: 'Read and approve the message first.' });
 
   const channel = lead.draft?.channel;
   const contact = channel === 'email' || channel === 'whatsapp' ? contactOf(lead, channel) : null;
@@ -126,11 +134,6 @@ outreachRouter.post('/leads/:id/send', outreachLimiter, async (req: Request, res
     return res.status(403).json({ error: `${needed} Record their permission first.`, code: 'consent_required' });
   }
 
-  const recentSince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  if (await db.hasRecentOutreach(contactKey, recentSince)) {
-    return res.status(409).json({ error: 'This contact already has a recent outreach attempt.' });
-  }
-
   // The number tells a second email, after something new happened, from the same click sent twice.
   const idempotencyKey = `send:${lead.id}:${(await db.listOutreachAttemptsForLead(lead.id)).length}`;
   const deliveryExtra = {
@@ -138,32 +141,19 @@ outreachRouter.post('/leads/:id/send', outreachLimiter, async (req: Request, res
     deliveryStatus: 'simulated' as const,
     deliveryAttemptKey: idempotencyKey,
   };
-  const send = await db.claimAndMarkOutreachSent(idempotencyKey, contactKey, lead.id, channel, deliveryExtra);
-  if (!send.claimed) {
-    if (send.blocked === 'suppressed') {
-      return res.status(403).json({ error: 'Recipient is suppressed at send time.', code: 'contact_suppressed' });
-    }
-    if (send.blocked === 'cooldown') {
-      return res.status(409).json({ error: 'This contact already has a recent outreach attempt.', code: 'contact_cooldown' });
-    }
-    return res.status(409).json({ error: send.existing ? 'This outreach attempt was already recorded.' : 'Lead send state changed concurrently', code: send.existing ? 'IDEMPOTENCY_CONFLICT' : 'STATE_CONFLICT', attempt: send.existing });
+  const marked = await db.claimAndMarkOutreachSent(idempotencyKey, contactKey, lead.id, channel, deliveryExtra);
+  if (marked.blocked === 'suppressed') return res.status(403).json({ error: 'This business is on the do-not-contact list.', code: 'contact_suppressed' });
+  if (marked.blocked === 'cooldown') return res.status(409).json({ error: 'This business was already contacted in the last 30 days.', code: 'contact_cooldown' });
+  if (!marked.claimed || !marked.transitioned) {
+    return res.status(409).json({ error: marked.existing ? 'This message was already marked as sent.' : 'This lead changed a moment ago. Open it again.', code: marked.existing ? 'IDEMPOTENCY_CONFLICT' : 'STATE_CONFLICT' });
   }
-  if (!send.transitioned) return res.status(409).json({ error: 'Lead send state changed concurrently', code: 'STATE_CONFLICT' });
-  const updated = send.updated;
 
   emitTrace({
-    runId: lead.runId,
-    leadId: lead.id,
-    leadName: lead.raw.name,
-    agent: 'human_gate',
-    status: 'completed',
-    message: `📨 DISPATCHED (SIMULATED): Message marked as sent for "${
-      lead.raw.name
-    }" via ${lead.draft?.channel.toUpperCase()}. (No external message transmitted)`,
-    data: { leadId: lead.id, sentAt: updated?.sentAt, simulated: true, deliveryStatus: 'simulated', contactKey },
+    runId: lead.runId, leadId: lead.id, leadName: lead.raw.name, agent: 'human_gate', status: 'completed',
+    message: `You sent the first message to "${lead.raw.name}" yourself.`,
+    data: { sentAt: marked.updated?.sentAt, byHand: true, contactKey },
   });
-
-  res.json(updated);
+  res.json(marked.updated);
 });
 
 outreachRouter.post('/leads/:id/outcome', async (req: Request, res: Response) => {

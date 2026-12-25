@@ -42,6 +42,7 @@ import { testResearch } from './research.test';
 import { testOutreachWriter } from './outreachWriter.test';
 import { testOutreachRules } from './outreachRules.test';
 import { testReplies } from './replies.test';
+import { testSendingEmail } from './sendingEmail.test';
 import { testLeadChecks } from './leadChecks.test';
 import { testLeadProcessor } from './leadProcessor.test';
 import { testUntrustedPages } from './untrustedPages.test';
@@ -92,6 +93,7 @@ async function runAllTests() {
     { name: 'Writing The Emails', fn: testOutreachWriter },
     { name: 'Rules For Contacting', fn: testOutreachRules },
     { name: 'What Happens When Somebody Answers', fn: testReplies },
+    { name: 'Sending The Approved Emails', fn: testSendingEmail },
     { name: 'Reviews, Changes And The Next Check', fn: testLeadChecks },
     { name: 'One Lead From Start To End', fn: testLeadProcessor },
     { name: 'Pages That Block Us Or Give Orders To The AI', fn: testUntrustedPages },

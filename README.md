@@ -1,6 +1,6 @@
 # Prospera
 
-Finds local businesses in the US and the UK that have a problem you can solve, says which of your nine services solves it, and writes the first email. You check it and send it.
+Finds local businesses in the US and the UK that have a problem you can solve, says which of your nine services solves it, and writes the first email. You check it, and it goes out when you say so.
 
 ```
 trade + city ─► businesses on Google Maps ─► who pays Google for customers comes first
@@ -60,9 +60,21 @@ Together that is enough for about 200 first emails a month. (Calculated, not mea
 
 1. **Replies:** answer who wrote, and record every answer. An answer ends the follow-ups.
 2. **Pages and demos:** who opened your page?
-3. **Follow-ups:** copy the text, send it, press "I sent it".
-4. **New emails:** approve, send, press "I sent it".
+3. **Follow-ups:** press **Send email**. Or copy the text, send it yourself and press **I sent it**.
+4. **New emails:** approve, then press **Send email**. Or send it yourself and press **Mark as sent**.
 5. **Find leads** when too few are ready. The next search for the same trade and city starts with the businesses that are waiting.
+
+## Sending emails from the app
+
+Without a key you send every email from your own mailbox. With SendCorex (free: 3,000 emails a month) the app sends the one that you click. Nothing goes out by itself.
+
+1. In SendCorex: confirm a domain, best an own part of it like `mail.your-company.com`. Create a sender on it that is called exactly `Your Name from Your Company`. Create a key that may send emails, with `feedback:read`, `contact:read` and `logs:read`.
+2. In `.env`: `SENDCOREX_API_KEY`, `SENDCOREX_FROM_EMAIL`, `SENDCOREX_REPLY_TO`, `OUTREACH_SENDER_MODE="hybrid"`, your name, your company and your postal address. Restart the app.
+3. Press **Settings > Send me a test**. With a test key SendCorex checks everything and delivers nothing. With the live key the email arrives in your own mailbox. Only then write to a business.
+
+A new address starts slowly, or its emails land in the spam folder: 5 emails in 24 hours, later up to 25. The app stops for a week after a spam complaint or too many dead addresses. It never sends to guessed addresses and personal mailboxes like Gmail, because SendCorex does not allow that. Those you send yourself.
+
+The app does not see answers, because they go to your mailbox. Record them on the Replies page, so that nobody gets a follow-up after an answer.
 
 ## Before others can open the app
 

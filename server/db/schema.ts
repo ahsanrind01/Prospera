@@ -306,6 +306,11 @@ export const outreachAttempts = pgTable('outreach_attempts', {
   channel: text('channel').notNull(),
   status: text('status').notNull(),
   createdAt: text('created_at').notNull(),
+  providerMessageId: text('provider_message_id'),
+  messageId: text('message_id'),
+  touch: integer('touch'),
+  report: text('report'),
+  reportedAt: text('reported_at'),
 });
 
 /** Filled by older versions. A check now compares with the lead itself. The table stays, because its rows must go when a lead goes. */

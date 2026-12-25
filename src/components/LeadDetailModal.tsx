@@ -14,7 +14,7 @@ import {
   RefreshCw,
   Building2,
 } from 'lucide-react';
-import { LeadRecord, LostReason, OutreachTouch, LeadTruthClaim, SalesOutcomeStatus, ServiceId } from '../types';
+import { EmailSending, LeadRecord, LostReason, OutreachTouch, LeadTruthClaim, SalesOutcomeStatus, ServiceId } from '../types';
 import { LeadOverview } from './lead/LeadOverview';
 import { LeadEvidence } from './lead/LeadEvidence';
 import { Section } from './lead/LeadKit';
@@ -58,7 +58,10 @@ interface LeadDetailModalProps {
     sequence?: any,
     reviewId?: string
   ) => Promise<any>;
+  /** The user sent the message from their own mailbox. */
   onSend: (leadId: string) => Promise<any> | void;
+  /** The app sends the approved email itself. */
+  onSendEmail?: (leadId: string) => Promise<{ test: boolean; message: string }>;
   /** The app takes over a lead that this window changed on the server. */
   onLeadChanged?: (lead: LeadRecord) => void;
   onUpdateOutcome?: (leadId: string, status: SalesOutcomeStatus, lostReason?: string, notes?: string, revenue?: { amount?: number; currency?: string; type?: 'one_time' | 'recurring' | 'unknown' }) => Promise<any>;
@@ -138,6 +141,7 @@ const LeadDetailDialog: React.FC<
   onOverrideScore,
   onSaveDraft,
   onSend,
+  onSendEmail,
   onLeadChanged,
   onUpdateOutcome,
   leadsQueue = [],
@@ -513,6 +517,18 @@ const LeadDetailDialog: React.FC<
     }
   };
 
+  const sendEmail = async () => {
+    try {
+      const { test, message } = await onSendEmail!(lead.id);
+      if (test) setActionNote(message);
+      else onClose();
+    } catch (error) {
+      // The daily limit or an open try changes what can be done next.
+      void loadReviewPacket();
+      throw error;
+    }
+  };
+
   const finalScore = (lead.finalScore ?? lead.scoring?.score) || null;
   const noScoreYet = lead.status === 'failed' ? 'Could not be checked' : 'Not scored yet';
   const evidenceTier = lead.scoring?.evidenceTier || 'unknown';
@@ -542,6 +558,9 @@ const LeadDetailDialog: React.FC<
     : permissionReason && !hasPermission
     ? 'This business has to agree before you write. See "Permission to contact" in the Message tab.'
     : null;
+  const sending: EmailSending | null = reviewPacket?.leadId === lead.id ? reviewPacket.emailSending : null;
+  /** The app can send emails. When it cannot send this one, `blocked` says why, and it goes out by hand. */
+  const appSends = onSendEmail && lead.status === 'approved' && !sendBlockedBy && sending?.on ? sending : null;
   // An address that is gone brings the email back, and too many of those put the next emails into the spam folder.
   const oldCheck = ['awaiting_approval', 'approved'].includes(lead.status) && draftChannel === 'email' ? emailCheck(lead.raw, lead.enrichment) : null;
   const addressIsOld = Boolean(oldCheck && !oldCheck.fresh);
@@ -557,6 +576,10 @@ const LeadDetailDialog: React.FC<
     ? 'Read the draft, then approve or reject. Approving does not send anything.'
     : sendBlockedBy
     ? sendBlockedBy
+    : appSends?.blocked
+    ? appSends.blocked
+    : appSends
+    ? `Goes to ${appSends.to} from "${appSends.from}", with an unsubscribe link below your text. ${appSends.sentToday} of ${appSends.dailyLimit} emails used in the last 24 hours.`
     : lead.status === 'approved'
     ? 'Send the message from your own email, then mark it as sent here.'
     : lead.status === 'qualified_no_contact'
@@ -1120,7 +1143,7 @@ const LeadDetailDialog: React.FC<
                     type="button"
                     title={approveBlockedBy || undefined}
                     disabled={Boolean(approveBlockedBy) || actionBusy || hasUnsavedDraft}
-                    onClick={() => void runDecision(() => onApprove(lead.id, reviewId), 'This lead could not be approved.')}
+                    onClick={() => void runDecision(() => onApprove(lead.id, reviewId), 'This lead could not be approved.', !(onSendEmail && sending?.on))}
                     className="px-5 py-1.5 rounded-xl text-[12.5px] font-medium bg-[#5B7F63] hover:bg-[#4B6B53] text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {actionBusy ? 'Approving…' : 'Approve message'}
@@ -1129,12 +1152,25 @@ const LeadDetailDialog: React.FC<
                 {lead.status === 'approved' && (
                   <button
                     type="button"
-                    title={sendBlockedBy || 'Prospera does not send the message. This only records that you did'}
+                    title={sendBlockedBy || 'You sent it from your own mailbox. This only records it'}
                     disabled={isSynthetic || Boolean(sendBlockedBy) || actionBusy || hasUnsavedDraft}
                     onClick={() => void runDecision(() => onSend(lead.id), 'This could not be marked as sent.')}
+                    className={appSends
+                      ? 'px-3 py-1.5 rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] text-[12px] text-[#58524A] dark:text-[#c9d1d9] hover:bg-[#F2EFE8] dark:hover:bg-[#30363d] flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+                      : 'px-5 py-1.5 rounded-xl text-[12.5px] font-medium bg-[#5B7F63] hover:bg-[#4B6B53] text-white flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed'}
+                  >
+                    {!appSends && <Send className="h-3.5 w-3.5" />} {actionBusy && !appSends ? 'Saving…' : 'Mark as sent'}
+                  </button>
+                )}
+                {appSends && (
+                  <button
+                    type="button"
+                    title={appSends.blocked || 'Sends this one email now'}
+                    disabled={Boolean(appSends.blocked) || actionBusy || hasUnsavedDraft}
+                    onClick={() => void runDecision(sendEmail, 'The email could not be sent.', false)}
                     className="px-5 py-1.5 rounded-xl text-[12.5px] font-medium bg-[#5B7F63] hover:bg-[#4B6B53] text-white flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    <Send className="h-3.5 w-3.5" /> {actionBusy ? 'Saving…' : 'Mark as sent'}
+                    <Send className="h-3.5 w-3.5" /> {actionBusy ? 'Sending…' : 'Send email'}
                   </button>
                 )}
               </>

@@ -28,7 +28,7 @@ const STATUS_LABELS: Record<string, string> = {
   qualified_no_contact: 'Contact by hand',
   verification_required: 'Waits for your answer',
   approved: 'Approved',
-  sent: 'Marked as sent',
+  sent: 'Sent',
   contacted: 'Contacted',
   replied: 'Replied',
   interested: 'Interested',

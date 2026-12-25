@@ -207,9 +207,9 @@ export async function testReplies() {
 
     // The new address can be used at once: the message that came back does not start the 30-day pause.
     await db.updateLeadStatus(second.id, 'approved', {}, 'operator');
-    const sentAgain = await ask(`/leads/${second.id}/send`, {});
+    const sentAgain = await ask(`/leads/${second.id}/mark-sent`, {});
     assert.equal(sentAgain.status, 200, JSON.stringify(sentAgain.body));
-    assert.equal((await ask(`/leads/${second.id}/send`, {})).status, 400, 'one click sends once');
+    assert.equal((await ask(`/leads/${second.id}/mark-sent`, {})).status, 400, 'one click sends once');
     const overview = (await ask('/operator-overview')).body;
     assert.ok(overview.bounceRate > 0 && overview.bounceRate < 1, `the share of emails that came back is measured: ${overview.bounceRate}`);
 
@@ -226,7 +226,7 @@ export async function testReplies() {
     await db.updateLeadStatus(again.id, 'nurture', { sentAt: null });
     await db.updateLeadStatus(again.id, 'awaiting_approval', { enrichment: { ...again.enrichment!, detectedEmail: 'new@reply.example.com' } });
     await db.updateLeadStatus(again.id, 'approved', {}, 'operator');
-    const round = await ask(`/leads/${again.id}/send`, {});
+    const round = await ask(`/leads/${again.id}/mark-sent`, {});
     assert.equal(round.status, 200, `a lead can be contacted again after something new happened: ${JSON.stringify(round.body)}`);
     assert.equal((await followUpOf(again.id, 4))?.touch, 2, 'the messages of the first round do not count');
   } finally {

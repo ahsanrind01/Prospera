@@ -23,6 +23,7 @@ import {
   configStatusSchema,
   humanReviewRecordSchema,
   traceEventsSchema,
+  sendEmailNow,
 } from './lib/apiClient';
 import { useDocumentVisibility } from './lib/useDocumentVisibility';
 import { useEscapeKey } from './lib/useEscapeKey';
@@ -422,7 +423,8 @@ export default function App() {
       leadSchema as unknown as z.ZodType<LeadRecord>
     );
     setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
-    notify(`Approved ${updated.raw?.name || 'lead'}. Find it under “Approved and sent”.`);
+    // In the lead window the next step is "Send email", and this note would cover the button.
+    if (!(isDetailOpen && configStatus?.appSendsEmail)) notify(`Approved ${updated.raw?.name || 'lead'}. Find it under “Approved and sent”.`);
     return updated;
   };
 
@@ -508,7 +510,7 @@ export default function App() {
 
   const handleSendLead = async (leadId: string) => {
     const updated = await apiClient.post<LeadRecord>(
-      `/api/leads/${leadId}/send`,
+      `/api/leads/${leadId}/mark-sent`,
       undefined,
       undefined,
       leadSchema as unknown as z.ZodType<LeadRecord>
@@ -516,6 +518,14 @@ export default function App() {
     setLeads((prev) => prev.map((l) => (l.id === leadId ? updated : l)));
     notify(`Marked ${updated.raw?.name || 'lead'} as sent. Prospera did not deliver the message itself.`);
     return updated;
+  };
+
+  /** The app sends the approved email itself. A test key delivers nothing, and the message says so. */
+  const handleSendEmail = async (leadId: string) => {
+    const result = await sendEmailNow(leadId, 1);
+    putLead(result.lead);
+    if (!result.test) notify(`${result.message} It went to ${result.lead.raw?.name || 'the business'}.`);
+    return result;
   };
 
   // Card buttons on the board have no place of their own to show an error, so
@@ -656,7 +666,7 @@ export default function App() {
           body = { reason };
           idempotencyKey = `reject:${id}:bulk`;
         } else if (action === 'send') {
-          endpoint = `/api/leads/${id}/send`;
+          endpoint = `/api/leads/${id}/mark-sent`;
         }
 
         const updated = await apiClient.post<LeadRecord>(
@@ -909,6 +919,7 @@ export default function App() {
               onApproveLead={(leadId) => runCardAction(handleApproveLead(leadId))}
               onRejectLead={(leadId) => runCardAction(handleRejectLead(leadId))}
               onSendLead={(leadId) => runCardAction(handleSendLead(leadId))}
+              appSendsEmail={Boolean(configStatus?.appSendsEmail)}
               onCheckAgain={(leadId) => {
                 notify('Checking again. This can take a minute.');
                 runCardAction(handleCheckAgain(leadId).then((note) => notify(note)));
@@ -1039,6 +1050,7 @@ export default function App() {
             onOverrideScore={handleOverrideScore}
             onSaveDraft={handleSaveDraft}
             onSend={handleSendLead}
+            onSendEmail={handleSendEmail}
             onLeadChanged={putLead}
             onUpdateOutcome={handleUpdateOutcome}
             leadsQueue={activeFilteredLeads}

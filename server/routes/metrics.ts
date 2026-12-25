@@ -6,6 +6,7 @@ import { logger } from '../../lib/core/logger';
 import { calculateFunnelMetrics, calculateRevenueMetrics, isGoodLead } from '../../lib/telemetry/funnelMetrics';
 import { summarizeRejectionFeedback } from '../../lib/telemetry/rejectionFeedback';
 import { resultsBy } from '../../lib/telemetry/results';
+import { emailSendingStatus } from '../services/outreach/emailSending';
 import { listLeadPages, takeDownPages } from '../services/proof/leadPages';
 import { buildEvidenceCoverageMetrics, buildHumanGateMetrics, buildLeadCoverageMetrics, buildProviderReliabilityMetrics } from '../../lib/telemetry/observabilityMetrics';
 import { getSecurityPosture } from '../../lib/telemetry/securityPosture';
@@ -41,14 +42,15 @@ metricsRouter.get('/operator-overview', async (_req: Request, res: Response): Pr
       return Number.isFinite(createdAt) && createdAt >= dayStart.getTime() && attempt.status !== 'failed';
     }).length;
     const emails = attempts.filter((attempt) => attempt.channel === 'email' && Date.parse(String(attempt.createdAt || '')) >= now - 30 * 24 * 60 * 60 * 1000);
+    const byApp = emails.filter((attempt) => attempt.providerMessageId);
     res.json({
       generatedAt: new Date().toISOString(),
       repliesWaiting: pendingReplies.length,
       artifactViews48h: pages.filter((page) => Date.parse(page.lastSeenAt || '') >= now - 48 * 60 * 60 * 1000).length,
       sendsToday,
-      // The user records an email that came back. Spam complaints reach nobody here, and zero would look like good news.
+      // SendCorex reports what came back, and the user records it for emails from their own mailbox. Nobody reports a spam complaint about those, and zero would look like good news.
       bounceRate: emails.length ? emails.filter((attempt) => attempt.status === 'failed').length / emails.length : null,
-      complaintRate: null,
+      complaintRate: byApp.length ? byApp.filter((attempt) => attempt.report === 'complaint').length / byApp.length : null,
       bounceBreakerThreshold: 0.03,
       complaintBreakerThreshold: 0.001,
       funnelCapacity: {
@@ -63,7 +65,7 @@ metricsRouter.get('/operator-overview', async (_req: Request, res: Response): Pr
       dataNotes: {
         sendsToday: 'Messages since midnight that did not fail.',
         artifactViews48h: 'Businesses that opened their page or demo in the last 48 hours.',
-        deliverability: 'Emails of the last 30 days that you recorded as "came back". Spam complaints cannot be measured, because the app does not send the emails itself.',
+        deliverability: 'Emails of the last 30 days that came back. Spam complaints are only known for emails that the app sent.',
       },
     });
   } catch (error: any) {
@@ -84,8 +86,12 @@ metricsRouter.post('/pages/:leadId/take-down', async (req: Request, res: Respons
 
 metricsRouter.get('/providers/health', async (_req: Request, res: Response) => {
   try {
-    const telemetry = await db.listAgentTelemetry();
-    res.json({ generatedAt: new Date().toISOString(), reliability: buildProviderReliabilityMetrics(telemetry), circuits: getProviderCircuitSnapshot(), ...getServiceStatus() });
+    const [telemetry, sending] = await Promise.all([db.listAgentTelemetry(), emailSendingStatus()]);
+    const { services, warnings } = getServiceStatus();
+    res.json({
+      generatedAt: new Date().toISOString(), reliability: buildProviderReliabilityMetrics(telemetry), circuits: getProviderCircuitSnapshot(),
+      services: [...services, sending.group], warnings: [...sending.warnings, ...warnings],
+    });
   } catch (error: any) {
     res.status(500).json({ error: error?.message || 'Provider health unavailable' });
   }

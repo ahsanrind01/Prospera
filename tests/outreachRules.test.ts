@@ -38,23 +38,23 @@ export async function testOutreachRules() {
   try {
     // 1. A first business email needs no permission in the US, and none to a registered company in the UK.
     const american = await saveLead('approved');
-    const sent = await post(`/leads/${american.id}/send`);
+    const sent = await post(`/leads/${american.id}/mark-sent`);
     assert.equal(sent.status, 200, `a cold email to a US business can be marked as sent: ${JSON.stringify(sent.body)}`);
     assert.equal((await db.getLead(american.id))!.status, 'sent');
-    assert.equal((await post(`/leads/${american.id}/send`)).status, 400, 'it can be sent only once');
+    assert.equal((await post(`/leads/${american.id}/mark-sent`)).status, 400, 'it can be sent only once');
 
     const company = { number: '01234567', name: 'SAMPLE PLUMBING LTD', status: 'active', url: 'https://example.com', matchedBy: 'number_on_website' };
     const british = await saveLead('approved', { country: 'UK', city: 'Leeds', phone: '0113 496 0101' }, { company });
-    assert.equal((await post(`/leads/${british.id}/send`)).status, 200, 'a registered UK company can be emailed');
+    assert.equal((await post(`/leads/${british.id}/mark-sent`)).status, 200, 'a registered UK company can be emailed');
 
     // 2. A UK business without a registration may be a sole trader, who has to agree first.
     const soleTrader = await saveLead('approved', { country: 'UK', city: 'Leeds', phone: '0113 496 0102' });
-    const refused = await post(`/leads/${soleTrader.id}/send`);
+    const refused = await post(`/leads/${soleTrader.id}/mark-sent`);
     assert.equal(refused.status, 403);
     assert.equal(refused.body.code, 'consent_required');
     assert.match(refused.body.error, /sole trader/i, 'the user reads why');
     await post('/outreach/consent', { channel: 'email', contact: soleTrader.enrichment!.detectedEmail, source: 'said yes on the phone' });
-    assert.equal((await post(`/leads/${soleTrader.id}/send`)).status, 200, 'it can be sent after they agreed');
+    assert.equal((await post(`/leads/${soleTrader.id}/mark-sent`)).status, 200, 'it can be sent after they agreed');
 
     // 3. The email promises "reply no and I will not write again". Every way of saying no has to keep that promise.
     (LLMClient as any).generate = async () => ({ category: 'unsubscribe', confidence: 1, sentiment: 'negative', extractedIntent: 'stop', suggestedAction: 'stop' });
