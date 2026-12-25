@@ -16,6 +16,7 @@ import { isLeadSuppressed } from '../lib/boardFilters';
 import { newsOf } from '../lib/leadFacts';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { nextCheckAt } from '../../lib/leadEngine/nextCheck';
+import { priceOf, serviceById, serviceOf } from '../../lib/leadEngine/services';
 
 /** Unfinished leads store 0; treat that as "no score yet", not as a bad score. */
 export const leadScore = (lead: LeadRecord): number | null => {
@@ -103,6 +104,7 @@ export const LeadCard: React.FC<LeadCardProps> = ({
   const owner = lead.raw.decisionMakerResearch;
   const reason = detailed ? whyHere(lead) : null;
   const news = newsOf(lead);
+  const service = serviceById(serviceOf(lead));
   const place = lead.raw.city || (lead.raw.address || '').split(',')[0];
   const rating = lead.raw.rating ? `${starRating(lead.raw.rating)} (${lead.raw.userRatingsTotal ?? '?'})` : null;
   const problem = lead.decisionSummary?.door === 'No clear problem found' ? null : lead.decisionSummary?.door;
@@ -168,6 +170,7 @@ export const LeadCard: React.FC<LeadCardProps> = ({
         {problem && <p className="text-[12.5px] leading-snug text-[#2C2924]" title="The strongest reason to write to this business">{problem}</p>}
 
         <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+          {service && <Chip tone={GOOD} title={`Offer them: ${service.name}, ${priceOf(service)}`}>{service.short}</Chip>}
           {isLeadSuppressed(lead) && <Chip tone={PROBLEM} title="On the do-not-contact list">Do not contact</Chip>}
           {showStatus && <Chip tone={INFO}>{lead.status === 'verification_required' && needsManualCheck(lead) ? 'Needs your check' : statusLabel(lead.status)}</Chip>}
           {isDuplicate && <Chip tone={NOTICE} title="Another lead has the same Google listing, phone number or website">Possible duplicate</Chip>}

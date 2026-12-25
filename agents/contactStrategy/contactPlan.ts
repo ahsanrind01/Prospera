@@ -4,6 +4,7 @@ import type {
 import type { LeadDecision } from '../../lib/leadEngine/leadDecision';
 import { marketOf } from '../../lib/leadEngine/permission';
 import { configuredSender } from '../../lib/leadEngine/sender';
+import { serviceById } from '../../lib/leadEngine/services';
 import type { SuppressionCheckResult } from '../../server/services/outreach/suppressionAndOutcomeStore';
 import { buildBrief } from '../drafting/talkingPoints';
 
@@ -61,7 +62,7 @@ export function planContact(input: { raw: RawLeadData; decision: LeadDecision; s
     senderMode: sender.mode,
     senderIdentity: sender.identity,
     approach,
-    strongestAngle: buildBrief(raw, [decision.topProblem, decision.topDemand].filter((signal): signal is HarvestedSignal => Boolean(signal))).points[0]?.fact || '',
+    strongestAngle: buildBrief({ ...raw, pickedService: decision.service?.id }, [decision.topProblem, decision.topDemand].filter((signal): signal is HarvestedSignal => Boolean(signal))).points[0]?.fact || '',
     reason: blocked || decision.reason,
     decision: blocked ? 'avoid_outreach' : decision.nextStep === 'stop' ? 'avoid_outreach' : decision.nextStep === 'wait' ? 'wait' : decision.nextStep === 'check_identity' ? 'research_further' : 'contact',
     researchNeeded: [
@@ -89,22 +90,24 @@ export function manualMessage(raw: RawLeadData, signals: HarvestedSignal[], plan
   const brief = buildBrief(raw, signals);
   const point = brief.points[0];
   const me = configuredSender().identity;
-  const fact = point?.fact || brief.demand || `I looked at how customers can reach ${raw.name}.`;
-  const offer = point?.offer || 'I can set up a text that goes out to a caller right away when nobody can pick up.';
+  const looked = `I looked at what customers find online about ${raw.name}.`;
+  const offer = point?.offer || brief.offer;
+  // Without a fact there is nothing that could be solved already, so we ask our question instead.
+  const question = point ? 'Is that still a problem, or have you already solved it?' : brief.question;
 
   if (channel === 'phone') {
     return {
       type: 'phone_script', channel, title: 'What to say on the phone',
       message: [
         `Hello, this is ${me}. ${brief.firstName ? `Is ${brief.firstName} there?` : 'Can I speak to the owner or the manager?'}`,
-        `I looked at how customers can reach ${raw.name}. ${fact}`,
-        'Is that still a problem for you, or have you already solved it?',
+        [looked, point?.fact || brief.demand].filter(Boolean).join(' '),
+        question,
         `If it is a problem: ${offer} Can I send you a short example? Which email address is best?`,
         'If not: Thank you for telling me. I will not call again.',
       ].join('\n\n'),
       instructions: [
         ...(marketOf(raw) === 'GB' ? ['Check first that the number is not on the TPS or CTPS list. Sales calls to those numbers are not allowed in the UK.'] : []),
-        'Ask your question, then listen. You want to learn how they deal with missed calls today.',
+        `Ask your question, then listen. You want to learn ${serviceById(brief.service)!.learn}.`,
         'If they give you an email address, they also agreed to your email. Write down both.',
         'Record here what happened.',
       ],
@@ -113,7 +116,7 @@ export function manualMessage(raw: RawLeadData, signals: HarvestedSignal[], plan
   const form = channel === 'contact_form';
   return {
     type: form ? 'contact_form_message' : 'social_dm', channel, title: form ? 'Message for the contact form' : `${LABELS[channel]}`,
-    message: [`${brief.firstName ? `Hi ${brief.firstName}` : 'Hello'},`, fact, ...(form ? [offer] : []), 'Is that still a problem, or have you already solved it?', me].join('\n\n'),
+    message: [`${brief.firstName ? `Hi ${brief.firstName}` : 'Hello'},`, point?.fact || brief.demand || looked, ...(form ? [offer] : []), question, me].join('\n\n'),
     instructions: [
       form ? 'Open the contact page, paste the text and give your own email address, so that they can answer.' : 'Check that the profile belongs to this business, then send the message yourself.',
       'Record here what happened.',

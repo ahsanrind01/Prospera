@@ -9,7 +9,7 @@ import { extractJsonLdData } from './lib/jsonLdParser';
 import { readLinkPage } from './lib/linkPage';
 import {
   absolutePageUrl, detectSiteTools, findBookingLinks, findCompanyNumber, findOwnerName, hasBookingButton, hasKnownFormTool,
-  isHiring, promisesEmergencyService, readAdTags, readTagManagerContainer, toolBehind,
+  isHiring, promisesEmergencyService, readAdTags, readSoftwareClues, readTagManagerContainer, toolBehind,
 } from './lib/siteFacts';
 import { readStreets } from './lib/siteIdentity';
 import { sanitizeUntrustedText } from './lib/untrustedContent';
@@ -457,6 +457,7 @@ export async function parseFeaturesAndSignals(
     detectedAdSpend,
     detectedEcommercePlatform,
     hiringSignal,
+    softwareClues: readSoftwareClues(pages, siteText),
     serviceOfferings: readServices(html, jsonLdData?.serviceOfferings || []),
     jsonLdData,
     rawTextSample: textSample || 'The page has no readable text',

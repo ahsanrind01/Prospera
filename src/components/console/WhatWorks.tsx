@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { BarChart3 } from 'lucide-react';
 import { wasContacted } from '../../../lib/leadEngine/leadStateMachine';
+import { serviceById, serviceOf } from '../../../lib/leadEngine/services';
 import { findTrade } from '../../../lib/leadEngine/trades';
 import { resultsBy } from '../../../lib/telemetry/results';
 import type { LeadRecord } from '../../types';
@@ -8,11 +9,12 @@ import { ENOUGH, ResultsTable } from '../ResultsTable';
 
 const CARD = 'rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3';
 
-/** Which reason to write and which trade bring good answers. Only businesses that got a message count. */
+/** Which service, which reason to write and which trade bring good answers. Only businesses that got a message count. */
 export const WhatWorks: React.FC<{ leads: LeadRecord[] }> = ({ leads }) => {
-  const { reasons, trades } = useMemo(() => {
+  const { services, reasons, trades } = useMemo(() => {
     const contacted = leads.filter(wasContacted);
     return {
+      services: resultsBy(contacted, (lead) => [serviceById(serviceOf(lead))?.name || 'No service, only a question']),
       reasons: resultsBy(contacted, (lead) => [lead.decisionSummary?.door || 'No reason saved']),
       trades: resultsBy(contacted, (lead) => [(findTrade(lead.raw.category) || findTrade(lead.raw.requestedCategory))?.name || lead.raw.category || 'Unknown trade']),
     };
@@ -33,9 +35,13 @@ export const WhatWorks: React.FC<{ leads: LeadRecord[] }> = ({ leads }) => {
         </div>
       ) : (
         <>
-          {[...reasons, ...trades].some((row) => row.contacted < ENOUGH) && (
-            <p className="text-[13px] text-slate-600 dark:text-slate-300">Rows in grey have fewer than {ENOUGH} contacted businesses. That is too few to judge, so keep one reason and one trade until there are more.</p>
+          {[...services, ...reasons, ...trades].some((row) => row.contacted < ENOUGH) && (
+            <p className="text-[13px] text-slate-600 dark:text-slate-300">Rows in grey have fewer than {ENOUGH} contacted businesses. That is too few to judge, so write about one or two services and one trade until there are more.</p>
           )}
+          <div className={CARD}>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">By service</h3>
+            <ResultsTable label="Service" rows={services} />
+          </div>
           <div className={CARD}>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">By reason to write</h3>
             <ResultsTable label="Reason" rows={reasons} />

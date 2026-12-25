@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import type { LeadRecord, ScoringDimension } from '../../types';
+import type { LeadRecord, ScoringDimension, ServiceId } from '../../types';
 import { buildContactRoutes, emailRoute } from '../../../lib/leadEngine/contactRoutes';
 import { nextCheckAt } from '../../../lib/leadEngine/nextCheck';
+import { priceOf, serviceById, serviceOf, SERVICES, servicesOf } from '../../../lib/leadEngine/services';
 import { buildBrief } from '../../../agents/drafting/talkingPoints';
 import { emailSource, humanize, websiteLabel, type Tone } from '../../lib/labels';
 import { findingInWords, newsOf, notKnown, openingTimes, siteToolNames, socialPages, sourceName, waysIn, weakPoints, WEBSITE_PARTS, whyNotRead } from '../../lib/leadFacts';
@@ -17,6 +18,43 @@ const unique = (items: Array<string | null | undefined>) => {
 
 // ---- Why this lead ------------------------------------------------------------------
 
+/** The service that this lead stands for, what else fits, and a way to offer something else. */
+const Offer: React.FC<{ lead: LeadRecord; onChoose?: (service: ServiceId | null) => void; busy?: boolean }> = ({ lead, onChoose, busy }) => {
+  const service = serviceById(serviceOf(lead));
+  const others = servicesOf(lead).filter((match) => match.id !== service?.id);
+  const picked = lead.raw.pickedService;
+  // The email, the phone script and the form message use the same offer.
+  const brief = buildBrief({ ...lead.raw, pickedService: service?.id }, lead.signalHarvest?.signals || []);
+  return (
+    <Section title="What to offer" aside={service ? `${priceOf(service)} on your website` : undefined}>
+      <p className={`text-[16px] font-semibold leading-snug ${strong}`}>{service?.name || 'Not clear yet'}</p>
+      <Facts rows={[
+        ['In the message', service ? brief.points[0]?.offer || brief.offer : 'No clue shows what they need, so the first message asks how they deal with missed calls.'],
+        ['They get', service?.includes],
+        ['Because of', service && (brief.points.length ? brief.points.map((point) => humanize(point.type)).join('. ') : 'Your own choice. The message asks a question, because no clue shows this need.')],
+        ['Also fits', others.length > 0 && others.map((match) => `${serviceById(match.id)!.short} (${humanize(match.clues[0].type).toLowerCase()})`).join(', ')],
+      ]} />
+      {onChoose && (
+        <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-3 ${line}`}>
+          <label className={`flex flex-wrap items-center gap-2 ${body}`}>
+            Offer something else
+            <select
+              value={picked || ''}
+              disabled={busy}
+              onChange={(event) => onChoose((event.target.value || null) as ServiceId | null)}
+              className={`rounded-lg border border-[#E6E0D4] bg-[#FAF8F4] px-2.5 py-1.5 text-[12.5px] dark:border-[#30363d] dark:bg-[#21262d] disabled:opacity-60 ${strong}`}
+            >
+              <option value="">Let the app decide</option>
+              {SERVICES.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <span className={`text-[12px] ${muted}`} aria-live="polite">{busy ? 'Writing the message again…' : 'The score and the message are made again for it.'}</span>
+        </div>
+      )}
+    </Section>
+  );
+};
+
 const WhyThisLead: React.FC<{ lead: LeadRecord }> = ({ lead }) => {
   const summary = lead.decisionSummary;
   if (!summary) {
@@ -26,8 +64,6 @@ const WhyThisLead: React.FC<{ lead: LeadRecord }> = ({ lead }) => {
       </Section>
     );
   }
-  // The email, the phone script and the form message use the same offer.
-  const offer = buildBrief(lead.raw, lead.signalHarvest?.signals || []).points[0]?.offer;
   return (
     <Section title="Why this lead">
       <div className="space-y-2">
@@ -35,7 +71,6 @@ const WhyThisLead: React.FC<{ lead: LeadRecord }> = ({ lead }) => {
         {summary.doorQuote && <p className={`border-l-2 border-[#C9A36B] pl-3 text-[13.5px] ${body}`}>{summary.doorQuote}</p>}
       </div>
       <Facts rows={[
-        ['Offer them', offer || 'A text that goes out right away to every caller whom nobody can answer.'],
         ['Can they pay?', summary.moneyProof],
         ['Other problems', summary.painEvidence !== 'Nothing else.' && summary.painEvidence],
         ['New', newsOf(lead)],
@@ -49,7 +84,7 @@ const WhyThisLead: React.FC<{ lead: LeadRecord }> = ({ lead }) => {
 
 /** The first four are the parts of the score. The others are on leads scored before December 2026. */
 const SCORE_PARTS: Record<string, string> = {
-  inquiryLoss: 'Loses customers', customerValue: 'Has customers who pay well', emailReach: 'Can be reached by email', proof: 'Facts are confirmed',
+  inquiryLoss: 'Has a problem that you can solve', customerValue: 'Has customers who pay well', emailReach: 'Can be reached by email', proof: 'Facts are confirmed',
   websiteOpportunity: 'Room to improve website', commercialValue: 'Business value', abilityToPay: 'Can afford it', buyingIntentTiming: 'Good timing',
   reachability: 'Easy to contact', decisionMakerAccess: 'Reaches the owner', serviceFit: 'Fits your service',
 };
@@ -360,7 +395,9 @@ export const LeadOverview: React.FC<{
   score: number | null;
   scoreEditor?: React.ReactNode;
   result?: React.ReactNode;
-}> = ({ lead, reviewPacket, score, scoreEditor, result }) => {
+  onChooseService?: (service: ServiceId | null) => void;
+  choosing?: boolean;
+}> = ({ lead, reviewPacket, score, scoreEditor, result, onChooseService, choosing }) => {
   const question = lead.status === 'verification_required' ? lead.errorMessage || lead.verificationReasons?.at(-1) : null;
   const next = nextCheckAt(lead);
   const missing = notKnown(lead);
@@ -371,6 +408,7 @@ export const LeadOverview: React.FC<{
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
         <div className="space-y-5 lg:col-span-7">
           <WhyThisLead lead={lead} />
+          <Offer lead={lead} onChoose={onChooseService} busy={choosing} />
           <Score lead={lead} score={score} editor={scoreEditor} />
           <LeadReviews lead={lead} />
         </div>

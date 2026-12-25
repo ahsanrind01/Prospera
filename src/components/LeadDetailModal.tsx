@@ -14,7 +14,7 @@ import {
   RefreshCw,
   Building2,
 } from 'lucide-react';
-import { LeadRecord, LostReason, OutreachTouch, LeadTruthClaim, SalesOutcomeStatus } from '../types';
+import { LeadRecord, LostReason, OutreachTouch, LeadTruthClaim, SalesOutcomeStatus, ServiceId } from '../types';
 import { LeadOverview } from './lead/LeadOverview';
 import { LeadEvidence } from './lead/LeadEvidence';
 import { Section } from './lead/LeadKit';
@@ -47,6 +47,8 @@ interface LeadDetailModalProps {
   onRejectLead: (leadId: string, reviewId?: string, reason?: string) => Promise<any> | void;
   onQueueForReview?: (leadId: string) => Promise<any> | void;
   onCheckAgain?: (leadId: string) => Promise<any> | void;
+  /** Offers another service, or `null` to leave it to the app. Says what came out of it. */
+  onChooseService?: (leadId: string, service: ServiceId | null) => Promise<string>;
   onOverrideScore?: (leadId: string, score: number, reviewId?: string, reason?: string) => Promise<any>;
   onSaveDraft: (
     leadId: string,
@@ -132,6 +134,7 @@ const LeadDetailDialog: React.FC<
   onRejectLead,
   onQueueForReview,
   onCheckAgain,
+  onChooseService,
   onOverrideScore,
   onSaveDraft,
   onSend,
@@ -521,6 +524,8 @@ const LeadDetailDialog: React.FC<
   const outcomeOptions = allowedOutcomes(lead);
   const approveBlockedBy = lead.status === 'awaiting_approval' ? approvalBlocker(lead) : null;
   const putAside = ['verification_required', 'qualified_no_contact', 'nurture'].includes(lead.status);
+  /** After the first contact the business knows what the message was about, so the service stays. */
+  const canChooseService = Boolean(onChooseService && lead.enrichment && lead.signalHarvest) && !isSynthetic && (putAside || ['awaiting_approval', 'approved'].includes(lead.status));
   const canReject = canTransitionLead(lead.status, 'rejected') && (putAside || ['awaiting_approval', 'approved'].includes(lead.status));
   const sampleOnly = 'This is a sample lead, so it cannot be approved or sent.';
   const contactRuleTarget = contactForChannel(draftChannel);
@@ -825,6 +830,10 @@ const LeadDetailDialog: React.FC<
               score={finalScore}
               scoreEditor={canChangeScore ? scoreEditor : undefined}
               result={outcomeOptions.length > 0 ? resultForm : undefined}
+              onChooseService={canChooseService ? (service) => {
+                if (canLeave()) void runDecision(async () => { setActionNote(await onChooseService!(lead.id, service)); }, 'The service could not be changed.', false);
+              } : undefined}
+              choosing={actionBusy}
             />
           )}
 

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
+import express from 'express';
 import { LLMClient } from '../lib/core/llmClient';
-import { continueLead, processLead, withBusiness } from '../orchestrator/leadProcessor';
+import { continueLead, offerService, processLead, withBusiness } from '../orchestrator/leadProcessor';
 import { db } from '../server/db/database';
 import { suppressLead } from '../server/services/outreach/suppressionAndOutcomeStore';
 import { recordPageView } from '../server/services/proof/demoEngagementSignals';
 import { renderProofAsset } from '../server/services/proof/proofAssetRenderer';
+import { leadsRouter } from '../server/routes/leads';
 import { recheckDueLeads, recheckLeads } from '../server/workers/recheckLeads';
 import type { LeadRecord, PublicReviewSnippet, RawLeadData, RunRecord } from '../src/types';
 import { withReviewRows } from './leadChecks.test';
@@ -160,6 +162,48 @@ export async function testLeadProcessor() {
 
     // 12. A check of many leads takes minutes. A lead that the user changed in that time is left alone until the next check.
     assert.equal((await withReviewRows(() => [], () => recheckLeads([wanted]))).checked, 0);
+
+    // 13. The user offers something else. The facts stay, no page is read again, and everything speaks about the new service.
+    const other = business(mailbox());
+    await processLead(other, { runId });
+    const before = (await find(other))!;
+    assert.deepEqual([before.decisionSummary?.service, before.raw.pickedService ?? null], ['assistant', null]);
+    let reads = 0;
+    const answer = globalThis.fetch;
+    globalThis.fetch = (async (input: any) => { reads++; return answer(input); }) as any;
+    assert.equal(await offerService(before, 'web_app'), 'email_ready');
+    const changed = (await find(other))!;
+    assert.deepEqual([changed.status, changed.decisionSummary?.service, changed.raw.pickedService, reads], ['awaiting_approval', 'web_app', 'web_app', 0]);
+    assert.match(changed.draft!.message, /no online booking[\s\S]*small web app where people see your free times/, 'a clue for that service comes before a question');
+    assert.ok(!changed.draft!.message.includes(QUOTE), 'the missed call belongs to another service');
+    assert.match(changed.decisionSummary!.oneExtraCustomerMath, /\$1,200/);
+    assert.deepEqual(changed.signalHarvest, before.signalHarvest);
+
+    // The choice stays when the business is checked again, and the app decides again when the user says so.
+    await withReviewRows(() => [], async () => recheckLeads([(await db.getLead(changed.id))!]));
+    assert.equal((await find(other))!.decisionSummary?.service, 'web_app');
+    assert.equal(await offerService((await find(other))!, null), 'email_ready');
+    assert.ok((await find(other))!.draft!.message.includes(QUOTE));
+
+    // A lead that waits because nothing is known about its needs gets a message when the user chooses a service.
+    assert.equal(await offerService((await find(quiet))!, 'maintenance'), 'by_hand');
+    assert.match((await find(quiet))!.manualOutreachAsset!.message, /Who looks after your website/);
+
+    // 14. The same through the address that the screen uses.
+    globalThis.fetch = fetchBefore;
+    const server = express().use(express.json(), leadsRouter).listen(0);
+    try {
+      const choose = async (id: string, service: unknown) => {
+        const response = await fetch(`http://localhost:${(server.address() as any).port}/leads/${id}/service`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ service }) });
+        return [response.status, ((await response.json()) as any).code ?? null];
+      };
+      assert.deepEqual(await choose(changed.id, 'ui_ux'), [200, null]);
+      assert.equal((await find(other))!.decisionSummary?.service, 'ui_ux');
+      assert.deepEqual(await choose(changed.id, 'free beer'), [400, 'UNKNOWN_SERVICE']);
+      assert.deepEqual(await choose(changed.id, undefined), [400, 'UNKNOWN_SERVICE']);
+      assert.deepEqual(await choose('nobody', 'website'), [404, null]);
+      assert.deepEqual(await choose(contacted.id, 'website'), [409, 'SERVICE_IS_FIXED'], 'they already know what the message was about');
+    } finally { server.close(); }
   } finally {
     globalThis.fetch = fetchBefore;
     LLMClient.generate = generate;

@@ -446,6 +446,8 @@ export interface RawLeadData {
     source: 'directory' | 'website' | 'search';
   }>;
   sourceObservations?: LeadSourceObservation[];
+  /** The service that the user chose for this business. It wins over the one that the app would choose. */
+  pickedService?: ServiceId | null;
   /** Questions about this business that the user has answered with "go on". They are not asked again. */
   answeredQuestions?: string[];
   /** Addresses that sent our email back. They are never used again, also when the website still shows them. */
@@ -486,6 +488,36 @@ export interface SiteTool {
 
 /** 'gone' means that the address leads nowhere (not found, or no such domain). Only that is proof of a dead site. */
 export type UnreadReason = 'gone' | 'server_error' | 'robots' | 'blocked' | 'certificate' | 'no_answer';
+
+/** What the website shows about the work in the office and about the software of the business. */
+export interface SoftwareClues {
+  /** Forms to print and fill in by hand. */
+  paperForms: Array<{ label: string; url: string }>;
+  googleForm: { label: string | null; url: string } | null;
+  /** The words that ask people to send a filled-in form back. */
+  formsByEmail: string | null;
+  /** An office job that the site offers. */
+  officeJob: string | null;
+  /** A login for customers at the business's own address. */
+  portal: string | null;
+  appStoreIds: string[];
+  playStoreIds: string[];
+  /** The version of WordPress that the page names. */
+  wordpress: string | null;
+}
+
+export interface OwnApp {
+  name: string;
+  publisher: string | null;
+  /** The business publishes the app itself. An app from a booking company cannot be changed by us. */
+  publishedByThem: boolean;
+  url: string;
+  rating: number | null;
+  ratingCount: number;
+  updatedAt: string | null;
+  complaints: Array<{ kind: 'faulty' | 'hard_to_use'; quote: string; rating: number; publishedAt: string | null }>;
+  observedAt: string;
+}
 
 export interface EnrichmentOutput {
   hasWebsite: boolean;
@@ -555,6 +587,9 @@ export interface EnrichmentOutput {
   detectedAdSpend?: boolean;
   detectedEcommercePlatform?: string | null;
   hiringSignal?: boolean;
+  softwareClues?: SoftwareClues;
+  /** The app of this business in a store, or null when its website links to none. */
+  ownApp?: OwnApp | null;
   /** The site holds text that tries to give orders to an AI. The site's own text never reaches one. */
   promptInjectionDetected?: boolean;
   contentLanguage?: 'english' | 'mixed' | 'non_english_or_unknown';
@@ -623,7 +658,7 @@ export interface ReviewQuoteEvidence {
 }
 
 export interface ReviewTheme {
-  theme: 'booking_friction' | 'unanswered_phone' | 'customer_reported_unreachable' | 'outdated_website' | 'online_ordering' | 'pricing_clarity' | 'wait_time' | 'customer_service' | 'availability' | 'other';
+  theme: 'booking_friction' | 'unanswered_phone' | 'customer_reported_unreachable' | 'outdated_website' | 'online_ordering' | 'pricing_clarity' | 'wait_time' | 'customer_service' | 'availability' | 'office_mistakes' | 'app_problem' | 'wants_app' | 'other';
   count: number;
   confidence: number;
   examples: string[];
@@ -832,7 +867,12 @@ export interface OutreachBundle {
 
 export type ConversionTier = 'S' | 'A' | 'B' | 'C';
 
+/** The services on swarmforge.agency, in the order of the list in lib/leadEngine/services.ts. */
+export type ServiceId = 'assistant' | 'website' | 'web_app' | 'mobile_app' | 'maintenance' | 'testing' | 'ui_ux' | 'ai_feature' | 'ai_app';
+
 export interface DecisionSummary {
+  /** The service that fits this business best. Null: nothing shows what it needs. Missing: decided before December 2026. */
+  service?: ServiceId | null;
   door: string;
   doorQuote: string;
   moneyProof: string;
@@ -1057,7 +1097,7 @@ export interface HarvestedSignal {
   weight: number;              // contribution to moneyScore/painScore
   detail: string;              // human-readable, shown to operator
   value?: unknown;             // structured payload (e.g. { activeAdCount: 4 })
-  source: 'local_html' | 'places_api' | 'psi_api' | 'apify_maps' | 'google_search' | 'operator' | 'temporal_change';
+  source: 'local_html' | 'places_api' | 'psi_api' | 'apify_maps' | 'google_search' | 'app_store' | 'operator' | 'temporal_change';
   sourceUrl?: string | null;
   observedAt: string;          // ISO
   corroborated: boolean;       // true when ≥2 independent sources agree
@@ -1075,7 +1115,12 @@ export type PainCause =
   | 'unresponsive'
   | 'reputation_decline'
   | 'broken_path'
-  | 'ad_leak';
+  | 'ad_leak'
+  | 'weak_website'
+  | 'neglected'
+  | 'manual_work'
+  | 'wants_app'
+  | 'app_trouble';
 
 export interface PainClusterBreakdown {
   cause: PainCause | string;

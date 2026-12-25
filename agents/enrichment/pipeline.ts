@@ -1,9 +1,11 @@
 import type { EnrichmentEvidence, EnrichmentOutput, InquiryPathAudit, RawLeadData, ReviewIntelligence, SocialPlatform } from '../../src/types';
 import { marketOf } from '../../lib/leadEngine/permission';
 import { fetchPageSpeed } from '../../lib/signals/pageSpeed';
+import { lookUpApp } from '../../server/services/externalSources/appStore';
 import { lookUpCompany } from '../../server/services/externalSources/companiesHouse';
 import { analyzeReviewIntelligence } from '../../server/services/reviews/reviewIntelligence';
 import { findWebPresence } from '../contactStrategy/lib/webPresence';
+import { securityOf } from './crawler';
 import { parseFeaturesAndSignals } from './featureParser';
 import { inspectWebsite } from './inspector';
 import { auditInquiryPaths } from './lib/inquiryPathAudit';
@@ -34,14 +36,15 @@ async function readSite(website: string | null, note: Note): Promise<SiteReading
   note('We could not read the website ourselves, so Firecrawl tries it.', { provider: 'firecrawl', website });
   const crawl = await crawlWebsiteWithFirecrawl(website);
   if (!crawl) return { site, provider: site.fetchSucceeded ? 'native' : 'none' };
-  const parsed = await parseFeaturesAndSignals(crawl.html, crawl.finalUrl, crawl.finalUrl.startsWith('https:'), false, false, 200, false, { isWholeSite: crawl.pages.length > 1 });
+  const security = await securityOf(crawl.finalUrl);
+  const parsed = await parseFeaturesAndSignals(crawl.html, crawl.finalUrl, security !== 'http_only', false, false, 200, false, { isWholeSite: crawl.pages.length > 1 });
   return {
     provider: 'firecrawl',
     site: {
       ...parsed,
       pages: crawl.pages,
       // A browser warning about the certificate is a fact that Firecrawl does not see.
-      sslStatus: site.sslStatus === 'https_invalid_certificate' ? site.sslStatus : parsed.sslStatus,
+      sslStatus: site.sslStatus === 'https_invalid_certificate' ? site.sslStatus : security,
       detectedEmail: parsed.detectedEmail || site.detectedEmail,
       detectedSocials: [...new Set([...site.detectedSocials, ...parsed.detectedSocials])],
       detectedSocialUrls: [...new Set([...(site.detectedSocialUrls || []), ...(parsed.detectedSocialUrls || [])])],
@@ -155,7 +158,7 @@ export async function runEnrichmentAgent(lead: RawLeadData, onProgress: Note = (
     if (platform && !socials.has(url)) socials.set(url, { platform, url, source: 'website' });
   }
   lead.socialLinks = [...socials.values()];
-  const [paths, pageSpeed, company] = await Promise.all([
+  const [paths, pageSpeed, company, ownApp] = await Promise.all([
     auditInquiryPaths(lead.website || '', site, {
       phone: lead.phone,
       phoneValid: lead.contactVerification?.phoneValid,
@@ -163,6 +166,7 @@ export async function runEnrichmentAgent(lead: RawLeadData, onProgress: Note = (
     }),
     read ? fetchPageSpeed(lead.website) : undefined,
     marketOf(lead) === 'GB' ? lookUpCompany({ name: lead.name, address: lead.address, companyNumber: site.companyNumber }) : null,
+    lookUpApp(lead, site.softwareClues),
   ]);
   site.inquiryPathAudit = paths;
   site.pageSpeed = pageSpeed;
@@ -228,6 +232,8 @@ export async function runEnrichmentAgent(lead: RawLeadData, onProgress: Note = (
     detectedAdSpend: read && site.detectedAdSpend,
     detectedEcommercePlatform: site.detectedEcommercePlatform,
     hiringSignal: site.hiringSignal,
+    softwareClues: site.softwareClues,
+    ownApp,
     serviceOfferings: site.serviceOfferings || [],
     jsonLdData: site.jsonLdData || undefined,
     reviewIntelligence: reviews,

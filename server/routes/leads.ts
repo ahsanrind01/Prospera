@@ -7,11 +7,12 @@ import { logger } from '../../lib/core/logger';
 import { analyzeReviewIntelligence } from '../services/reviews/reviewIntelligence';
 import { activeTruthClaims, assessClaimCorroboration } from '../../lib/leadEngine/leadTruth';
 import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
-import { continueLead, withBusiness } from '../../orchestrator/leadProcessor';
+import { continueLead, offerService, withBusiness } from '../../orchestrator/leadProcessor';
 import { emitTrace } from '../../orchestrator/telemetryEvents';
 import { LeadRecord, EnrichmentOutput, LeadStatus, DraftingOutput } from '../../src/types';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { MISSING_SENDER } from '../../lib/leadEngine/sender';
+import { serviceById } from '../../lib/leadEngine/services';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
 import { recheckLeads } from '../workers/recheckLeads';
 
@@ -37,6 +38,21 @@ leadsRouter.post('/leads/:id/queue-review', async (req: Request, res: Response) 
     return res.status(409).json({ error: `Lead cannot be queued for operator review from status ${lead.status}.`, code: 'INVALID_REVIEW_QUEUE_TRANSITION', currentStatus: lead.status });
   }
   const result = await withBusiness(lead.raw, () => continueLead(lead));
+  if (!result) return res.status(409).json({ error: 'This business is being worked on right now. Try again in a minute.', code: 'LEAD_BUSY' });
+  res.json(await db.getLead(lead.id));
+});
+
+/** The user chooses which service to offer, or `null` to leave it to the app. The decision and the texts are made again. */
+leadsRouter.post('/leads/:id/service', async (req: Request, res: Response) => {
+  const lead = await db.getLead(req.params.id);
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  if (lead.raw?.isSynthetic || lead.isSynthetic) return res.status(400).json({ error: 'This is a sample lead, so there is nothing to offer.' });
+  const service = serviceById(req.body?.service)?.id ?? null;
+  if (!service && req.body?.service !== null) return res.status(400).json({ error: 'There is no such service in the list.', code: 'UNKNOWN_SERVICE' });
+  if (!['awaiting_approval', 'approved', ...PUT_ASIDE].includes(lead.status)) {
+    return res.status(409).json({ error: 'The service can be chosen after the business was checked and before you contact it.', code: 'SERVICE_IS_FIXED', currentStatus: lead.status });
+  }
+  const result = await withBusiness(lead.raw, () => offerService(lead, service));
   if (!result) return res.status(409).json({ error: 'This business is being worked on right now. Try again in a minute.', code: 'LEAD_BUSY' });
   res.json(await db.getLead(lead.id));
 });

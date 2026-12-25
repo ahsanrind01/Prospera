@@ -21,6 +21,11 @@ export const PAIN_CAUSE_LABEL: Record<PainCause, string> = {
   reputation_decline: 'Reviews are poor or getting worse',
   broken_path: 'A link or form does not work',
   ad_leak: 'Paid visitors are lost',
+  weak_website: 'The website drives visitors away',
+  neglected: 'Nobody looks after the website or the app',
+  manual_work: 'The office works by hand',
+  wants_app: 'Regular customers have no app',
+  app_trouble: 'The app does not work well',
 };
 
 /** The points of a signal after the changes that the user accepted. No signal drops out, and none outweighs everything else. */

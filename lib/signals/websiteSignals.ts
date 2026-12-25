@@ -36,6 +36,9 @@ export function detectWebsiteSignals(enrichment: EnrichmentOutput, raw: RawLeadD
   } else if (enrichment.unreadReason === 'gone' || enrichment.websiteExistenceStatus === 'suspicious_domain') {
     add('pain', 'no_website_or_dead', 'strong', 45, `The business profile sends customers to ${raw.website}, but no website is there.`, { gone: true });
   }
+  const open = ['exists', 'free_subdomain', 'legacy_hosting'].includes(enrichment.websiteExistenceStatus || '');
+  if (enrichment.sslStatus === 'https_invalid_certificate') add('pain', 'no_secure_connection', 'strong', 40, 'Browsers warn that the security certificate of the website is not valid.', { invalid: true });
+  else if (open && enrichment.sslStatus === 'http_only') add('pain', 'no_secure_connection', 'strong', 35, 'The website has no secure address (HTTPS), so browsers warn visitors before they open it.');
   if (paths?.bookingStatus === 'broken') add('pain', 'booking_path_broken', 'strong', 45, `The booking link on the site does not work. ${proof}`.trim());
   if (paths?.formStatus === 'broken') add('pain', 'inquiry_form_broken', 'strong', 45, `The contact page that the site links to does not work. ${proof}`.trim());
   if (enrichment.websiteExistenceStatus === 'exists') {

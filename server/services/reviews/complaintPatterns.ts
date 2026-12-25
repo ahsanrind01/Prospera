@@ -40,13 +40,18 @@ const UNREACHABLE = any(
 /** "Was told someone would call me back. No one did." needs both sentences. */
 const BROKEN_PROMISE = /\b(?:said|told|promised)\b[^.!?]{0,80}\bwould\s+(?:\w+\s+)?(?:call|phone|ring|get back|e-?mail|text|send|contact)\b[^.!?]{0,40}[.!?,;]*\s*(?:but\s+|and\s+)?(?:they\s+|he\s+|she\s+)?(?:no ?one|nobody|never|didn'?t|did not|still)\b/i;
 
+/** Also a happy customer writes this, so the rating does not matter. */
+const WANTS_APP = any(
+  String.raw`\b(?:wish|hope|would be (?:nice|great|good|helpful|better)|would love|would like|should|could|needs?)\b[^.!?]{0,40}\b(?:an?|their own) (?:mobile |phone )?app\b(?! store)`,
+  String.raw`\b(?:there is|there'?s|they have|has|have) no (?:mobile |phone )?app\b`,
+);
+
 const RULES: Array<{ theme: Theme; pattern: RegExp }> = [
   { theme: 'customer_reported_unreachable', pattern: UNREACHABLE },
   { theme: 'booking_friction', pattern: any(
     String.raw`\b${CANT}\s*${FEW}(?:book|schedule|(?:make|get) an appointment)\b`,
     String.raw`\b(?:booking|scheduling)\s+(?:system|process|page|site|link|form|app)\b[^.!?]{0,40}\b(?:broken|terrible|awful|confusing|difficult|useless|down|nightmare|(?:doesn'?t|does not|didn'?t|did not|not) work)`,
     String.raw`\bno online (?:booking|scheduling|appointments?)\b`,
-    String.raw`\b(?:weeks|months)\s+(?:\w+\s+){0,2}(?:to get|for) an? appointment\b`,
   ) },
   { theme: 'outdated_website', pattern: any(
     String.raw`\b(?:website|web site|web ?page|online form|contact form|web form)\b[^.!?]{0,40}\b(?:broken|down|outdated|out of date|wrong|useless|confusing|no longer|(?:doesn'?t|does not|didn'?t|did not|not) work)`,
@@ -65,7 +70,26 @@ const RULES: Array<{ theme: Theme; pattern: RegExp }> = [
     String.raw`\b(?:fully|always|completely) booked\b`,
     String.raw`\bno (?:openings|availability|appointments)\b`,
     String.raw`\b(?:never|not) available\b`,
+    // A full calendar is not a problem that software solves.
+    String.raw`\b(?:weeks|months)\s+(?:\w+\s+){0,2}(?:to get|for) an? appointment\b`,
   ) },
+  // The office loses or mixes up what customers told it: work on paper, in chats or in spreadsheets.
+  { theme: 'office_mistakes', pattern: any(
+    String.raw`\blost\s+(?:my|our|the|his|her|their|all)\s+${FEW}(?:paper\s?work|forms?|files?|records?|applications?|registrations?|documents?|payments?|bookings?|reservations?|appointments?)\b`,
+    String.raw`\bdouble[- ]?book(?:ed|ing|ings)\b`,
+    String.raw`\b(?:double[- ]?charged|double[- ]?billed|(?:charged|billed)\s+(?:\w+\s+)?twice)\b`,
+    String.raw`\b(?:no|didn'?t have (?:a|any)|without (?:a|any))\s+record\s+of\s+(?:my|our|the|me|us|any)\b`,
+    String.raw`\b(?:mixed|messed|screwed)\s+up\s+(?:my|our|the|his|her|everyone'?s?)\s+(?:\w+\s+)?(?:schedules?|appointments?|bookings?|reservations?|registrations?|paper\s?work|files?|records?|bills?|billing|invoices?|payments?|dates?|times?|names?)\b`,
+    String.raw`\b(?:forgot|forgotten)\s+(?:about\s+)?(?:my|our)\s+(?:\w+\s+)?(?:appointment|booking|reservation|lesson|class|visit)\b`,
+    String.raw`\b(?:sent|gave|billed|charged)\s+(?:me|us)\s+the\s+wrong\s+(?:invoice|bill|amount|date|time|form|schedule|address)\b`,
+    String.raw`\b(?:disorgani[sz]ed|unorgani[sz]ed)\b`,
+    String.raw`\b(?:had|have) to (?:call|phone|chase|ring|email|e-mail)\b[^.!?]{0,40}\b(?:to get|for) (?:an? |any )?(?:update|answer|status|news|information)\b`,
+    String.raw`\b(?:fill(?:ed)? (?:in|out)|complete)\s+(?:the |my |all )?(?:same )?(?:forms?|paper\s?work)\s+(?:\w+\s+){0,2}(?:again|twice|three times)\b`,
+  ) },
+  { theme: 'app_problem', pattern: any(
+    String.raw`\b(?:the|their|this|your)\s+(?:mobile |phone |member )?app\b[^.!?]{0,50}\b(?:crash(?:es|ed|ing)?|freez(?:es|ing)|frozen|broken|bugs?|buggy|glitch(?:y|es)?|useless|terrible|awful|horrible|confusing|slow|down|outdated|logs me out|(?:doesn'?t|does not|didn'?t|did not|never|won'?t|not) (?:work|load|open|let))`,
+  ) },
+  { theme: 'wants_app', pattern: WANTS_APP },
   { theme: 'pricing_clarity', pattern: any(
     String.raw`\b(?:hidden|surprise|unexpected|extra)\s+(?:fees?|charges?|costs?)\b|\bovercharged\b`,
     String.raw`\b(?:quote|price|estimate)\b[^.!?]{0,30}\b(?:doubled|tripled|went up|higher than|changed)\b`,
@@ -90,16 +114,35 @@ export interface Complaint { theme: Theme; sentence: string }
  * Without a rating, a review that also praises the business is skipped.
  */
 export function findComplaints(text: string, rating?: number | null): Complaint[] {
-  if (typeof rating === 'number' && rating >= 4.5) return [];
-  if (typeof rating !== 'number' && PRAISE.test(text)) return [];
+  const praised = typeof rating === 'number' ? rating >= 4.5 : PRAISE.test(text);
+  if (praised && !WANTS_APP.test(text)) return [];
   const sentences = text.replace(/[\u2018\u2019]/g, "'").match(/[^.!?\n]+[.!?]*/g) || [];
   const found = new Map<Theme, string>();
   sentences.forEach((raw, index) => {
     const sentence = raw.replace(/\s+/g, ' ').trim();
     if (!sentence || ABOUT_A_COMPETITOR.test(sentence) || PRAISES_REPLY.test(sentence)) return;
-    for (const { theme, pattern } of RULES) if (!found.has(theme) && pattern.test(sentence)) found.set(theme, sentence.slice(0, 280));
+    for (const { theme, pattern } of RULES) if ((!praised || theme === 'wants_app') && !found.has(theme) && pattern.test(sentence)) found.set(theme, sentence.slice(0, 280));
     const withNext = `${sentence} ${(sentences[index + 1] || '').replace(/\s+/g, ' ').trim()}`.trim();
-    if (!found.has('customer_reported_unreachable') && BROKEN_PROMISE.test(withNext)) found.set('customer_reported_unreachable', withNext.slice(0, 280));
+    if (!praised && !found.has('customer_reported_unreachable') && BROKEN_PROMISE.test(withNext)) found.set('customer_reported_unreachable', withNext.slice(0, 280));
   });
   return [...found].map(([theme, sentence]) => ({ theme, sentence }));
+}
+
+const APP_FAULT = any(
+  String.raw`\b(?:crash(?:es|ed|ing)?|freez(?:es|ing)|frozen|bugs?|buggy|glitch(?:y|es)?|broken|error (?:message|code)|logs? me out|kicks? me out|blank screen|white screen|stuck on)\b`,
+  String.raw`\b(?:doesn'?t|does not|didn'?t|did not|won'?t|will not|never|not|stopped|isn'?t|is not) (?:even )?(?:work(?:ing)?|load(?:ing)?|open(?:ing)?|let me|save|update)\b`,
+  String.raw`\b${CANT}\s*(?:\w+\s+){0,2}(?:log ?in|sign in|log ?on|open|pay|book|register|load)\b`,
+);
+const APP_IS_HARD = any(
+  String.raw`\b(?:confus(?:ing|ed)|complicated|not (?:user[- ]friendly|intuitive|easy)|hard to (?:use|navigate|find|read|understand)|difficult to (?:use|navigate|find|read)|impossible to (?:use|navigate|find|read)|can'?t find|cannot find|ugly|clunky|unintuitive|user[- ]unfriendly|poor(?:ly)? design(?:ed)?)\b`,
+);
+
+/** What a review in an app store complains about: the app breaks, or people do not understand it. */
+export function findAppComplaint(text: string): { kind: 'faulty' | 'hard_to_use'; sentence: string } | null {
+  const sentences = (text.replace(/[\u2018\u2019]/g, "'").match(/[^.!?\n]+[.!?]*/g) || []).map((part) => part.replace(/\s+/g, ' ').trim());
+  for (const [kind, pattern] of [['faulty', APP_FAULT], ['hard_to_use', APP_IS_HARD]] as const) {
+    const sentence = sentences.find((part) => pattern.test(part) && !/\b(?:never|no|not|without|doesn'?t) (?:\w+ )?(?:crash|freez|bug|glitch|confus)/i.test(part));
+    if (sentence) return { kind, sentence: sentence.slice(0, 280) };
+  }
+  return null;
 }

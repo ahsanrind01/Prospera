@@ -1,4 +1,7 @@
 import type { LeadRecord, LeadStatus } from '../types';
+import { serviceOf, SERVICES, servicesOf } from '../../lib/leadEngine/services';
+import { SIGNALS } from '../../lib/signals/signalList';
+import { findTrade } from '../../lib/leadEngine/trades';
 import { newsOf } from './leadFacts';
 
 /** What the board shows: the columns, the filters and the text search. No React, so it can be tested. */
@@ -83,6 +86,20 @@ export function inStage(status: LeadStatus, stage: string): boolean {
   return !statuses || statuses.includes(status);
 }
 
+/** Also in the address bar and in the saved view. */
+export const NO_SERVICE = 'none';
+export const SERVICE_FILTERS: Array<{ value: string; label: string }> = [
+  { value: 'all', label: 'All services' },
+  ...SERVICES.map((service) => ({ value: service.id as string, label: service.short })),
+  { value: NO_SERVICE, label: 'No service found yet' },
+];
+/** The problems that the app can find, and the signs that the business runs software of its own. */
+export const CLUE_FILTERS: Array<{ value: string; label: string }> = [
+  { value: 'all', label: 'Any' },
+  ...Object.entries(SIGNALS).filter(([type, info]) => info.kind === 'pain' || type === 'own_software').map(([value, info]) => ({ value, label: info.label })),
+];
+export const tradeOf = (lead: LeadRecord): string | null => (findTrade(lead.raw.category) || findTrade(lead.raw.requestedCategory))?.name || null;
+
 export const isLeadSuppressed = (lead: LeadRecord) =>
   Boolean(lead.contactStrategy?.suppressionState?.isSuppressed || (lead.raw as { suppressionState?: { isSuppressed?: boolean } })?.suppressionState?.isSuppressed);
 
@@ -91,6 +108,11 @@ export interface BoardFilters {
   text: string;
   stage: string;
   interest: string;
+  service: string;
+  /** Also show leads for which the service is only the second choice. */
+  alsoFits: boolean;
+  clue: string;
+  trade: string;
   website: string;
   contact: string;
   evidence: string;
@@ -101,10 +123,10 @@ export interface BoardFilters {
 }
 
 export const DEFAULT_FILTERS: BoardFilters = {
-  runId: 'all', text: '', stage: 'all', interest: 'all', website: 'all', contact: 'all', evidence: 'all', address: 'all', age: 'all', allowed: 'all', newsOnly: false,
+  runId: 'all', text: '', stage: 'all', interest: 'all', service: 'all', alsoFits: false, clue: 'all', trade: 'all', website: 'all', contact: 'all', evidence: 'all', address: 'all', age: 'all', allowed: 'all', newsOnly: false,
 };
 /** These stand behind "More filters". */
-export const ADVANCED_FILTERS: Array<keyof BoardFilters> = ['website', 'contact', 'evidence', 'address', 'age', 'allowed', 'newsOnly'];
+export const ADVANCED_FILTERS: Array<keyof BoardFilters> = ['clue', 'trade', 'website', 'contact', 'evidence', 'address', 'age', 'allowed', 'newsOnly'];
 
 /** Facts older than this are old. */
 const OLD_FACTS_MS = 30 * 86_400_000;
@@ -123,6 +145,12 @@ function matchesText(lead: LeadRecord, text: string): boolean {
   return words.some((word) => word?.toLowerCase().includes(query)) || (isNumber && digits(raw.phone || '').includes(digits(query)));
 }
 
+function offers(lead: LeadRecord, { service, alsoFits }: BoardFilters): boolean {
+  if (service === 'all') return true;
+  const main = serviceOf(lead) || NO_SERVICE;
+  return main === service || (alsoFits && servicesOf(lead).some((match) => match.id === service));
+}
+
 export function filterLeads(leads: LeadRecord[], filters: BoardFilters, now = Date.now()): LeadRecord[] {
   const is = (wanted: string, value: string | null | undefined) => wanted === 'all' || wanted === value;
   return leads.filter((lead) => {
@@ -131,6 +159,9 @@ export function filterLeads(leads: LeadRecord[], filters: BoardFilters, now = Da
     return is(filters.runId, lead.runId)
       && inStage(lead.status, filters.stage)
       && is(filters.interest, lead.disposition?.toLowerCase())
+      && offers(lead, filters)
+      && (filters.clue === 'all' || Boolean(lead.signalHarvest?.signals.some((signal) => signal.type === filters.clue)))
+      && is(filters.trade, tradeOf(lead))
       && is(filters.website, lead.enrichment?.websiteQuality)
       && is(filters.contact, lead.contactabilityGrade || 'C0')
       && is(filters.evidence, lead.scoring?.evidenceTier)

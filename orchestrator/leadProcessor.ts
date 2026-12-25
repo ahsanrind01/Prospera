@@ -19,7 +19,7 @@ import { checkSuppression } from '../server/services/outreach/suppressionAndOutc
 import { buildDemoAgent } from '../server/services/proof/demoAgentBuilder';
 import { renderProofAsset } from '../server/services/proof/proofAssetRenderer';
 import type {
-  AgentRole, ContactStrategyOutput, DraftingOutput, EnrichmentOutput, LeadRecord, LeadStatus, ManualOutreachAsset, RawLeadData, SignalHarvestOutput, TraceEvent,
+  AgentRole, ContactStrategyOutput, DraftingOutput, EnrichmentOutput, LeadRecord, LeadStatus, ManualOutreachAsset, RawLeadData, ServiceId, SignalHarvestOutput, TraceEvent,
 } from '../src/types';
 import { emitTrace } from './telemetryEvents';
 
@@ -40,6 +40,8 @@ export interface ProcessContext {
   minScore?: number;
   /** The user decided to go on with this lead. */
   goOn?: boolean;
+  /** The facts are known and stay: only the decision and the texts are made again. */
+  keepFacts?: boolean;
   /** Throws when the run was cancelled or another worker took it over. */
   ensureActive?: () => Promise<void>;
 }
@@ -85,12 +87,13 @@ function leadLog(runId: string, leadId: string, leadName: string) {
 }
 
 type Log = ReturnType<typeof leadLog>;
+type Save = (step: 'enriched' | 'scored', fields: Partial<LeadRecord>) => Promise<unknown>;
 
 /**
  * From the website to the decision. `save` says where the facts go, because a
  * lead that waits for the user keeps its place while it is checked again.
  */
-async function research(raw: RawLeadData, context: ProcessContext, leadId: string, say: Log['say'], save: (step: 'enriched' | 'scored', fields: Partial<LeadRecord>) => Promise<unknown>, existing?: LeadRecord) {
+async function research(raw: RawLeadData, context: ProcessContext, leadId: string, say: Log['say'], save: Save, existing?: LeadRecord) {
   const { runId, ensureActive = async () => {} } = context;
   const enrichment = await withAgentTelemetry('enrichment', { runId, leadId }, () =>
     runEnrichmentAgent(raw, (message, data) => say('enrichment', 'info', message, data)));
@@ -122,14 +125,18 @@ async function research(raw: RawLeadData, context: ProcessContext, leadId: strin
   enrichment.truthClaimIds = claims.map((claim) => claim.id);
   await db.appendTruthClaims(claims);
   await db.saveLeadSignals(leadId, runId, DEFAULT_MODE, harvest);
+  await saveDecision(raw, { enrichment, harvest, decision }, say, save);
+  await ensureActive();
+  return { enrichment, harvest, decision };
+}
+
+async function saveDecision(raw: RawLeadData, { enrichment, harvest, decision }: { enrichment: EnrichmentOutput; harvest: SignalHarvestOutput; decision: LeadDecision }, say: Log['say'], save: Save) {
   await save('scored', {
     raw, enrichment, signalHarvest: harvest, moneyScore: harvest.moneyScore, painScore: harvest.painScore,
     decisionSummary: buildDecisionSummary(decision, raw, harvest), ...decisionFields(decision),
   });
-  say('scoring', 'completed', `"${raw.name}": ${decision.score} of 100, ${decision.disposition}. ${decision.reason}`,
-    { score: decision.score, breakdown: decision.breakdown, adjustments: decision.adjustments, nextStep: decision.nextStep });
-  await ensureActive();
-  return { enrichment, harvest, decision };
+  say('scoring', 'completed', `"${raw.name}": ${decision.score} of 100, ${decision.disposition}. Offer: ${decision.service?.short || 'not clear yet'}. ${decision.reason}`,
+    { score: decision.score, service: decision.service?.id || null, breakdown: decision.breakdown, adjustments: decision.adjustments, nextStep: decision.nextStep });
 }
 
 export async function processLead(raw: RawLeadData, context: ProcessContext, existing?: LeadRecord): Promise<LeadResult> {
@@ -161,7 +168,14 @@ export async function processLead(raw: RawLeadData, context: ProcessContext, exi
     }
     await move('enriching', { raw, possibleDuplicateUnresolved: Boolean(raw.possibleDuplicateUnresolved) });
     if (stop) return await finishLead({ id: leadId, runId, raw }, null, context, stop);
-    const { enrichment, harvest, decision } = await research(raw, context, leadId, say, move, existing);
+    const known = context.keepFacts && existing?.enrichment && existing.signalHarvest
+      ? { enrichment: existing.enrichment, harvest: existing.signalHarvest, decision: decideLead({ raw, enrichment: existing.enrichment, harvest: existing.signalHarvest, goOn: context.goOn }) }
+      : null;
+    if (known) {
+      await move('enriched');
+      await saveDecision(raw, known, say, move);
+    }
+    const { enrichment, harvest, decision } = known || await research(raw, context, leadId, say, move, existing);
     return await finishLead({ id: leadId, runId, raw, enrichment, harvest }, decision, context);
   } catch (error: any) {
     if (context.ensureActive && await db.isRunCancelled(runId)) throw error;
@@ -187,6 +201,16 @@ export async function continueLead(lead: LeadRecord): Promise<LeadResult> {
   raw.verificationStatus = 'operator_verified';
   raw.verificationReasons = [];
   return processLead(raw, { runId: lead.runId, goOn: true }, lead);
+}
+
+/**
+ * The user chose what to offer this business, or leaves it to the app again
+ * (null). The facts stay as they are; the decision, the email and the words
+ * for a call are made again for that service.
+ */
+export async function offerService(lead: LeadRecord, service: ServiceId | null): Promise<LeadResult> {
+  const raw = { ...structuredClone(lead.raw), pickedService: service };
+  return processLead(raw, { runId: lead.runId, goOn: Boolean(service) || READY.includes(lead.status), keepFacts: true }, lead);
 }
 
 /**
@@ -306,7 +330,7 @@ export async function finishLead(lead: ResearchedLead, decision: LeadDecision | 
   // Only a hot lead is worth a page of its own, and only when other people can open it.
   const hot = decision.disposition === 'hot';
   const site = publicBaseUrl();
-  const proofUrl = hot && site && decision.topProblem ? await proofLink(lead.id, site) : null;
+  const proofUrl = hot && site && decision.topProblem ? await proofLink(lead.id, site, decision.service?.id === 'assistant') : null;
   const caseStudy = (await getSnippetForCategory(raw.category || '', raw.city || '').catch(() => null))?.metricSentence;
   const draft = await withAgentTelemetry('drafting', { runId: lead.runId, leadId: lead.id }, () => runDraftingAgent({
     raw, signals: harvest.signals, kind: hot ? 'sequence' : 'single', proofUrl, caseStudy,
@@ -321,10 +345,10 @@ export async function finishLead(lead: ResearchedLead, decision: LeadDecision | 
   return 'email_ready';
 }
 
-/** One page with what we found and a chat to try. The email also works without it. */
-async function proofLink(leadId: string, site: string): Promise<string | null> {
+/** One page with what we found, and a chat to try when that is what we offer. The email also works without it. */
+async function proofLink(leadId: string, site: string, withChat: boolean): Promise<string | null> {
   try {
-    const demo = await buildDemoAgent({ leadId }).catch(() => null);
+    const demo = withChat ? await buildDemoAgent({ leadId }).catch(() => null) : null;
     const page = await renderProofAsset({ leadId, demoUrl: demo && `${site}/demo/${demo.slug}` });
     return `${site}/proof/${page.slug}`;
   } catch (error: any) {

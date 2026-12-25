@@ -11,6 +11,7 @@ import { triggersToSignals } from './changeSignals';
 import { detectReviewSignals } from './reviewSignals';
 import { scoreSignals } from './signalClusters';
 import { painCauseOf } from './signalList';
+import { detectSoftwareSignals } from './softwareSignals';
 import { detectStructuralInquiryLoss } from './structuralInquiryLoss';
 import { detectAdsToWeakLanding, detectGoogleAds, detectWebsiteSignals } from './websiteSignals';
 
@@ -21,14 +22,14 @@ import { detectAdsToWeakLanding, detectGoogleAds, detectWebsiteSignals } from '.
  */
 
 const SOURCE_KIND: Record<string, LeadTruthSourceKind> = {
-  local_html: 'website', psi_api: 'website', places_api: 'directory', apify_maps: 'directory', google_search: 'search', operator: 'operator',
+  local_html: 'website', psi_api: 'website', places_api: 'directory', apify_maps: 'directory', google_search: 'search', app_store: 'directory', operator: 'operator',
 };
 
 /** Each signal is stored as a claim with its source, so that every sentence about a lead can be checked. */
 function claimFor(leadId: string, signal: HarvestedSignal): LeadTruthClaim {
   const cause = painCauseOf(signal.type);
   const domain: LeadTruthDomain = signal.source === 'local_html' && signal.kind === 'money' ? 'technology'
-    : signal.kind === 'pain' && cause !== 'unresponsive' && cause !== 'reputation_decline' ? 'website'
+    : signal.kind === 'pain' && cause !== 'unresponsive' && cause !== 'reputation_decline' && cause !== 'manual_work' && cause !== 'wants_app' ? 'website'
       : signal.kind === 'pain' ? 'business' : 'commercial';
   return makeTruthClaim({
     leadId, domain,

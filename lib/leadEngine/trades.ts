@@ -20,6 +20,8 @@ export interface Trade {
   demand: Demand;
   /** Owners in these trades get sales emails every day, so they come last. Not a ban. */
   crowded?: boolean;
+  /** The same people come back every week or month: members, students, patients of a course. */
+  regulars?: boolean;
 }
 
 const words = (list: string) => new RegExp(`\\b(?:${list})\\b`, 'i');
@@ -88,7 +90,7 @@ export const TRADE_GROUPS: ReadonlyArray<[string, readonly Trade[]]> = [
     { name: 'Salon', ukName: 'Hairdresser', match: words('.*salon.*|hairdressers?|hair (?:stylist|extension|replacement).*|beauticians?|nail .*|eyelash.*|eyebrow.*|waxing.*|tanning.*'), jobValue: 'low', demand: 'appointment' },
     { name: 'Tattoo studio', match: words('tattoo.*|piercing.*'), jobValue: 'medium', demand: 'appointment' },
     { name: 'Spa or massage', match: words('(?:day |health |massage )?spas?(?: and.*)?|massage.*|sauna.*|wellness.*'), jobValue: 'low', demand: 'appointment' },
-    { name: 'Gym or studio', match: words('gyms?.*|fitness.*|personal trainer.*|yoga.*|pilates.*|martial arts.*|boxing.*|dance (?:school|studio|class).*'), jobValue: 'medium', demand: 'evening' },
+    { name: 'Gym or studio', match: words('gyms?.*|fitness.*|personal trainer.*|yoga.*|pilates.*|martial arts.*|boxing.*|dance (?:school|studio|class).*'), jobValue: 'medium', demand: 'evening', regulars: true },
   ]],
   ['Events', [
     { name: 'Event venue', match: words('.*venues?|banquet.*|wedding (?:hall|chapel|service).*|event (?:venue|hall|planner|management).*|function room.*'), jobValue: 'very_high', demand: 'evening' },
@@ -107,8 +109,11 @@ export const TRADE_GROUPS: ReadonlyArray<[string, readonly Trade[]]> = [
     { name: 'Travel agency', match: words('travel agen.*|tour (?:operator|agency).*|visa .*'), jobValue: 'high', demand: 'evening' },
   ]],
   ['Children and learning', [
-    { name: 'Childcare', ukName: 'Nursery', match: words('(?:child ?care|day ?care|pre-?school|nursery school|nursery|children.s nursery|kindergarten).*'), jobValue: 'high', demand: 'planned' },
-    { name: 'Tutor', match: words('tutor(?:s|ing)?.*|tuition.*|learning cent(?:er|re).*|music (?:school|instructor|lesson).*|swimming (?:school|instructor|lesson).*'), jobValue: 'medium', demand: 'evening' },
+    { name: 'Childcare', ukName: 'Nursery', match: words('(?:child ?care|day ?care|pre-?school|nursery school|nursery|children.s nursery|kindergarten).*'), jobValue: 'high', demand: 'planned', regulars: true },
+    { name: 'Language school', match: words('language school.*|(?:english|esl|spanish|french|arabic|chinese) (?:language )?(?:school|course|class|academy|instructor).*|language (?:cent(?:er|re)|course|class).*'), jobValue: 'high', demand: 'planned', regulars: true },
+    { name: 'Training center', ukName: 'Training centre', match: words('(?:training|vocational|technical|computer|trade|beauty|driver training|test preparation|exam preparation|continuing education|adult education) (?:cent(?:er|re)|school|provider|institute|academy).*|test prep.*|educational (?:institution|consultant).*|.*academy|private (?:school|college).*'), jobValue: 'high', demand: 'planned', regulars: true },
+    { name: 'Music or swimming school', match: words('music (?:school|instructor|lesson).*|(?:piano|guitar|violin|drum|singing) (?:school|instructor|lesson|teacher).*|swimming (?:school|instructor|lesson).*|art (?:school|class).*|drama school.*'), jobValue: 'medium', demand: 'evening', regulars: true },
+    { name: 'Tutor', match: words('tutor(?:s|ing)?.*|tuition.*|learning cent(?:er|re).*'), jobValue: 'medium', demand: 'evening', regulars: true },
   ]],
   ['Food and stays', [
     { name: 'Restaurant or bar', match: words('.*restaurant.*|bars?(?: .*)?|pubs?|gastropub|bistro|diner|cafe|coffee.*|baker(?:y|ies)|pizz.*|take-?(?:away|out).*|grill|nightclub|lounge'), jobValue: 'low', demand: 'evening' },

@@ -23,8 +23,9 @@ export const SIGNALS = {
   ecommerce_platform: { kind: 'money', label: 'Sells online' },
   hiring_signal: { kind: 'money', label: 'Is hiring' },
   high_review_volume: { kind: 'money', label: 'Has many customers' },
+  own_software: { kind: 'money', label: 'Has its own app or customer login' },
 
-  // Pain: customers who want to buy do not get through.
+  // Pain: something that one of our services solves. First: customers who want to buy do not get through.
   customer_reported_unreachable: { kind: 'pain', label: 'Customers say nobody answers', cause: 'unresponsive' },
   emergency_promise_closed_hours: { kind: 'pain', label: 'Promises 24/7 help but closes', cause: 'unresponsive' },
   closed_evenings_evening_demand: { kind: 'pain', label: 'Closed when customers call', cause: 'unresponsive' },
@@ -38,6 +39,23 @@ export const SIGNALS = {
   phone_only_no_digital_capture: { kind: 'pain', label: 'Phone is the only way in', cause: 'no_digital_capture' },
   no_booking_capability: { kind: 'pain', label: 'No online booking', cause: 'no_digital_capture' },
   no_website_or_dead: { kind: 'pain', label: 'No working website', cause: 'no_digital_capture' },
+  booking_complaint: { kind: 'pain', label: 'Customers say booking is hard', cause: 'no_digital_capture' },
+  // The website itself.
+  no_secure_connection: { kind: 'pain', label: 'Website is not secure', cause: 'weak_website' },
+  website_complaint: { kind: 'pain', label: 'Customers complain about the website', cause: 'weak_website' },
+  website_not_maintained: { kind: 'pain', label: 'Nobody looks after the website', cause: 'neglected' },
+  // Work that is done by hand.
+  manual_paperwork: { kind: 'pain', label: 'Works with paper forms or Google Forms', cause: 'manual_work' },
+  office_mistakes: { kind: 'pain', label: 'Customers say the office makes mistakes', cause: 'manual_work' },
+  hiring_office_staff: { kind: 'pain', label: 'Looks for office staff', cause: 'manual_work' },
+  // Apps.
+  customers_ask_for_app: { kind: 'pain', label: 'Customers ask for an app', cause: 'wants_app' },
+  regulars_without_app: { kind: 'pain', label: 'Many regular customers, no app', cause: 'wants_app' },
+  app_faults: { kind: 'pain', label: 'Users say the app has faults', cause: 'app_trouble' },
+  app_low_rating: { kind: 'pain', label: 'Their app has a low rating', cause: 'app_trouble' },
+  app_hard_to_use: { kind: 'pain', label: 'Users say the app is hard to use', cause: 'app_trouble' },
+  app_not_updated: { kind: 'pain', label: 'Their app is not updated any more', cause: 'neglected' },
+  // Something is wrong, but not what we could do about it.
   directional_review_pain: { kind: 'pain', label: 'Some complaints in reviews', cause: 'reputation_decline' },
   rating_below_threshold: { kind: 'pain', label: 'Low star rating', cause: 'reputation_decline' },
 

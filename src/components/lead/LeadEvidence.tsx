@@ -16,14 +16,14 @@ const Origin: React.FC<{ name: string; url?: string | null; seen?: string | null
 // ---- Signals ------------------------------------------------------------------------
 
 const GROUPS: Array<{ kind: HarvestedSignal['kind']; title: string; score: 'painScore' | 'moneyScore' | 'changeScore' | null }> = [
-  { kind: 'pain', title: 'Problems that lose customers', score: 'painScore' },
+  { kind: 'pain', title: 'Problems that you could solve', score: 'painScore' },
   { kind: 'money', title: 'Signs that they can pay', score: 'moneyScore' },
   { kind: 'change', title: 'New since an earlier check', score: 'changeScore' },
   { kind: 'engagement', title: 'What they did with your page', score: null },
 ];
 /** We opened these addresses ourselves. */
 const TESTED = new Set(['inquiry_form_broken', 'booking_path_broken']);
-const HINTS = new Set(['directional_review_pain', 'form_capture_at_risk']);
+const HINTS = new Set(['directional_review_pain', 'form_capture_at_risk', 'regulars_without_app', 'hiring_office_staff']);
 
 const Signal: React.FC<{ signal: HarvestedSignal }> = ({ signal }) => {
   const value = (signal.value && typeof signal.value === 'object' ? signal.value : {}) as Record<string, unknown>;

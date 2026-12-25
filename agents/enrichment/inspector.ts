@@ -1,7 +1,7 @@
 import { EnrichmentFeatureDetections } from '../../src/types';
 import { logger } from '../../lib/core/logger';
 import { HeadlessBrowserResult, ScrapedSignals } from './types';
-import { fetchPublicPage, fetchWithHeadlessBrowser, PublicPage, robotsAllowed, shouldRenderWithHeadlessBrowser } from './crawler';
+import { fetchPublicPage, fetchWithHeadlessBrowser, PublicPage, robotsAllowed, securityOf, shouldRenderWithHeadlessBrowser } from './crawler';
 import { parseFeaturesAndSignals } from './featureParser';
 import { pageOwner } from './lib/websiteUrl';
 
@@ -95,7 +95,7 @@ export async function inspectWebsiteUncached(
     return unreadSite({
       websiteExistenceStatus: 'inaccessible',
       unreadReason: plain.status >= 500 ? 'server_error' : 'gone',
-      sslStatus: plain.url.startsWith('https:') ? 'https' : 'http_only',
+      sslStatus: plain.url.startsWith('https:') ? 'https' : 'unknown',
       statusCode: plain.status,
       rawTextSample: `The website answers with error ${plain.status}.`,
     });
@@ -117,13 +117,17 @@ export async function inspectWebsiteUncached(
   const renderedIsComplete = Boolean(rendered?.html && !isDeadStatus(rendered.status) && !shouldRenderWithHeadlessBrowser(rendered.html, 200));
   logger.debug({ address, plainStatus: plain?.status, plainError, plainIsComplete, renderedIsComplete }, '[Inspector] Website read');
 
-  const read = (html: string, url: string, complete: boolean) => parseFeaturesAndSignals(
-    html, url, url.startsWith('https:'), pageOwner(url) === 'free_builder', LEGACY_HOSTING.test(url), 200, !complete,
-    {
-      performanceTiming: rendered?.performanceTiming || (plain ? { responseMs: plain.responseMs, domContentLoadedMs: plain.responseMs, totalMs: plain.responseMs } : undefined),
-      requestedUrls: rendered?.requestedUrls,
-    }
-  );
+  const read = async (html: string, url: string, complete: boolean): Promise<ScrapedSignals> => {
+    const security = await securityOf(url);
+    const site = await parseFeaturesAndSignals(
+      html, url, security !== 'http_only', pageOwner(url) === 'free_builder', LEGACY_HOSTING.test(url), 200, !complete,
+      {
+        performanceTiming: rendered?.performanceTiming || (plain ? { responseMs: plain.responseMs, domContentLoadedMs: plain.responseMs, totalMs: plain.responseMs } : undefined),
+        requestedUrls: rendered?.requestedUrls,
+      }
+    );
+    return security === 'unknown' ? { ...site, sslStatus: 'unknown' } : site;
+  };
   if (renderedIsComplete) return read(rendered!.html, rendered!.finalUrl, true);
   if (plainIsComplete) return read(plain!.html, plain!.url, true);
   if (rendered?.html && !isDeadStatus(rendered.status)) return read(rendered.html, rendered.finalUrl, false);
@@ -133,7 +137,7 @@ export async function inspectWebsiteUncached(
     return unreadSite({
       websiteExistenceStatus: 'js_rendered_uncertain',
       unreadReason: 'blocked',
-      sslStatus: plain.url.startsWith('https:') ? 'https' : 'http_only',
+      sslStatus: plain.url.startsWith('https:') ? 'https' : 'unknown',
       statusCode: plain.status,
       rawTextSample: `The website turned the automatic check away (status ${plain.status}). Check it by hand.`,
     });

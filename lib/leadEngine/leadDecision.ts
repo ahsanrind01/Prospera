@@ -5,8 +5,9 @@ import type {
 import { effectivePainWeight } from '../signals/signalClusters';
 import { signalLabel } from '../signals/signalList';
 import { buildContactRoutes, contactGrade } from './contactRoutes';
-import { DEMAND_SIGNALS, INQUIRY_LOSS_SIGNALS } from './leadGenModes';
+import { DEMAND_SIGNALS } from './leadGenModes';
 import { permissionNeeded } from './permission';
+import { matchServices, serviceById, type Service } from './services';
 import { findTrade, type JobValue } from './trades';
 
 /**
@@ -14,8 +15,8 @@ import { findTrade, type JobValue } from './trades';
  * reads only collected facts: no AI, no network, so the same facts always give
  * the same answer.
  *
- * A good lead has three pieces: a problem that loses customers, proof of
- * demand, and an email address. All three, clearly: hot. One missing: warm,
+ * A good lead has three pieces: a problem that one of our services solves,
+ * proof of demand, and an email address. All three, clearly: hot. One missing: warm,
  * which still gets one short email or one call. Two missing: kept for later.
  * Only a hard fact rejects a business; a missing fact never does.
  */
@@ -40,6 +41,8 @@ export interface LeadDecision {
   commercialFit: number;
   painEvidence: number;
   evidenceConfidence: number;
+  /** What we would offer. Null: no clue shows what this business needs. */
+  service: Service | null;
   topProblem: HarvestedSignal | null;
   topDemand: HarvestedSignal | null;
   /** An address could still lift this lead over the minimum, so looking for one is worth a free credit. */
@@ -129,8 +132,10 @@ export function decideLead(input: {
   const reach = canEmail || !['C1', 'C2', 'C3'].includes(grade) ? REACH[grade] : { points: REACH.C5.points, words: emailBlockedBy! };
   const trade = findTrade(raw.category) || findTrade(raw.requestedCategory);
 
-  const doors = strongest(signals, INQUIRY_LOSS_SIGNALS);
-  const problem = doors && effectivePainWeight(doors) >= PROBLEM_CLUE ? doors : null;
+  const match = matchServices(signals, raw)[0];
+  const service = serviceById(match?.id);
+  const clue = match?.clues.find((signal) => signal.kind === 'pain') || null;
+  const problem = clue && effectivePainWeight(clue) >= PROBLEM_CLUE ? clue : null;
   const demand = strongest(signals, DEMAND_SIGNALS);
   const interest = signals.filter((signal) => signal.type.startsWith('demo_')).sort((a, b) => b.weight - a.weight)[0] || null;
   const clearProblem = Boolean(problem) && harvest.painScore >= CLEAR_PROBLEM;
@@ -157,7 +162,7 @@ export function decideLead(input: {
   const demandSignals = signals.filter((signal) => signal.kind === 'money');
   const breakdown: ScoringBreakdown = {
     inquiryLoss: part(share(harvest.painScore, MAX.inquiryLoss), MAX.inquiryLoss,
-      problem ? `${label(problem)}.` : 'We found no problem that loses customers.', signals.filter((signal) => signal.kind === 'pain')),
+      problem ? `${label(problem)}.` : clue ? `${label(clue)}. That is only a hint.` : 'We found no problem that you could solve.', signals.filter((signal) => signal.kind === 'pain')),
     customerValue: part(share(harvest.moneyScore, MAX.demand) + JOB_POINTS[jobValue] + (urgent ? URGENT_POINTS : 0), MAX.demand + MAX.trade,
       `${demand ? `${label(demand)}.` : 'We found no sign of many customers.'} Size of one job in this trade, our estimate: ${JOB_SIZE[jobValue]}.${urgent ? ' Customers of this trade need help at once.' : ''}`, demandSignals),
     emailReach: part(reach.points, MAX.emailReach, reach.words),
@@ -168,7 +173,7 @@ export function decideLead(input: {
   const adjustments = [
     interest && { reason: label(interest), points: interest.type === 'demo_viewed' ? 10 : 20 },
     change && (harvest.changeScore || 0) >= 20 && { reason: `New since the last check: ${lower(label(change))}`, points: 5 },
-    textBack && problem?.type !== 'customer_reported_unreachable' && { reason: `Already uses a text-back tool (${textBack.name})`, points: -15 },
+    textBack && (!service || service.id === 'assistant') && problem?.type !== 'customer_reported_unreachable' && { reason: `Already uses a text-back tool (${textBack.name})`, points: -15 },
     ['franchise', 'centralized'].includes(raw.procurementModel || '') && { reason: 'Part of a chain, so the local office may not decide', points: -10 },
     trade?.crowded && { reason: 'Owners in this trade get sales emails every day', points: -5 },
   ].filter((item): item is { reason: string; points: number } => Boolean(item));
@@ -180,8 +185,8 @@ export function decideLead(input: {
   const factsAge = Math.floor((now.getTime() - Date.parse(harvest.harvestedAt)) / DAY);
   const closedForNow = raw.businessStatus === 'CLOSED_TEMPORARILY' || raw.operatingStatus === 'temporarily_closed';
   const pieces = [problem, demand, canEmail].filter(Boolean).length;
-  /** Somebody asked for it: the business tried the demo, or the user wants this lead. */
-  const wanted = Boolean(interest) || goOn;
+  /** Somebody asked for it: the business tried the demo, or the user wants this lead or chose what to offer it. */
+  const wanted = Boolean(interest) || goOn || Boolean(raw.pickedService);
   const later = (reason: string, days: number) => ({ disposition: 'nurture', nextStep: 'wait', reason, recheckAfter: inDays(days) }) as const;
   const outcome = ((): Pick<LeadDecision, 'disposition' | 'nextStep' | 'reason' | 'recheckAfter'> => {
     if (stop) return { disposition: 'reject', nextStep: 'stop', reason: stop, recheckAfter: null };
@@ -189,7 +194,7 @@ export function decideLead(input: {
     if (!wanted && factsAge > MAX_AGE_DAYS) return later(`The facts are ${factsAge} days old, so the business must be checked again first.`, 0);
     if (!wanted && pieces < 2) {
       if (enrichment.unreadReason && enrichment.unreadReason !== 'gone') return later('We could not open the website, so we know too little. We try again soon.', 14);
-      const missing = [!problem && 'no problem that loses customers', !demand && 'no sign of many customers', !canEmail && (reach === REACH[grade] ? 'no email address' : 'no address that we may write to')].filter(Boolean).join(' and ');
+      const missing = [!problem && 'no clear problem that you could solve', !demand && 'no sign of many customers', !canEmail && (reach === REACH[grade] ? 'no email address' : 'no address that we may write to')].filter(Boolean).join(' and ');
       const found = problem ? `${label(problem)}, but we found` : demand ? `${label(demand)}, but we found` : 'We found';
       return later(`${found} ${missing}.`, 60);
     }
@@ -199,9 +204,9 @@ export function decideLead(input: {
     const nextStep = canEmail ? 'write_email' : 'contact_by_hand';
     if (interest) return { disposition: 'hot', nextStep, reason: `${label(interest)}. Answer them personally, today if you can.`, recheckAfter: null };
     if (clearProblem && clearDemand && canEmail) return { disposition: 'hot', nextStep, reason: `${label(problem!)}. ${label(demand!)}. ${reach.words}`, recheckAfter: null };
-    if (pieces < 2) return { disposition: 'warm', nextStep, reason: `You decided to go on with this lead.${problem || demand ? ` ${label((problem || demand)!)}.` : ''} ${reach.words}`, recheckAfter: null };
+    if (pieces < 2 || (raw.pickedService && !problem)) return { disposition: 'warm', nextStep, reason: `${raw.pickedService ? `You chose to offer ${service!.short}` : 'You decided to go on with this lead'}.${problem || demand ? ` ${label((problem || demand)!)}.` : ''} ${reach.words}`, recheckAfter: null };
     const reason = !canEmail ? `${label(problem!)}. ${label(demand!)}. But ${lower(reach.words)} ${routes.some((route) => route.type === 'contact_form') ? 'Use their contact form or call them.' : 'Call them.'}`
-      : !problem ? `${label(demand!)}, but we found no problem that loses customers. Ask one short question first.`
+      : !problem ? `${label(demand!)}, but we found ${clue ? `only a hint of a problem: ${lower(label(clue))}` : 'no problem that you could solve'}. Ask one short question first.`
         : !demand ? `${label(problem)}, but we found no sign of many customers. One short email is enough.`
           : `${label(problem)}. ${label(demand)}. One of these signs is weak, so one short email is enough.`;
     return { disposition: 'warm', nextStep, reason, recheckAfter: null };
@@ -217,8 +222,8 @@ export function decideLead(input: {
     identityConfidence: stop ? 10 : question ? question.confidence : 80 + (raw.placeId || raw.googleMapsUrl ? 10 : 0) + (raw.website ? 5 : 0) + (raw.phone ? 5 : 0),
     commercialFit: Math.round((customerValue.score / customerValue.max) * 100),
     painEvidence: harvest.painScore,
-    topProblem: problem, topDemand: demand,
-    worthFindingEmail: !stop && !closedForNow && !question && !emailBlockedBy && (goOn || (Boolean(problem || demand) && score - reach.points + REACH.C1.points >= minScore)),
+    service, topProblem: problem, topDemand: demand,
+    worthFindingEmail: !stop && !closedForNow && !question && !emailBlockedBy && (goOn || Boolean(raw.pickedService) || (Boolean(problem || demand) && score - reach.points + REACH.C1.points >= minScore)),
   };
 }
 

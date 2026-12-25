@@ -36,6 +36,7 @@ import { testDatabaseSchema } from './databaseSchema.test';
 import { testProsperaFixes } from './prosperaFixes.test';
 import { testLeadFacts } from './leadFacts.test';
 import { testBoardFilters } from './boardFilters.test';
+import { testServiceMatch } from './serviceMatch.test';
 import { testLeadDecision } from './leadDecision.test';
 import { testResearch } from './research.test';
 import { testOutreachWriter } from './outreachWriter.test';
@@ -86,6 +87,7 @@ async function runAllTests() {
     { name: 'Trades And Job Values', fn: testTrades },
     { name: 'One Checked Address Per Lead', fn: testContactResearch },
     { name: 'Deciding A Lead From Facts', fn: testLeadDecision },
+    { name: 'Every Clue Leads To The Right Service', fn: testServiceMatch },
     { name: 'Facts, Company Register And One Search Per Lead', fn: testResearch },
     { name: 'Writing The Emails', fn: testOutreachWriter },
     { name: 'Rules For Contacting', fn: testOutreachRules },

@@ -26,7 +26,8 @@ import { businessKeys } from '../../agents/finder/businessKeys';
 import { bestLeadsFirst } from '../../lib/leadEngine/leadOrder';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { LeadCard, leadScore } from './LeadCard';
-import { ADVANCED_FILTERS, DEFAULT_FILTERS, filterLeads, isLeadSuppressed, STAGE_COLUMNS, STAGE_FILTERS, type BoardFilters, type StageColumn } from '../lib/boardFilters';
+import { ADVANCED_FILTERS, CLUE_FILTERS, DEFAULT_FILTERS, filterLeads, isLeadSuppressed, NO_SERVICE, SERVICE_FILTERS, STAGE_COLUMNS, STAGE_FILTERS, tradeOf, type BoardFilters, type StageColumn } from '../lib/boardFilters';
+import { serviceById, serviceOf } from '../../lib/leadEngine/services';
 import { CONTACT_GRADE_OPTIONS, contactGrade, dispositionLabel, starRating, statusLabel, websiteLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 
@@ -102,6 +103,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         // An old link can name a stage that no longer exists.
         stage: STAGE_FILTERS.find((option) => option.value === (link.get('stage') || saved.stageFilter))?.value || 'all',
         interest: link.get('interest') || saved.interestFilter || 'all',
+        service: SERVICE_FILTERS.find((option) => option.value === (link.get('service') || saved.serviceFilter))?.value || 'all',
         website: link.get('quality') || saved.qualityFilter || 'all',
         runId: link.get('runId') || 'all',
       } as BoardFilters,
@@ -187,13 +189,14 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   // Keep the view in the address bar and in the browser
   useEffect(() => {
     localStorage.setItem('prospera_cockpit_view_state_v3', JSON.stringify({
-      viewMode, sortBy, searchQuery: filters.text, stageFilter: filters.stage, interestFilter: filters.interest, qualityFilter: filters.website,
+      viewMode, sortBy, searchQuery: filters.text, stageFilter: filters.stage, interestFilter: filters.interest, serviceFilter: filters.service, qualityFilter: filters.website,
     }));
     const params = new URLSearchParams();
     if (viewMode !== 'board') params.set('view', viewMode);
     if (filters.text) params.set('q', filters.text);
     if (filters.stage !== 'all') params.set('stage', filters.stage);
     if (filters.interest !== 'all') params.set('interest', filters.interest);
+    if (filters.service !== 'all') params.set('service', filters.service);
     if (filters.website !== 'all') params.set('quality', filters.website);
     if (sortBy !== 'score') params.set('sort', sortBy);
     // "All searches" is written too: without it the app opens the newest search.
@@ -213,6 +216,25 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       ? (b.scoring?.evidenceConfidence ?? 0) - (a.scoring?.evidenceConfidence ?? 0)
       : Date.parse(b.createdAt) - Date.parse(a.createdAt));
   }, [leads, filters, sortBy]);
+
+  /** How many leads stand in each service, with all the other filters on. */
+  const perService = useMemo(() => {
+    const counts = new Map<string, number>();
+    const others = filterLeads(leads, { ...filters, service: 'all' });
+    for (const lead of others) {
+      const service = serviceOf(lead) || NO_SERVICE;
+      counts.set(service, (counts.get(service) || 0) + 1);
+    }
+    return counts.set('all', others.length);
+  }, [leads, filters]);
+  /** Only what the leads of this list have, so no option leads to an empty board. */
+  const choices = useMemo(() => {
+    const clues = new Set(leads.flatMap((lead) => (lead.signalHarvest?.signals || []).map((signal) => String(signal.type))));
+    return {
+      clues: CLUE_FILTERS.filter(({ value }) => value === 'all' || value === filters.clue || clues.has(value)),
+      trades: [...new Set(leads.map(tradeOf).filter((trade): trade is string => Boolean(trade)))].sort(),
+    };
+  }, [leads, filters.clue]);
 
   // Inform parent of current filtered queue for modal next/prev navigation
   useEffect(() => {
@@ -408,6 +430,31 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         </p>
       )}
 
+      {/* What you can sell them: one place for each lead */}
+      <div role="group" aria-label="Filter by service" className="flex flex-wrap items-center gap-1.5 pb-3 text-[12.5px]">
+        {SERVICE_FILTERS.filter(({ value }) => value === 'all' || value === filters.service || perService.get(value)).map(({ value, label }) => {
+          const on = filters.service === value;
+          return (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={on}
+              onClick={() => setFilter({ service: value, alsoFits: value !== 'all' && value !== NO_SERVICE && filters.alsoFits })}
+              title={serviceById(value)?.name || (value === NO_SERVICE ? 'No clue shows yet what they need' : 'Leads for every service')}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 transition-colors cursor-pointer ${on ? 'border-[#5B7F63] bg-[#E9F0E9] font-medium text-[#3F5A45]' : 'border-[#E6E0D4] text-[#58524A] hover:bg-[#F4F1EA]'}`}
+            >
+              {label} <span className={on ? '' : 'text-[#736B60]'}>{perService.get(value) || 0}</span>
+            </button>
+          );
+        })}
+        {serviceById(filters.service) && (
+          <label className="flex items-center gap-1.5 px-1 text-[#58524A] cursor-pointer" title="Also show leads for which another service fits better">
+            <input type="checkbox" checked={filters.alsoFits} onChange={(e) => setFilter({ alsoFits: e.target.checked })} className="accent-[#5B7F63]" />
+            Also where it is the second choice
+          </label>
+        )}
+      </div>
+
       {/* Filter Chips Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 pb-4 mb-4 border-b border-[#F0EBE0] text-[12px]">
         <div className="flex flex-wrap items-center gap-2">
@@ -428,6 +475,15 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
           </button>
 
           {showAdvancedFilters && <>
+            <select aria-label="Filter by what we found" value={filters.clue} onChange={(e) => setFilter({ clue: e.target.value })} className={`${SELECT_CLASS} max-w-[260px]`}>
+              {choices.clues.map(({ value, label }) => <option key={value} value={value}>{value === 'all' ? 'Any problem found' : label}</option>)}
+            </select>
+
+            <select aria-label="Filter by trade" value={filters.trade} onChange={(e) => setFilter({ trade: e.target.value })} className={SELECT_CLASS}>
+              <option value="all">All trades</option>
+              {choices.trades.map((trade) => <option key={trade} value={trade}>{trade}</option>)}
+            </select>
+
             <select aria-label="Filter by website" value={filters.website} onChange={(e) => setFilter({ website: e.target.value })} className={SELECT_CLASS}>
               <option value="all">Any website</option>
               <option value="none">No working website</option>
@@ -817,6 +873,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                   <th className="py-2.5 px-3">Business</th>
                   <th className="py-2.5 px-3">Score</th>
                   <th className="py-2.5 px-3">Stage</th>
+                  <th className="py-2.5 px-3">Offer</th>
                   <th className="py-2.5 px-3">Problem to talk about</th>
                   <th className="py-2.5 px-3">Contact</th>
                   <th className="py-2.5 px-3">Google rating</th>
@@ -878,6 +935,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                         <div className="text-[12px] text-[#736B60]">{score === null ? 'No score yet' : dispositionLabel(lead.disposition)}</div>
                       </td>
                       <td className="py-3 px-3 text-[#2C2924]">{statusLabel(lead.status)}</td>
+                      <td className="py-3 px-3 whitespace-nowrap text-[#2C2924]">{serviceById(serviceOf(lead))?.short || 'Not clear yet'}</td>
                       <td className="py-3 px-3 text-[#58524A]">{lead.decisionSummary?.door || 'Not checked yet'}</td>
                       <td className="py-3 px-3" title={contact.detail}>
                         <span className={`whitespace-nowrap ${hasEmail ? 'font-medium text-[#4B6B53]' : 'text-[#2C2924]'}`}>{emailRoute(lead.raw, lead.enrichment) || lead.raw.phone || contact.label}</span>

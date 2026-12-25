@@ -28,11 +28,11 @@ interface ProofPage {
  */
 export function buildProofPage(lead: Pick<LeadRecord, 'raw' | 'signalHarvest'>): ProofPage | null {
   const signals = lead.signalHarvest?.signals || [];
-  const { points } = buildBrief(lead.raw, signals);
+  const { points, service } = buildBrief(lead.raw, signals);
   if (!points.length) return null;
   return {
     assetType: PAGE_TYPE[points[0].type] || 'annotated_site_audit',
-    headline: `How customers can reach ${lead.raw.name}`,
+    headline: service === 'assistant' ? `How customers can reach ${lead.raw.name}` : `What I noticed about ${lead.raw.name}`,
     facts: points.map(({ type, subject, fact }) => {
       const signal = signals.find((item) => item.type === type)!;
       return { label: subject.charAt(0).toUpperCase() + subject.slice(1), value: fact, derivedFrom: type, isEstimate: false, observedAt: signal.observedAt, sourceUrl: signal.sourceUrl };

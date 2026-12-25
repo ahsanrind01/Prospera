@@ -1,4 +1,4 @@
-import type { SiteTool, SiteToolKind } from '../../../src/types';
+import type { SiteTool, SiteToolKind, SoftwareClues } from '../../../src/types';
 import { FIRST_NAMES } from '../../../lib/leadEngine/firstNames';
 
 /**
@@ -272,6 +272,65 @@ export function promisesEmergencyService(text: string): boolean {
 /** The site itself says that the business is looking for staff. */
 export function isHiring(text: string): boolean {
   return /\bwe(?:['’]| a)re (?:currently |always |now )?(?:hiring|recruiting)\b|\bnow hiring\b|\bjoin our team\b|\b(?:open positions|job openings|current (?:vacancies|openings))\b/i.test(text);
+}
+
+// ---- Work by hand, and the software of the business -------------------------------
+
+/** A form that a customer fills in to join, book or order. */
+const PAPER_FORM = /\b(?:registration|enrol(?:l)?ment|admissions?|intake|consent|booking|order|membership|referral|permission|sign-?up|request|medical history|health history|new (?:patient|client|student|customer|member)|patient|client|student|rental)\b[\w '&-]*\b(?:forms?|application|packet|paperwork|questionnaire|agreement)\b|\bwaivers?\b/i;
+/** Not something that a customer fills in for the business. */
+const OTHER_PAPER = /\b(?:employment|employee|job|career|volunteer|tax|w-?9|privacy|hipaa|notice|polic(?:y|ies)|sample|brochure|instructions?)\b/i;
+const FORM_BACK = /\b(?:e-?mail|fax|mail|bring|return|drop off|send)\b[^.!?\n]{0,40}\b(?:completed|filled[- ]?(?:in|out)|signed|printed)\b[^.!?\n]{0,25}\b(?:forms?|paperwork|application|packet)\b|\b(?:download|print)\b[^.!?\n]{0,40}\b(?:forms?|paperwork|application|packet)\b[^.!?\n]{0,60}\b(?:bring|e-?mail|fax|return|drop)\b[^.!?\n]{0,30}/i;
+const OFFICE_JOB = /\b(?:hiring|recruiting|looking for|seeking|vacanc(?:y|ies)|position)\b[^.!?\n]{0,60}?\b(receptionist|dispatcher|office (?:manager|assistant|administrator)|administrative assistant|admin assistant|administrator|data entry clerk|front[- ]desk (?:assistant|coordinator|agent)|scheduler|call handler|customer service (?:representative|advisor|agent))\b/i;
+const CUSTOMER_LOGIN = /\b(?:student|parent|client|customer|patient|member|tenant|owner|resident)s?'?\s+(?:portal|log-?\s?in|area|account|zone|dashboard)\b/i;
+
+/** "student-registration-2026.pdf" becomes "Student registration". */
+function readableFileName(url: string): string {
+  const file = new URL(url).pathname.split('/').pop() || '';
+  let name = file;
+  try { name = decodeURIComponent(file); } catch { /* keep it as it is */ }
+  const words = name.replace(/\.\w+$/, '').replace(/[-_+.]+/g, ' ').replace(/\b\d+\b/g, ' ').replace(/\s+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** What the pages show about the work in the office, the customer login and the apps of the business. */
+export function readSoftwareClues(pages: Array<{ url: string; html: string }>, text: string): SoftwareClues {
+  const paperForms = new Map<string, string>();
+  let googleForm: SoftwareClues['googleForm'] = null;
+  let portal: string | null = null;
+  for (const page of pages) {
+    const host = new URL(page.url).hostname.replace(/^www\./, '');
+    const embedded = [...page.html.matchAll(/<iframe\b[^>]*?\bsrc=["']([^"']+)["']/gi)].map((match) => [match[1], ''] as const);
+    const linked = [...page.html.matchAll(/<a\b[^>]*?\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)].map((match) => [match[1], textOf(match[2])] as const);
+    for (const [href, label] of [...linked, ...embedded]) {
+      const url = absolutePageUrl(href.replace(/&amp;/g, '&'), page.url);
+      if (!url) continue;
+      if (/\.(?:pdf|docx?)(?:$|[?#])/i.test(url)) {
+        const said = label.replace(/\s*[([]?\s*\b(?:pdf|docx?)\b\s*[)\]]?/gi, '').replace(/^(?:download|print|click here for)\s+(?:our |the |a )?/i, '').trim();
+        const name = [said, readableFileName(url)].find((words) => PAPER_FORM.test(words));
+        if (name && name.length <= 60 && !OTHER_PAPER.test(`${label} ${url}`)) paperForms.set(url, name);
+      } else if (/^https:\/\/(?:docs\.google\.com\/forms|forms\.gle)\//i.test(url)) {
+        googleForm ||= { label: label && label.length <= 60 ? label : null, url };
+      } else {
+        const target = new URL(url);
+        const own = target.hostname.replace(/^www\./, '');
+        if ((own === host || own.endsWith(`.${host}`)) && (CUSTOMER_LOGIN.test(label) || /^portal\./i.test(own) || /\/(?:[a-z]+-)?portal(?:\/|$)/i.test(target.pathname))) portal ||= url;
+      }
+    }
+  }
+  const html = pages.map((page) => page.html).join('\n');
+  const ids = (pattern: RegExp) => [...new Set([...html.matchAll(pattern)].map((match) => match[1]))].slice(0, 3);
+  const back = text.match(FORM_BACK)?.[0].replace(/\s+/g, ' ').trim() || null;
+  return {
+    paperForms: [...paperForms].slice(0, 3).map(([url, label]) => ({ label, url })),
+    googleForm,
+    formsByEmail: back && !OTHER_PAPER.test(back) ? back : null,
+    officeJob: isHiring(text) ? text.match(OFFICE_JOB)?.[1].toLowerCase() || null : null,
+    portal,
+    appStoreIds: ids(/(?:apps|itunes)\.apple\.com\/[^"'\s<>]*?\/?id(\d{6,12})/gi),
+    playStoreIds: ids(/play\.google\.com\/store\/apps\/details\?(?:[^"'\s<>]*?&(?:amp;)?)?id=([\w.]+)/gi),
+    wordpress: html.match(/<meta\b[^>]*\bcontent=["']WordPress (\d+\.\d+)/i)?.[1] || null,
+  };
 }
 
 // ---- Owner ----------------------------------------------------------------------

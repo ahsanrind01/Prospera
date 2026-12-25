@@ -10,7 +10,7 @@ const PipelineDataFlowModal = lazy(() => import('./components/PipelineDataFlowMo
 const BudgetDashboardModal = lazy(() => import('./components/BudgetDashboardModal').then((module) => ({ default: module.BudgetDashboardModal })));
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })));
 const OperatorWorkspace = lazy(() => import('./components/console/OperatorWorkspace').then((module) => ({ default: module.OperatorWorkspace })));
-import { LeadRecord, RunRecord, TraceEvent, SalesOutcomeStatus } from './types';
+import { LeadRecord, RunRecord, TraceEvent, SalesOutcomeStatus, ServiceId } from './types';
 import { ShieldAlert, Activity, X, Square, Headset, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { z } from 'zod';
 import {
@@ -28,6 +28,7 @@ import { useDocumentVisibility } from './lib/useDocumentVisibility';
 import { useEscapeKey } from './lib/useEscapeKey';
 import { approvalBlocker, statusLabel } from './lib/labels';
 import { emailRoute } from '../lib/leadEngine/contactRoutes';
+import { serviceById, serviceOf } from '../lib/leadEngine/services';
 
 /** The oldest log lines leave the screen first. */
 const MOST_EVENTS = 2000;
@@ -453,6 +454,19 @@ export default function App() {
     if (updated.status === 'awaiting_approval') return 'The email is ready. Read it, then approve it.';
     if (updated.status === 'qualified_no_contact') return 'The text is ready. Contact them by hand.';
     return `${statusLabel(updated.status)}. ${updated.scoring?.reasoning || ''}`.trim();
+  };
+
+  /** The user offers something else, so the decision and the message are made again. Says what came out of it. */
+  const handleChooseService = async (leadId: string, service: ServiceId | null): Promise<string> => {
+    const updated = await apiClient.post<LeadRecord>(
+      `/api/leads/${leadId}/service`,
+      { service },
+      { timeoutMs: LEAD_WORK_TIMEOUT_MS },
+      leadSchema as unknown as z.ZodType<LeadRecord>
+    );
+    putLead(updated);
+    const name = serviceById(serviceOf(updated))?.name;
+    return `${name ? `Offer: ${name}.` : 'The app finds no service for this lead.'} Now under “${statusLabel(updated.status)}”.`;
   };
 
   /** Reads the website, the reviews and the address again. Says what is new. */
@@ -1021,6 +1035,7 @@ export default function App() {
             onRejectLead={handleRejectLead}
             onQueueForReview={handleGoOnWithLead}
             onCheckAgain={handleCheckAgain}
+            onChooseService={handleChooseService}
             onOverrideScore={handleOverrideScore}
             onSaveDraft={handleSaveDraft}
             onSend={handleSendLead}

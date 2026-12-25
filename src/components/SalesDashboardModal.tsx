@@ -20,6 +20,7 @@ import {
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import type { Results } from '../../lib/telemetry/results';
 import { ResultsTable } from './ResultsTable';
+import { serviceById, serviceOf, servicesOf } from '../../lib/leadEngine/services';
 import { LeadRecord, SearchedPlace } from '../types';
 import { contactGrade, dispositionLabel, humanize, leadCount, priorityLabel, statusLabel, websiteLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
@@ -182,11 +183,12 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
   };
 
   const exportAsCsv = () => {
-    const headers = ['Name', 'Category', 'City', 'Address', 'Phone', 'Email', 'Contact', 'Website', 'Website quality', 'Owner', 'Google rating', 'Reviews', 'Google Maps', 'Score', 'Decision', 'Reason to write', 'What a customer wrote or we saw', 'All signals', 'Status', 'Revenue', 'Found on', 'Lead ID'];
+    const headers = ['Name', 'Category', 'City', 'Address', 'Phone', 'Email', 'Contact', 'Website', 'Website quality', 'Owner', 'Google rating', 'Reviews', 'Google Maps', 'Score', 'Decision', 'Service', 'Also fits', 'Reason to write', 'What a customer wrote or we saw', 'All signals', 'Status', 'Revenue', 'Found on', 'Lead ID'];
     const rows = leads.map((l) => [
       l.raw.name, l.raw.category, l.raw.city, l.raw.address, l.raw.phone, emailRoute(l.raw, l.enrichment),
       contactGrade(l.contactability || l.contactabilityGrade).label, l.raw.website, websiteLabel(l.enrichment?.websiteQuality), l.enrichment?.ownerName || l.raw.decisionMakerResearch?.name,
       l.raw.rating, l.raw.userRatingsTotal, l.raw.googleMapsUrl, l.finalScore ?? l.scoring?.score, dispositionLabel(l.disposition),
+      serviceById(serviceOf(l))?.name || 'Not clear yet', servicesOf(l).filter((match) => match.id !== serviceOf(l)).map((match) => serviceById(match.id)!.short).join('; '),
       l.decisionSummary?.door, l.decisionSummary?.doorQuote, [...new Set((l.signalHarvest?.signals || []).map((signal) => humanize(signal.type)))].join('; '),
       statusLabel(l.status), l.salesOutcome?.revenueAmount, l.createdAt.slice(0, 10), l.id,
     ]);

@@ -67,6 +67,7 @@ export function getServiceStatus(): { services: ServiceGroup[]; warnings: string
     { job: 'Checking an email', steps: [{ name: 'Mail server test', state: 'ready', detail: 'free' }, step('QuickEmailVerification', 'quickemailverification'), step('ZeroBounce', 'zerobounce')] },
     { job: 'Checking a phone number', steps: [{ name: 'Built-in number plan', state: 'ready', detail: 'free' }] },
     { job: 'Company and director (UK)', steps: [companiesHouseKey() ? { name: 'Companies House', state: 'ready', detail: 'free' } : { name: 'Companies House', state: 'not_set', detail: null }] },
+    { job: 'Looking up their app', steps: [{ name: 'App Store list from Apple', state: 'ready', detail: 'free' }] },
     { job: 'Website speed', steps: [step('Google PageSpeed', 'pagespeed')] },
     { job: 'Open or closed', steps: [step('Google Places', 'places')] },
     ...aiGroups,

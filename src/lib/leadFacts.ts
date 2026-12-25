@@ -191,10 +191,13 @@ export function socialPages(lead: LeadRecord): Array<{ platform: string; url: st
 }
 
 const SIGNAL_SOURCES: Record<HarvestedSignal['source'], string> = {
-  local_html: 'Their website', psi_api: 'Google speed test', places_api: 'Google Maps', apify_maps: 'Google Maps', google_search: 'Google search',
+  local_html: 'Their website', psi_api: 'Google speed test', places_api: 'Google Maps', apify_maps: 'Google Maps', google_search: 'Google search', app_store: 'App Store',
   operator: 'The page you sent them', temporal_change: 'Compared with the last check',
 };
-const FROM_REVIEWS = new Set(['customer_reported_unreachable', 'unanswered_negative_reviews', 'directional_review_pain', 'rating_below_threshold', 'high_review_volume']);
+const FROM_REVIEWS = new Set([
+  'customer_reported_unreachable', 'unanswered_negative_reviews', 'directional_review_pain', 'rating_below_threshold', 'high_review_volume',
+  'booking_complaint', 'website_complaint', 'office_mistakes', 'customers_ask_for_app', 'app_faults',
+]);
 /** Where a signal comes from, in the words of the user and not of the code. */
 export const signalSource = (signal: Pick<HarvestedSignal, 'type' | 'source'>): string =>
   FROM_REVIEWS.has(signal.type) && signal.source === 'apify_maps' ? 'Google reviews' : SIGNAL_SOURCES[signal.source] || humanize(signal.source);

@@ -88,6 +88,23 @@ export async function fetchPublicPage(startUrl: string, timeoutMs = 6000): Promi
   throw new Error('Too many redirects');
 }
 
+/** A refused connection or a certificate that does not count. A slow answer proves nothing. */
+const NO_SECURE_SITE = /ECONNREFUSED|EPROTO|ERR_SSL|ERR_TLS_CERT_ALTNAME_INVALID|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|DEPTH_ZERO_SELF_SIGNED/i;
+
+/**
+ * Does the site have a secure address? Google often lists the old http address
+ * of a site that has HTTPS as well, so the secure address itself is asked.
+ */
+export async function securityOf(pageUrl: string): Promise<'https' | 'http_only' | 'unknown'> {
+  if (/^https:/i.test(pageUrl)) return 'https';
+  try {
+    const page = await fetchPublicPage(pageUrl.replace(/^http:/i, 'https:'));
+    return /^http:/i.test(page.url) ? 'http_only' : page.status < 400 ? 'https' : 'unknown';
+  } catch (error: any) {
+    return NO_SECURE_SITE.test(String(error?.cause?.code || error?.message || error)) ? 'http_only' : 'unknown';
+  }
+}
+
 function stripHtmlForChallengeDetection(html: string): string {
   return html
     .replace(/<script\b[^<]*(?:(?!<\/script>)[\s\S])*<\/script>/gi, ' ')

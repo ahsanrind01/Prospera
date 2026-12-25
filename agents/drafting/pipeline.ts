@@ -23,34 +23,32 @@ const DAYS = { touch1: 0, touch2: 3, touch3: 8, touch4: 15 } as const;
 type TouchKey = keyof typeof DAYS;
 interface PlainMessage { key: TouchKey; text: string; mention: string | null; maxWords: number }
 
-const OUR_PRODUCT = 'After a missed phone call the caller gets a text. A chat on the website answers questions, also when the business is closed.';
-
 /** The whole sequence without AI. It is sent as it is when the AI is not available, and it shows the AI what to say. */
 export function plainMessages(brief: MessageBrief, request: Pick<DraftRequest, 'kind' | 'proofUrl' | 'caseStudy'>): PlainMessage[] {
   const [first, second] = brief.points;
+  // A result of an earlier client belongs to the service that this client bought.
+  const work = (brief.service === 'assistant' && request.caseStudy) || brief.proof;
   const paragraphs = (...parts: Array<string | null | undefined>) => parts.filter(Boolean).join('\n\n');
-  const example = `Should I send you a short example for ${brief.business}?`;
   const opening = first
     ? request.kind === 'single'
       ? paragraphs(first.fact, first.offer, 'Is that still a problem, or have you already solved it?')
-      : paragraphs(first.fact, brief.demand, first.offer, request.proofUrl ? 'Worth a look?' : example)
+      : paragraphs(first.fact, brief.demand, first.offer, request.proofUrl ? 'Worth a look?' : brief.sample)
     // No problem was found, so we ask instead of telling.
-    : paragraphs(brief.demand || `I looked at how customers can reach ${brief.business}.`,
-      'What happens to a call when nobody can pick up?\n\nI ask because I can set up a text that goes out to the caller right away. Is that useful to you?');
+    : paragraphs(brief.demand || `I looked at what customers find online about ${brief.business}.`, brief.question, `I ask because ${brief.offer} Is that useful to you?`);
   const messages: PlainMessage[] = [{ key: 'touch1', text: opening, mention: first?.fact || null, maxWords: request.kind === 'single' ? 80 : 90 }];
   if (request.kind === 'single' || !first) return messages;
 
   messages.push({
     key: 'touch2', mention: null, maxWords: 60,
-    text: `I wrote to you about ${first.subject}. Do you want to see how the fix would work for ${brief.business}? Reply "yes" and I will show you.`,
+    text: `I wrote to you about ${first.subject}. Do you want to see how that would work for ${brief.business}? Reply "yes" and I will show you.`,
   });
   if (second) {
     messages.push({
       key: 'touch3', mention: second.fact, maxWords: 90,
       text: paragraphs(`One more thing. ${second.fact}`, second.offer === first.offer ? 'The same fix covers that.' : second.offer, 'Is that useful to you?'),
     });
-  } else if (request.caseStudy) {
-    messages.push({ key: 'touch3', mention: request.caseStudy, maxWords: 90, text: paragraphs(request.caseStudy, example) });
+  } else if (work) {
+    messages.push({ key: 'touch3', mention: work, maxWords: 90, text: paragraphs(work, brief.sample) });
   }
   messages.push({ key: 'touch4', mention: null, maxWords: 50, text: 'This is my last email about this. Should I leave it there, or ask you again in a few months?' });
   return messages;
@@ -70,7 +68,7 @@ function buildPrompt(brief: MessageBrief, raw: RawLeadData, plain: PlainMessage[
 
 BUSINESS: ${safePromptData('business', `${raw.name} (${raw.category || 'local business'}, ${raw.city || 'city not known'})`, 200)}
 WHAT WE KNOW: ${safePromptData('facts', [...brief.points.map((point) => point.fact), brief.demand].filter(Boolean).join('\n') || 'Nothing special.', 1500)}
-WHAT WE OFFER: ${OUR_PRODUCT}
+WHAT WE OFFER, and nothing else: ${brief.points[0]?.offer || brief.offer} ${brief.includes}
 
 MESSAGES TO REWRITE:
 ${plain.map((message, index) => `${index + 1}. (at most ${message.maxWords} words) ${safePromptData(`message_${index + 1}`, message.text, 1200)}`).join('\n')}
@@ -98,11 +96,11 @@ export async function runDraftingAgent(request: DraftRequest): Promise<DraftingO
   const brief = buildBrief(raw, request.signals);
   const plain = plainMessages(brief, request);
   const facts = [
-    brief.business, raw.category, raw.city, OUR_PRODUCT, brief.demand, request.caseStudy,
+    brief.business, raw.category, raw.city, brief.offer, brief.includes, brief.question, brief.proof, brief.demand, request.caseStudy,
     ...brief.points.flatMap((point) => [point.subject, point.fact, point.offer]), 'Google',
   ].filter(Boolean).join(' . ');
 
-  let subject = brief.points[0]?.subject || `calls to ${brief.business}`;
+  let subject = brief.points[0]?.subject || (brief.service === 'assistant' ? `calls to ${brief.business}` : `a question about ${brief.business}`);
   let texts = plain.map((message) => message.text);
   let note = 'Written from the facts on this lead with the standard text, because the AI did not give a usable one.';
   let faults: string[] = [];

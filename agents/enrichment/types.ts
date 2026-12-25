@@ -7,6 +7,7 @@ import {
   FormEndpoint,
   EmbeddedFormWidget,
   SiteTool,
+  SoftwareClues,
   UnreadReason,
 } from '../../src/types';
 
@@ -40,6 +41,7 @@ export interface ScrapedSignals {
   };
   serviceOfferings?: string[];
   jsonLdData?: JsonLdBusinessData | null;
+  softwareClues?: SoftwareClues;
   rawTextSample: string;
   heuristicFlags: string[];
   features: EnrichmentFeatureDetections;

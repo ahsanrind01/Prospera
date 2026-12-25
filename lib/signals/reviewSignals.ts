@@ -1,4 +1,4 @@
-import { EnrichmentOutput, HarvestedSignal, RawLeadData, ReviewQuoteEvidence } from '../../src/types';
+import { EnrichmentOutput, HarvestedSignal, PainSignalType, RawLeadData, ReviewQuoteEvidence, ReviewTheme } from '../../src/types';
 import { ageDaysFromTimestamp, freshnessForAgeDays } from './recency';
 
 /**
@@ -8,6 +8,15 @@ import { ageDaysFromTimestamp, freshnessForAgeDays } from './recency';
  * reviews that were read. Nothing here says how often something happens, or
  * that a rating rises or falls: a worst-first sample cannot show that.
  */
+
+/** Theme in the reviews, the signal that it gives, its weight for one review, and what customers say. */
+const THEME_SIGNALS: Array<[ReviewTheme['theme'][], PainSignalType, number, string]> = [
+  [['booking_friction', 'online_ordering'], 'booking_complaint', 30, 'booking or ordering is hard'],
+  [['outdated_website'], 'website_complaint', 35, 'the website does not work or is out of date'],
+  [['office_mistakes'], 'office_mistakes', 35, 'the office lost or mixed up something'],
+  [['wants_app'], 'customers_ask_for_app', 40, 'they want an app'],
+  [['app_problem'], 'app_faults', 40, 'the app does not work well'],
+];
 
 /** Many reviews mean many customers, and so many calls and messages. */
 const REVIEW_VOLUME = [{ from: 300, weight: 40 }, { from: 100, weight: 30 }, { from: 40, weight: 15 }];
@@ -50,9 +59,8 @@ export function detectReviewSignals(enrichment: EnrichmentOutput, raw: RawLeadDa
         freshness: freshest(quotes.map((quote) => quote.publishedAt)),
       });
     } else {
-      // Trouble with booking or an outdated site, in a customer's words. Context, not a door.
-      const theme = reviews.themes?.find((item) => ['booking_friction', 'outdated_website'].includes(item.theme)
-        || (['customer_service', 'availability'].includes(item.theme) && item.count >= 2));
+      // Something is wrong, but no service of ours solves it.
+      const theme = reviews.themes?.find((item) => ['customer_service', 'availability'].includes(item.theme) && item.count >= 2);
       if (theme) {
         const quotes = newestFirst(theme.quotes);
         const quote = quotes[0]?.quotedText || theme.examples[0] || '';
@@ -64,6 +72,23 @@ export function detectReviewSignals(enrichment: EnrichmentOutput, raw: RawLeadDa
           freshness: freshest(quotes.map((item) => item.publishedAt)),
         });
       }
+    }
+
+    // Problems that customers describe and that one of our services solves.
+    for (const [themes, type, weight, what] of THEME_SIGNALS) {
+      const found = (reviews.themes || []).filter((theme) => themes.includes(theme.theme));
+      const count = found.reduce((sum, theme) => sum + theme.count, 0);
+      if (!count) continue;
+      const quotes = newestFirst(found.flatMap((theme) => theme.quotes || []));
+      const topQuote = quotes[0]?.quotedText || found[0].examples[0] || '';
+      add({
+        kind: 'pain', type, strength: count >= 2 ? 'strong' : 'medium', weight: weight + (count >= 2 ? 10 : 0),
+        detail: `${count === 1 ? 'A review says' : `${count} reviews say`} that ${what}: "${shorten(topQuote)}"`,
+        value: { count, quotes, topQuote, publishedAt: quotes[0]?.publishedAt || null },
+        sourceUrl: quotes[0]?.reviewUrl || found[0].evidenceUrls?.[0] || sourceUrl,
+        corroborated: count >= 2,
+        freshness: freshest(quotes.map((quote) => quote.publishedAt)),
+      });
     }
 
     // Somebody who does not answer complaints in public probably misses other messages too.
