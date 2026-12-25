@@ -27,3 +27,6 @@ data/visual-audits/
 # Environment files
 .env*
 !.env.example
+
+# Your own settings for other coding tools
+opencode.json
