@@ -124,7 +124,6 @@ async function research(raw: RawLeadData, context: ProcessContext, leadId: strin
   await db.saveLeadSignals(leadId, runId, DEFAULT_MODE, harvest);
   await save('scored', {
     raw, enrichment, signalHarvest: harvest, moneyScore: harvest.moneyScore, painScore: harvest.painScore,
-    currentTrigger: harvest.signals.find((signal) => signal.kind === 'change')?.detail || null,
     decisionSummary: buildDecisionSummary(decision, raw, harvest), ...decisionFields(decision),
   });
   say('scoring', 'completed', `"${raw.name}": ${decision.score} of 100, ${decision.disposition}. ${decision.reason}`,

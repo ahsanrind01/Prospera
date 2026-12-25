@@ -5,44 +5,30 @@ import {
   Copy,
   Edit2,
   Send,
-  ShieldAlert,
-  Target,
-  UserCheck,
-  Zap,
   Check,
   Layers,
-  Award,
   ChevronLeft,
   ChevronRight,
-  Phone,
-  Mail,
-  ShieldCheck,
   AlertTriangle,
-  ExternalLink,
   ClipboardCheck,
   RefreshCw,
   Building2,
 } from 'lucide-react';
-import { LeadRecord, LostReason, OutreachTouch, LeadTruthClaim, SalesOutcomeStatus, ScoringDimension } from '../types';
-import { LeadQualityPanel } from './LeadQualityPanel';
-import { LeadReviewBreakdown } from './LeadReviewBreakdown';
+import { LeadRecord, LostReason, OutreachTouch, LeadTruthClaim, SalesOutcomeStatus } from '../types';
+import { LeadOverview } from './lead/LeadOverview';
+import { LeadEvidence } from './lead/LeadEvidence';
+import { Section } from './lead/LeadKit';
 import { LeadDetailErrorBoundary } from './LeadDetailErrorBoundary';
 import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
-import { emailBelongsToBusiness } from '../../lib/leadEngine/emailSanity';
 import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { permissionNeeded } from '../../lib/leadEngine/permission';
-import { buildBrief } from '../../agents/drafting/talkingPoints';
 import {
   approvalBlocker,
   channelLabel,
-  contactGrade,
   dispositionLabel,
-  emailSource,
-  formatValue,
   humanize,
-  priorityLabel,
+  starRating,
   statusLabel,
-  websiteLabel,
 } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 import {
@@ -86,10 +72,6 @@ const firstOutcome = (lead: LeadRecord): SalesOutcomeStatus => {
   return saved && allowed.includes(saved) ? saved : allowed[0] || 'contacted';
 };
 
-const CONTACT_SERVICE_NAMES: Record<string, string> = {
-  dns: 'Mail server test', quickemailverification: 'QuickEmailVerification', zerobounce: 'ZeroBounce', serpapi: 'SerpAPI', duckduckgo: 'DuckDuckGo',
-};
-
 type DetailTab = 'cockpit' | 'draft' | 'trace';
 type TouchKey = 'touch1' | 'touch2' | 'touch3' | 'touch4';
 /** The first message always exists. A follow-up exists only when there is one. */
@@ -110,33 +92,9 @@ function readSequence(lead: LeadRecord): DraftSequence {
   };
 }
 
-const CLAIM_STATUS: Record<string, string> = {
-  corroborated: 'Two or more sources agree',
-  single_source: 'One source',
-  stale: 'Out of date',
-  conflicted: 'Sources disagree',
-  active: 'Current',
-  expired: 'Expired',
-};
-
 const OUTCOME_OPTIONS: SalesOutcomeStatus[] = [
   'contacted', 'replied', 'interested', 'meeting_booked', 'proposal_sent', 'won', 'not_interested', 'lost', 'nurture',
 ];
-
-/** The first four are the parts of the score. The others are on leads scored before December 2026. */
-const SCORE_PARTS: Record<string, string> = {
-  inquiryLoss: 'Loses customers',
-  customerValue: 'Has customers who pay well',
-  emailReach: 'Can be reached by email',
-  proof: 'Facts are confirmed',
-  websiteOpportunity: 'Room to improve website',
-  commercialValue: 'Business value',
-  abilityToPay: 'Can afford it',
-  buyingIntentTiming: 'Good timing',
-  reachability: 'Easy to contact',
-  decisionMakerAccess: 'Reaches the owner',
-  serviceFit: 'Fits your service',
-};
 
 const EVIDENCE_LABELS: Record<string, string> = {
   verified: 'Strong evidence',
@@ -320,10 +278,6 @@ const LeadDetailDialog: React.FC<
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   });
-
-  const contactDiscovery = lead.enrichment?.contactDiscovery;
-  const contactResearch = lead.enrichment?.contactResearch || [];
-  const socialLinks = lead.raw.socialLinks || [];
 
   const contactForChannel = (channel: 'email' | 'whatsapp') =>
     channel === 'email' ? emailRoute(lead.raw, lead.enrichment) || '' : lead.raw?.phone || '';
@@ -558,54 +512,12 @@ const LeadDetailDialog: React.FC<
 
   const finalScore = (lead.finalScore ?? lead.scoring?.score) || null;
   const noScoreYet = lead.status === 'failed' ? 'Could not be checked' : 'Not scored yet';
-  const priority = lead.priority || lead.scoring?.priority || null;
-  const confidence = lead.scoring?.evidenceConfidence ?? null;
   const evidenceTier = lead.scoring?.evidenceTier || 'unknown';
   const displayDisposition = lead.status === 'rejected' ? null : lead.disposition || null;
   const locationLabel = lead.raw?.city || lead.raw?.address || (lead.raw?.searchCityContext ? `Search area: ${lead.raw.searchCityContext}` : 'Location unknown');
-  const observedEmail = lead.enrichment?.detectedEmail || lead.raw?.email || null;
-  const emailDomainMismatch = Boolean(observedEmail && !emailBelongsToBusiness(observedEmail, lead.raw));
-  const websiteHost = (() => { try { return new URL(/^https?:/.test(lead.raw.website || '') ? lead.raw.website! : `https://${lead.raw.website}`).hostname.replace(/^www\./i, ''); } catch { return ''; } })();
-  const signals = lead.signalHarvest?.signals || [];
-  const summary = lead.decisionSummary;
-  // The same words that the email, the phone script and the form message use.
-  const talkingPoint = buildBrief(lead.raw, signals).points[0];
-  const company = lead.enrichment?.company;
-  const scoreParts = Object.entries((lead.scoring?.breakdown || {}) as Record<string, ScoringDimension | undefined>)
-    .filter((entry): entry is [string, ScoringDimension] => Boolean(entry[1]));
   const isSynthetic = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
-  const listedWebsite = lead.raw?.website || '';
-  const isThirdPartyOrderingPage = /orderexperience\.net|square(site|up)\.com|toasttab\.com|clover\.com|chownow\.com|doordash\.com|ubereats\.com|grubhub\.com|resy\.com|opentable\.com/i.test(listedWebsite);
-  const sslLabel = lead.enrichment?.sslStatus === 'https' ? 'Yes' : lead.enrichment?.sslStatus === 'http_only' ? 'No' : 'Unknown';
-  const mobileLabel = lead.enrichment?.mobileDetectionStatus === 'responsive' || lead.enrichment?.mobileOptimizedHint === true
-    ? 'Yes'
-    : lead.enrichment?.mobileDetectionStatus === 'not_detected' ? 'Not detected' : 'Unknown';
-  const orderingLabel = lead.enrichment?.bookingDetectionStatus === 'present' || lead.enrichment?.hasBookingOrPayment === true
-    ? 'Detected'
-    : lead.enrichment?.bookingDetectionStatus === 'not_detected' ? 'Not detected'
-    : lead.enrichment?.detectedEcommercePlatform ? 'Provider detected' : 'Unknown';
-  const claimLabel = (predicate: string) => ({
-    official_website: isThirdPartyOrderingPage ? 'Ordering page' : 'Website',
-    website_existence: 'Website availability',
-    website_quality: 'Website quality',
-    website_audit_score: 'Website check score',
-    business_name: 'Business name',
-    business_address: 'Address',
-    phone_number: 'Phone',
-    business_category: 'Category',
-    commercial_eligibility: 'Business rules',
-  } as Record<string, string>)[predicate] || humanize(predicate);
-  const sourceLabel = (source?: string) => ({ directory: 'Directory', website: 'Website', operator: 'Review', social: 'Social' } as Record<string, string>)[source || ''] || source || 'Source';
-
-  const reasons = [
-    lead.scoring?.reasoning,
-    summary && summary.painEvidence !== 'Nothing else.' && `They also have this problem: ${summary.painEvidence}`,
-    summary && !/^Nothing new/.test(summary.whyNow) && `New: ${summary.whyNow}`,
-    lead.raw.rating && (lead.raw.userRatingsTotal || 0) >= 10 && `Rated ${lead.raw.rating}★ by ${lead.raw.userRatingsTotal} customers`,
-  ].filter((reason): reason is string => Boolean(reason));
   /** What waits for the user, or why the app waits. */
   const openQuestion = lead.status === 'verification_required' ? lead.errorMessage || lead.verificationReasons?.at(-1) : null;
-  const nextCheck = ['verification_required', 'nurture'].includes(lead.status) ? lead.recheckAfter || lead.nextReviewAt : null;
   const outcomeOptions = allowedOutcomes(lead);
   const approveBlockedBy = lead.status === 'awaiting_approval' ? approvalBlocker(lead) : null;
   const putAside = ['verification_required', 'qualified_no_contact', 'nurture'].includes(lead.status);
@@ -640,7 +552,7 @@ const LeadDetailDialog: React.FC<
     : lead.status === 'qualified_no_contact'
     ? 'Use the text in the Message tab to contact them, then save there what happened.'
     : openQuestion
-    ? `${openQuestion} If it is the right business, go on. If not, reject it.`
+    ? 'Answer the question in the Overview: go on if it is the right business. If not, reject it.'
     : lead.status === 'nurture'
     ? 'Kept for later. The app looks at this business again by itself.'
     : lead.status === 'failed'
@@ -649,6 +561,101 @@ const LeadDetailDialog: React.FC<
   const chip = 'text-[12px] px-2.5 py-0.5 rounded-full border shrink-0';
   const neutralChip = 'bg-[#FAF8F4] dark:bg-[#21262d] border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9]';
   const noteTone = (ok: boolean) => (ok ? 'text-[#4B6B53] dark:text-[#7ee787]' : 'text-[#A85F4F] dark:text-[#ff7b72]');
+  const canChangeScore = Boolean(onOverrideScore) && ['awaiting_approval', 'approved'].includes(lead.status);
+  const scoreEditor = (
+    <div className="space-y-1.5 border-t border-[#F0EBE0] dark:border-[#30363d] pt-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor="lead-score-override" className="mr-auto text-[12.5px] text-[#736B60] dark:text-[#8b949e]">You know better? Change the score</label>
+        <input
+          id="lead-score-override"
+          value={overrideScore}
+          onChange={(e) => setOverrideScore(e.target.value)}
+          type="number"
+          min="0"
+          max="100"
+          className="w-16 bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-lg px-2 py-1.5 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] text-center"
+        />
+        <button
+          type="button"
+          onClick={() => void handleOverrideScore()}
+          disabled={scoreBusy || Number(overrideScore) === finalScore}
+          className="px-3 py-1.5 rounded-lg border border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9] text-[12.5px] font-medium hover:bg-[#F4F1EA] dark:hover:bg-[#30363d] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {scoreBusy ? 'Saving…' : 'Save'}
+        </button>
+      </div>
+      {scoreMessage && <p role="status" className={`text-[12px] font-medium ${noteTone(scoreMessage.ok)}`}>{scoreMessage.text}</p>}
+    </div>
+  );
+  const resultForm = (
+    <Section title="What happened after contact">
+        <div className="space-y-3 text-[12px]">
+          <div>
+            <label htmlFor="lead-outcome" className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-medium block mb-1">Result</label>
+            <select
+              id="lead-outcome"
+              value={outcomeStatus}
+              onChange={(e) => setOutcomeStatus(e.target.value as SalesOutcomeStatus)}
+              className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2 text-[12px] text-[#2C2924] dark:text-[#f0f6fc]"
+            >
+              {outcomeOptions.map((status) => <option key={status} value={status}>{statusLabel(status)}</option>)}
+            </select>
+          </div>
+
+          {outcomeStatus === 'won' && (
+            <div className="grid grid-cols-3 gap-2">
+              <input type="number" min="0" value={revenueAmount} onChange={(e) => setRevenueAmount(e.target.value)} aria-label="Amount won" placeholder="Amount" className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-3 py-2 text-[12px]" />
+              <input value={revenueCurrency} onChange={(e) => setRevenueCurrency(e.target.value.toUpperCase().slice(0, 3))} aria-label="Currency" placeholder="USD" className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-3 py-2 text-[12px]" />
+              <select aria-label="Payment type" value={revenueType} onChange={(e) => setRevenueType(e.target.value as typeof revenueType)} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-3 py-2 text-[12px]"><option value="one_time">One-time</option><option value="recurring">Recurring</option><option value="unknown">Unknown</option></select>
+            </div>
+          )}
+
+          {outcomeStatus === 'lost' && (
+            <div>
+              <label className="text-[12px] text-[#A85F4F] dark:text-[#ff7b72] font-medium block mb-1">Why was it lost?</label>
+              <select
+                value={lostReason}
+                onChange={(e) => setLostReason(e.target.value)}
+                className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2 text-[12px] text-[#2C2924] dark:text-[#f0f6fc]"
+              >
+                <option value="price">Price too high</option>
+                <option value="no_need">Says they do not need it</option>
+                <option value="already_has_developer">Already works with someone</option>
+                <option value="already_has_website">Already has a new website</option>
+                <option value="no_budget">No budget</option>
+                <option value="unreachable">Could not reach them</option>
+                <option value="wrong_contact">Wrong person</option>
+                <option value="timing">Bad timing</option>
+                <option value="not_interested">Not interested</option>
+                <option value="other">Other reason</option>
+              </select>
+            </div>
+          )}
+
+          <div>
+            <label htmlFor="lead-outcome-notes" className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-medium block mb-1">Notes</label>
+            <input
+              id="lead-outcome-notes"
+              type="text"
+              value={outcomeNotes}
+              onChange={(e) => setOutcomeNotes(e.target.value)}
+              placeholder="For example: call again next Tuesday"
+              className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2 text-[12px] text-[#2C2924] dark:text-[#f0f6fc]"
+            />
+          </div>
+
+          <button
+            onClick={handleSaveOutcome}
+            disabled={savingOutcome}
+            className="w-full mt-2 py-2 rounded-xl bg-[#5B7F63] hover:bg-[#4B6B53] text-white text-[12px] font-medium transition-colors cursor-pointer"
+          >
+            {savingOutcome ? 'Saving…' : 'Save result'}
+          </button>
+        </div>
+      {outcomeMessage && <p role="status" className={`text-[12px] font-medium ${noteTone(outcomeMessage.ok)}`}>{outcomeMessage.text}</p>}
+    </Section>
+  );
+
   return (
     <div
       role="presentation"
@@ -699,6 +706,7 @@ const LeadDetailDialog: React.FC<
                   <span>{lead.raw.category || 'Local business'}</span>
                   <span>·</span>
                   <span>{locationLabel}</span>
+                  {lead.raw.rating ? <><span>·</span><span>{starRating(lead.raw.rating)} ({lead.raw.userRatingsTotal ?? '?'})</span></> : null}
                 </div>
               </div>
             </div>
@@ -751,11 +759,8 @@ const LeadDetailDialog: React.FC<
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className={`${chip} font-semibold ${neutralChip}`}>{statusLabel(lead.status)}</span>
             <span className={`${chip} font-semibold ${finalScore == null ? 'bg-[#FFF8E8] text-[#8A6427] border-[#E7C98B]' : finalScore >= 75 ? 'bg-[#E9F0E9] text-[#4B6B53] border-[#CDDCC9]' : finalScore >= 50 ? 'bg-[#F6ECDC] text-[#8a6431] border-[#E6D3B2]' : neutralChip}`}>
-              {finalScore == null ? noScoreYet : `Score ${finalScore}/100${priority ? ` · ${priorityLabel(priority)}` : ''}`}
+              {finalScore == null ? noScoreYet : `${displayDisposition === 'hot' || displayDisposition === 'warm' ? `${dispositionLabel(displayDisposition)} lead · ` : ''}${finalScore} of 100`}
             </span>
-            {displayDisposition && displayDisposition !== 'reject' && (
-              <span className={`${chip} ${neutralChip}`}>{displayDisposition === 'hot' || displayDisposition === 'warm' ? `${dispositionLabel(displayDisposition)} lead` : dispositionLabel(displayDisposition)}</span>
-            )}
             <span className={`${chip} ${evidenceTier === 'verified' || evidenceTier === 'supported' ? neutralChip : 'bg-[#F6ECDC] text-[#8a6431] border-[#E6D3B2]'}`} title="How well the facts about this business are backed up">
               {EVIDENCE_LABELS[evidenceTier] || humanize(evidenceTier)}
             </span>
@@ -813,553 +818,14 @@ const LeadDetailDialog: React.FC<
             2. SCROLLABLE BODY CONTENT
             ============================================================ */}
         <div key={activeTab} className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-6 custom-scrollbar">
-          {/* TAB 1: SALES COCKPIT (Balanced 2-Column Responsive Layout) */}
           {activeTab === 'cockpit' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              {/* LEFT COLUMN: Core Proposition & Sales Angles (7 cols on desktop) */}
-              <div className="lg:col-span-7 space-y-5">
-                {/* 1. Strongest Sales Angle & Service Package */}
-                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
-                  <div className="flex items-center gap-2 text-[#5B7F63] dark:text-[#7ee787] font-semibold text-[12px] ">
-                    <Zap className="h-4 w-4 text-[#A8763F] dark:text-[#f0883e] shrink-0" />
-                    <span>Best opening</span>
-                  </div>
-                  <div className="p-3.5 rounded-xl bg-[#F6ECDC]/50 dark:bg-[rgba(210,153,34,0.12)] border border-[#E6D3B2] dark:border-[rgba(210,153,34,0.3)] text-[13.5px] text-[#2C2924] dark:text-[#f0f6fc] leading-relaxed break-words space-y-1">
-                    <strong className="block font-semibold">{summary ? humanize(summary.door) : 'This lead has no result yet.'}</strong>
-                    {summary?.doorQuote && <p>{summary.doorQuote}</p>}
-                  </div>
-
-                  {summary && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
-                        <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e] block">What to offer</span>
-                        <span className="text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] block break-words">
-                          {talkingPoint?.offer || 'A text that goes out right away to every caller whom nobody can answer.'}
-                        </span>
-                      </div>
-                      <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1">
-                        <span className="text-[11px] font-semibold text-[#736B60] dark:text-[#8b949e] block">Signs they can pay</span>
-                        <span className="text-[12.5px] text-[#58524A] dark:text-[#c9d1d9] block break-words">{summary.moneyProof}</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 1A. Why this lead */}
-                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-[#2E4A35] dark:text-[#7ee787] font-semibold text-[12px] ">
-                      <Target className="h-4 w-4 shrink-0" />
-                      <span>Why this lead</span>
-                    </div>
-                    <span className="text-[12px] font-medium text-[#5B7F63] dark:text-[#7ee787]">
-                      {confidence == null ? '' : `Evidence strength ${confidence}/100`}
-                    </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {reasons.length === 0 && <p className="text-[12.5px] text-[#736B60]">No reasons were saved.</p>}
-                    {reasons.map((reason, idx) => (
-                      <div key={idx} className="p-2.5 rounded-xl bg-[#F2F6F3] dark:bg-[rgba(46,160,67,0.12)] border border-[#CDDCC9] dark:border-[rgba(46,160,67,0.3)] flex items-start gap-2.5 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc]">
-                        <span className="text-[#3D6B4E] dark:text-[#7ee787] font-bold mt-0.5 shrink-0">•</span>
-                        <span className="break-words leading-relaxed">{reason}</span>
-                      </div>
-                    ))}
-                  </div>
-                  {summary?.oneExtraCustomerMath && <p className="text-[12px] leading-relaxed text-[#736B60] dark:text-[#8b949e]">{summary.oneExtraCustomerMath}</p>}
-                </div>
-
-                {/* 1B. How the lead looks overall */}
-                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
-                  <div className="flex items-center gap-2 text-[#5B7F63] dark:text-[#7ee787] font-semibold text-[12px] ">
-                    <ShieldCheck className="h-4 w-4" />
-                    <span>At a glance</span>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d]" title="How sure we are that these facts belong to this business">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block">Right business</span>
-                      <span className="text-[13.5px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{lead.identityConfidence != null ? `${lead.identityConfidence}%` : 'Not checked'}</span>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d]" title="Signs of many customers, and how much one job is worth in this trade">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block">Good customer</span>
-                      <span className="text-[13.5px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{lead.commercialFit != null ? `${lead.commercialFit}%` : 'Not checked'}</span>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d]" title="How strong the evidence is that they have a problem you can solve">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block">Clear problem</span>
-                      <span className="text-[13.5px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{lead.painEvidence != null ? `${lead.painEvidence}%` : 'Not checked'}</span>
-                    </div>
-                    <div className="p-2.5 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d]" title="The best way found to reach them">
-                      <span className="text-[12px] text-[#736B60] dark:text-[#8b949e] block">Way to contact</span>
-                      <span className="text-[13.5px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{contactGrade(lead.contactability || lead.contactabilityGrade).label}</span>
-                    </div>
-                  </div>
-
-                  {openQuestion && (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-                      <strong>Your answer is needed: </strong>{openQuestion}
-                    </div>
-                  )}
-                  {(lead.nurtureReason || nextCheck) && (
-                    <div className="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-[12px] text-blue-900 dark:text-blue-200 space-y-1">
-                      {lead.nurtureReason && <div><strong className="font-semibold">Why later:</strong> {formatValue(lead.nurtureReason)}</div>}
-                      {nextCheck && <div><strong className="font-semibold">The app looks again on:</strong> {new Date(nextCheck).toLocaleDateString()}</div>}
-                    </div>
-                  )}
-                </div>
-
-                {/* 1C. Harvested Signals & 45-Day Freshness Telemetry */}
-                {lead.signalHarvest && (
-                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-indigo-700 dark:text-indigo-400 font-semibold text-[12px] ">
-                        <Sparkles className="h-4 w-4" />
-                        <span>Signals found</span>
-                      </div>
-                      <span className="text-[11px] font-semibold text-slate-500">
-                        {(lead.signalHarvest.signals || []).length} {(lead.signalHarvest.signals || []).length === 1 ? 'signal' : 'signals'}
-                      </span>
-                    </div>
-
-                    {(lead.signalHarvest.painClusters?.length ?? 0) > 0 && (
-                      <div className="rounded-xl border border-rose-200 dark:border-rose-900/40 bg-rose-50/60 dark:bg-rose-950/20 px-3 py-2.5 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[12px] font-semibold text-rose-700 dark:text-rose-300">Problems by cause</span>
-                          <span className="text-[11px] text-rose-500 dark:text-rose-400">Overall {lead.signalHarvest.painScore}/100</span>
-                        </div>
-                        <div className="space-y-1.5">
-                          {(lead.signalHarvest.painClusters || []).map((cluster, ci) => (
-                            <div key={ci} className="flex items-center gap-2">
-                              <div className="flex-1">
-                                <div className="flex items-center justify-between text-[12px]">
-                                  <span className="font-medium text-rose-800 dark:text-rose-200">{cluster.label}</span>
-                                  <span className="text-rose-600 dark:text-rose-300 font-mono">+{cluster.contribution}</span>
-                                </div>
-                                <div className="mt-0.5 h-1.5 rounded-full bg-rose-100 dark:bg-rose-900/40 overflow-hidden">
-                                  <div className="h-full bg-rose-500 dark:bg-rose-400 rounded-full" style={{ width: `${Math.min(100, cluster.contribution)}%` }} />
-                                </div>
-                                <div className="mt-0.5 text-[11.5px] text-rose-700 dark:text-rose-300">
-                                  {cluster.signalTypes.map(humanize).join(', ')}
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <details className="group/signals">
-                      <summary className="cursor-pointer text-[12.5px] font-medium text-[#4B6B53] dark:text-[#7ee787]">Show every signal and where it came from</summary>
-                      <div className="space-y-2 pt-2">
-                      {(lead.signalHarvest.signals || []).map((sig, idx) => {
-                        const isFresh = sig.freshness == null || sig.freshness >= 0.7;
-                        const sigValue = (sig.value ?? {}) as Record<string, unknown>;
-                        const isDirectional = sig.type === 'directional_review_pain' || sig.type === 'form_capture_at_risk' || sigValue.directional === true || sigValue.capped === true;
-                        const isCaptureTest = sig.type === 'inquiry_form_broken' || sig.type === 'booking_path_broken';
-                        return (
-                          <div
-                            key={idx}
-                            className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] space-y-1.5"
-                          >
-                            <div className="flex items-center justify-between gap-2 flex-wrap text-[12px]">
-                              <div className="flex items-center gap-1.5">
-                                <span className={`px-2 py-0.5 rounded-full font-bold text-[11px] ${
-                                  sig.kind === 'money' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
-                                  sig.kind === 'pain' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
-                                  'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
-                                }`}>
-                                  {{ money: 'Can pay', pain: 'Problem', change: 'New', engagement: 'Interested' }[sig.kind] || humanize(sig.kind)}
-                                </span>
-                                <strong className="text-slate-900 dark:text-white text-[12.5px]">
-                                  {humanize(sig.type)}
-                                </strong>
-                                {isCaptureTest && (
-                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300" title="We checked the contact path ourselves. No message was submitted">
-                                    Tested live
-                                  </span>
-                                )}
-                                {isDirectional && (
-                                  <span className="px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300" title="Useful for ordering leads, but not proof on its own">
-                                    Hint only
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="flex items-center gap-2">
-                                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${sig.corroborated ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'}`} title={sig.corroborated ? 'Two or more separate sources agree' : 'Only one source, or not verified'}>
-                                  {sig.corroborated ? 'Confirmed twice' : 'One source'}
-                                </span>
-                                {sig.freshness != null && (
-                                  <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
-                                    isFresh
-                                      ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
-                                      : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                                  }`}>
-                                    {isFresh ? 'Recent' : 'Getting old'}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-
-                            <p className="text-[12px] text-slate-700 dark:text-slate-300">
-                              {sig.detail}
-                            </p>
-
-                            <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
-                              <span>Source: {humanize(sig.source)}</span>
-                              <span>Seen: {new Date(sig.observedAt).toLocaleDateString()}</span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                      </div>
-                    </details>
-                  </div>
-                )}
-
-                {/* 3. The score and how it adds up */}
-                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
-                  <div className="flex items-center justify-between flex-wrap gap-2 text-[12px] font-semibold text-[#736B60] dark:text-[#8b949e]">
-                    <span>Score breakdown</span>
-                    {finalScore != null && <span className="text-[#2C2924] dark:text-[#f0f6fc]">{finalScore} of 100</span>}
-                  </div>
-                  {!lead.scoring?.breakdown && (
-                    <p className="rounded-xl border border-[#E7C98B] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] px-3 py-2 text-[12px] text-[#8A6427] dark:text-[#f2cc60]">
-                      This lead has no score, because the work on it stopped earlier.
-                    </p>
-                  )}
-                  {scoreParts.map(([key, part]) => (
-                    <details key={key} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] border border-[#EAE4D9] dark:border-[#30363d] p-2.5 text-[12px]">
-                      <summary className="cursor-pointer space-y-1.5">
-                        <span className="inline-flex w-[calc(100%-1rem)] items-baseline justify-between gap-2 text-[12.5px]">
-                          <span className="font-medium text-[#2C2924] dark:text-[#f0f6fc]">{SCORE_PARTS[key] || humanize(key.replace(/([A-Z])/g, ' $1').toLowerCase())}</span>
-                          <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{part.score} <span className="font-normal text-[#736B60] dark:text-[#8b949e]">of {part.max}</span></span>
-                        </span>
-                        <span className="block h-1.5 rounded-full bg-[#F0EBE0] dark:bg-[#30363d] overflow-hidden" aria-hidden="true">
-                          <span className="block h-full rounded-full bg-[#5B7F63]" style={{ width: `${Math.max(0, Math.min(100, (part.score / part.max) * 100))}%` }} />
-                        </span>
-                        <span className="block text-[#58524A] dark:text-[#c9d1d9] leading-relaxed">{part.reasoning}</span>
-                      </summary>
-                      {part.evidence?.length ? (
-                        <ul className="mt-2 pt-2 border-t border-[#EAE4D9] dark:border-[#30363d] list-disc pl-4 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">
-                          {part.evidence.map((item, index) => <li key={index}>{item}</li>)}
-                        </ul>
-                      ) : <p className="mt-2 pt-2 border-t border-[#EAE4D9] dark:border-[#30363d] text-[#736B60] dark:text-[#8b949e]">There are no more details for this part.</p>}
-                    </details>
-                  ))}
-                  {(lead.scoring?.adjustments || []).map((item) => (
-                    <p key={item.reason} className="flex items-baseline justify-between gap-3 px-2.5 text-[12.5px] text-[#58524A] dark:text-[#c9d1d9]">
-                      <span>{item.reason}</span>
-                      <strong className={item.points > 0 ? 'text-[#4B6B53] dark:text-[#7ee787]' : 'text-[#A85F4F] dark:text-[#ff7b72]'}>{item.points > 0 ? '+' : '−'}{Math.abs(item.points)}</strong>
-                    </p>
-                  ))}
-                </div>
-
-                <LeadReviewBreakdown lead={lead} temporalTriggers={reviewPacket?.temporal?.triggers || []} />
-
-              </div>
-
-              {/* RIGHT COLUMN: Dossier, Audit & Review Gate (5 cols on desktop) */}
-              <div className="lg:col-span-5 space-y-5">
-                {/* A. Decision Maker & Contact Reachability */}
-                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
-                  <div className="flex items-center justify-between pb-2 border-b border-[#F0EBE0] dark:border-[#30363d]">
-                    <div className="flex items-center gap-2 text-[#5C7690] dark:text-[#79c0ff] font-semibold text-[12px] ">
-                      <UserCheck className="h-4 w-4" />
-                      <span>Who to contact</span>
-                    </div>
-                  </div>
-
-                  {lead.raw.decisionMakerResearch ? (
-                    <div className="space-y-1 text-[12px] text-[#58524A] dark:text-[#c9d1d9]">
-                      <span className="block text-[14.5px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">{lead.raw.decisionMakerResearch.name}</span>
-                      <p>{[lead.raw.decisionMakerResearch.role, `${lead.raw.decisionMakerResearch.confidence}% sure`].filter(Boolean).join(' · ')}</p>
-                      <p className="text-[#736B60] dark:text-[#8b949e] break-words">{lead.raw.decisionMakerResearch.evidence}</p>
-                      {lead.raw.decisionMakerResearch.sourceUrl && <a href={lead.raw.decisionMakerResearch.sourceUrl} target="_blank" rel="noreferrer" className="block truncate text-[#5C7690] dark:text-[#79c0ff] hover:underline">Open source</a>}
-                    </div>
-                  ) : (
-                    <div className="text-[12px]">
-                      <span className="block text-[14.5px] font-semibold text-[#2C2924] dark:text-[#f0f6fc]">Owner or manager</span>
-                      <p className="text-[#736B60] dark:text-[#8b949e]">We found no name. The message starts with a neutral greeting.</p>
-                    </div>
-                  )}
-
-                  <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] space-y-2 text-[12px]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#736B60] dark:text-[#8b949e] flex items-center gap-1.5">
-                        <Phone className="h-3.5 w-3.5" /> Phone
-                      </span>
-                      {lead.raw?.phone ? <a href={`tel:${lead.raw.phone.replace(/[^+\d]/g, '')}`} className="font-medium text-[#405B73] dark:text-[#79c0ff] hover:underline">{lead.raw.phone}</a> : <span className="font-medium text-[#2C2924] dark:text-[#f0f6fc]">Not listed</span>}
-                    </div>
-                    {lead.raw.contactVerification?.phoneValid === false && <p className="text-right text-[11px] text-[#A85F4F] dark:text-[#ff7b72]">This number cannot exist. Look for the right one on Google.</p>}
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#736B60] dark:text-[#8b949e] flex items-center gap-1.5">
-                        <Mail className="h-3.5 w-3.5" /> Email
-                      </span>
-                        <span title={observedEmail || undefined} className={`font-medium break-all text-right ${lead.raw?.contactVerification?.email === 'invalid' ? 'text-[#A85F4F]' : 'text-[#2C2924] dark:text-[#f0f6fc]'}`}>{observedEmail || 'Not found'}{lead.raw?.contactVerification?.email === 'invalid' ? ' (not valid, do not use)' : ''}</span>
-                    </div>
-                    {emailSource(lead) && (
-                      <div className="flex items-start justify-between gap-3">
-                        <span className="text-[#736B60] dark:text-[#8b949e]">Email source</span>
-                        <span className="text-right">
-                          <span className={`inline-block px-1.5 py-0.5 rounded-md text-[11px] font-semibold ${{
-                            good: 'bg-[#E9F0E9] text-[#4B6B53] dark:bg-[rgba(46,160,67,0.18)] dark:text-[#7ee787]',
-                            info: 'bg-[#E9EEF2] text-[#5C7690] dark:bg-[rgba(88,166,255,0.12)] dark:text-[#79c0ff]',
-                            warn: 'bg-[#F6ECDC] text-[#8a6431] dark:bg-[rgba(210,153,34,0.12)] dark:text-[#f2cc60]',
-                            bad: 'bg-[#FFF4F1] text-[#A85F4F] dark:bg-[rgba(248,81,73,0.18)] dark:text-[#ff7b72]',
-                          }[emailSource(lead)!.tone]}`}>{emailSource(lead)!.label}</span>
-                          <span className="block mt-1 text-[11px] text-[#736B60] dark:text-[#8b949e] max-w-[210px]">{emailSource(lead)!.note}</span>
-                        </span>
-                      </div>
-                    )}
-                    {(lead.enrichment?.detectedSocials || []).length > 0 && (
-                      <div className="flex items-start justify-between gap-3">
-                        <span className="text-[#736B60] dark:text-[#8b949e]">Social links</span>
-                        <span className="font-medium text-right text-[#2C2924] dark:text-[#f0f6fc]">{lead.enrichment?.detectedSocials?.map(channelLabel).join(', ')}</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {!openQuestion && lead.verificationStatus === 'needs_review' && (lead.verificationReasons || []).length > 0 && (
-                  <div className="rounded-2xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-4 text-[12px]">
-                    <span className="font-medium text-[#8A6427] dark:text-[#f2cc60]">What still needs checking</span>
-                    <ul className="list-disc pl-4 mt-1 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.verificationReasons.map((reason, index) => <li key={`${reason}-${index}`}>{reason}</li>)}</ul>
-                  </div>
-                )}
-
-                {/* B. The website */}
-                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
-                  <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-[#F0EBE0] dark:border-[#30363d]">
-                    <span className="mr-auto font-semibold text-[12px] text-[#58524A] dark:text-[#c9d1d9]">
-                      Website check
-                    </span>
-                    {isThirdPartyOrderingPage && (
-                      <span className="text-[12px] font-medium px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d]">
-                        Not their own site
-                      </span>
-                    )}
-                    <span className="text-[12px] font-medium px-2 py-0.5 rounded-full bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d]">
-                      {websiteLabel(lead.enrichment?.websiteQuality)}
-                    </span>
-                  </div>
-
-                  {listedWebsite && (
-                    <div className="text-[12px] text-[#736B60] dark:text-[#8b949e] break-all">
-                      {isThirdPartyOrderingPage ? 'Ordering page: ' : 'Website: '}
-                      <a href={listedWebsite} target="_blank" rel="noreferrer" className="text-[#5C7690] dark:text-[#79c0ff] hover:underline">{listedWebsite}</a>
-                    </div>
-                  )}
-                  {lead.enrichment?.websiteCrawl && (
-                    <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 space-y-2 text-[12px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc]">Pages read: {lead.enrichment.websiteCrawl.pagesInspected}</span>
-                        {lead.enrichment.websiteCrawl.provider === 'firecrawl' && <span className="text-[#5C7690] dark:text-[#79c0ff]">with Firecrawl</span>}
-                      </div>
-                      {lead.enrichment.websiteCrawl.reason && <p className="text-[#736B60] dark:text-[#8b949e]">{lead.enrichment.websiteCrawl.reason}</p>}
-                      {(lead.enrichment.websiteCrawl.pages || []).length > 0 && (
-                        <div className="space-y-1 pt-1 border-t border-[#EAE4D9] dark:border-[#30363d]">
-                          <span className="font-medium text-[#736B60] dark:text-[#8b949e]">Pages</span>
-                          {(lead.enrichment.websiteCrawl.pages || []).slice(0, 6).map((page) => (
-                            <div key={`${page.pageType}-${page.url}`} className="flex items-center justify-between gap-2 text-[#58524A] dark:text-[#c9d1d9]">
-                              <span className="capitalize">{page.pageType} · {page.wordCount ?? '—'} words</span>
-                              <a href={page.url} target="_blank" rel="noreferrer" className="truncate text-[#5C7690] dark:text-[#79c0ff] hover:underline">{page.url}</a>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {company && (
-                    <p className={`rounded-xl border p-3 text-[12px] ${/^(?:active|open|registered)$/.test(company.status) ? 'border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] text-[#58524A] dark:text-[#c9d1d9]' : 'border-[#E3A39A] bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.12)] text-[#8A4B3C] dark:text-[#ffaba5]'}`}>
-                      <a href={company.url} target="_blank" rel="noreferrer" className="font-semibold hover:underline">{company.name}</a>
-                      {` (${company.number}) is `}{humanize(company.status).toLowerCase()} in the UK company register{company.createdOn ? ` since ${new Date(company.createdOn).getFullYear()}` : ''}.
-                      {/^(?:active|open|registered)$/.test(company.status) ? '' : ' The shop may still be open under another company, so check before you contact them.'}
-                    </p>
-                  )}
-                  {lead.enrichment?.detectedEcommercePlatform && (
-                    <div className="text-[12px] text-[#736B60] dark:text-[#8b949e]">
-                      Ordering provider: <span className="font-medium text-[#2C2924] dark:text-[#f0f6fc]">{lead.enrichment.detectedEcommercePlatform}</span>
-                    </div>
-                  )}
-
-                  {/* Badges Grid */}
-                  <div className="flex flex-wrap gap-1.5 text-[12px]">
-                    <span className="px-2.5 py-1 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9]">
-                      Secure: {sslLabel}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9]">
-                      Works on mobile: {mobileLabel}
-                    </span>
-                    <span className="px-2.5 py-1 rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] border border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9]">
-                      Booking or ordering: {orderingLabel}
-                    </span>
-                    {lead.enrichment?.staleYearDetected && (
-                      <span className="px-2.5 py-1 rounded-lg bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.18)] text-[#A85F4F] dark:text-[#ff7b72] border border-[#E7B8B0] dark:border-[rgba(248,81,73,0.35)]">
-                        Old copyright year: {lead.enrichment.staleYearDetected}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Signals preview */}
-                  {lead.enrichment?.signals && lead.enrichment.signals.length > 0 && (
-                    <div className="space-y-1.5 text-[12px] text-[#58524A] dark:text-[#c9d1d9] pt-1">
-                      {lead.enrichment.signals.map((sig, idx) => (
-                        <div key={idx} className="flex items-start gap-1.5">
-                          <span className="text-[#5C7690] dark:text-[#79c0ff] mt-0.5 shrink-0">•</span>
-                          <span className="line-clamp-2 break-words">{sig}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Website score summary */}
-                  {lead.enrichment?.websiteAudit && (
-                    <>
-                    <div className="pt-2 border-t border-[#F0EBE0] dark:border-[#30363d] flex items-center justify-between text-[12px]">
-                      <span className="text-[#736B60] dark:text-[#8b949e]">Website score</span>
-                      <span className="font-bold text-[#5C7690] dark:text-[#79c0ff]">{lead.enrichment.websiteAudit.score} / 100 · {lead.enrichment.websiteAudit.coverage}% checked</span>
-                    </div>
-                    {(lead.enrichment.websiteQualityEvidence || []).length > 0 && (
-                      <p className="text-[12px] text-[#58524A] dark:text-[#c9d1d9]">Based on: {lead.enrichment.websiteQualityEvidence?.join(' ')}</p>
-                    )}
-                    {lead.enrichment.websiteAudit.coverage < 70 && (
-                      <p className="text-[12px] text-[#8A6427] dark:text-[#f2cc60]">Only part of the site could be checked, so something not listed here may still exist.</p>
-                    )}
-                    <details className="pt-1">
-                      <summary className="cursor-pointer text-[12px] font-medium text-[#5C7690] dark:text-[#79c0ff]">Show website score details</summary>
-                      <div className="grid grid-cols-2 gap-1.5 pt-2 text-[11px]">
-                        {(Object.entries(lead.enrichment.websiteAudit.dimensions || {}) as Array<[string, { score?: number; max?: number; status?: string }]>).map(([name, dimension]) => (
-                          <div key={name} className="rounded-lg bg-[#FAF8F4] dark:bg-[#21262d] p-2">
-                            <span className="capitalize text-[#736B60] dark:text-[#8b949e] block">{name.replace(/([A-Z])/g, ' $1')}</span>
-                            <strong>{dimension.score ?? '—'}/{dimension.max ?? '—'} · {dimension.status || 'Unknown'}</strong>
-                          </div>
-                        ))}
-                      </div>
-                    </details>
-                    {lead.enrichment.pageSpeed && (
-                      <div className="rounded-xl border border-[#CAD8E2] dark:border-[rgba(88,166,255,0.35)] bg-[#F4F8FB] dark:bg-[rgba(56,139,253,0.12)] p-3 space-y-2 text-[12px]">
-                        <div className="flex items-center justify-between gap-2"><span className="font-semibold text-[#5C7690] dark:text-[#79c0ff]">Google speed test (mobile)</span><span className="text-[#736B60]">{new Date(lead.enrichment.pageSpeed.fetchedAt).toLocaleDateString()}</span></div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2"><span>Performance: <strong>{lead.enrichment.pageSpeed.performanceScore ?? '—'}</strong></span><span>Accessibility: <strong>{lead.enrichment.pageSpeed.accessibilityScore ?? '—'}</strong></span><span>SEO: <strong>{lead.enrichment.pageSpeed.seoScore ?? '—'}</strong></span><span>Best practices: <strong>{lead.enrichment.pageSpeed.bestPracticesScore ?? '—'}</strong></span></div>
-                      </div>
-                    )}
-                    </>
-                  )}
-                </div>
-
-                {/* C. Change the score */}
-                {['awaiting_approval', 'approved'].includes(lead.status) && onOverrideScore && (
-                  <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-2.5">
-                    <div className="flex items-center justify-between gap-3">
-                      <label htmlFor="lead-score-override" className="font-semibold text-[12px] text-[#58524A] dark:text-[#c9d1d9]">Change the score</label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          id="lead-score-override"
-                          value={overrideScore}
-                          onChange={(e) => setOverrideScore(e.target.value)}
-                          type="number"
-                          min="0"
-                          max="100"
-                          className="w-16 bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-lg px-2 py-1.5 text-[12.5px] text-[#2C2924] dark:text-[#f0f6fc] text-center"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleOverrideScore()}
-                          disabled={scoreBusy || Number(overrideScore) === finalScore}
-                          className="px-3 py-1.5 rounded-lg border border-[#E6E0D4] dark:border-[#30363d] text-[#58524A] dark:text-[#c9d1d9] text-[12.5px] font-medium hover:bg-[#F4F1EA] dark:hover:bg-[#30363d] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                          {scoreBusy ? 'Saving…' : 'Save'}
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">Use this if you know something the check missed.</p>
-                    {scoreMessage && <p role="status" className={`text-[12px] font-medium ${noteTone(scoreMessage.ok)}`}>{scoreMessage.text}</p>}
-                  </div>
-                )}
-
-                {/* D. What happened after contact */}
-                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-[#2C2924] dark:text-[#f0f6fc] font-semibold text-[12px] ">
-                      <Award className="h-4 w-4 text-[#5B7F63] dark:text-[#7ee787] shrink-0" />
-                      <span>What happened after contact</span>
-                    </div>
-                  </div>
-
-                  {outcomeOptions.length === 0 ? (
-                    <p className="text-[12.5px] text-[#736B60] dark:text-[#8b949e]">
-                      {lead.status === 'rejected' ? 'This lead was rejected, so there is no result to record.' : 'You can record replies, meetings and sales here once the lead is approved and marked as sent.'}
-                    </p>
-                  ) : (
-                  <div className="space-y-3 text-[12px]">
-                    <div>
-                      <label htmlFor="lead-outcome" className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-medium block mb-1">Result</label>
-                      <select
-                        id="lead-outcome"
-                        value={outcomeStatus}
-                        onChange={(e) => setOutcomeStatus(e.target.value as SalesOutcomeStatus)}
-                        className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2 text-[12px] text-[#2C2924] dark:text-[#f0f6fc]"
-                      >
-                        {outcomeOptions.map((status) => <option key={status} value={status}>{statusLabel(status)}</option>)}
-                      </select>
-                    </div>
-
-                    {outcomeStatus === 'won' && (
-                      <div className="grid grid-cols-3 gap-2">
-                        <input type="number" min="0" value={revenueAmount} onChange={(e) => setRevenueAmount(e.target.value)} aria-label="Amount won" placeholder="Amount" className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-3 py-2 text-[12px]" />
-                        <input value={revenueCurrency} onChange={(e) => setRevenueCurrency(e.target.value.toUpperCase().slice(0, 3))} aria-label="Currency" placeholder="USD" className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-3 py-2 text-[12px]" />
-                        <select aria-label="Payment type" value={revenueType} onChange={(e) => setRevenueType(e.target.value as typeof revenueType)} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#0d1117] px-3 py-2 text-[12px]"><option value="one_time">One-time</option><option value="recurring">Recurring</option><option value="unknown">Unknown</option></select>
-                      </div>
-                    )}
-
-                    {outcomeStatus === 'lost' && (
-                      <div>
-                        <label className="text-[12px] text-[#A85F4F] dark:text-[#ff7b72] font-medium block mb-1">Why was it lost?</label>
-                        <select
-                          value={lostReason}
-                          onChange={(e) => setLostReason(e.target.value)}
-                          className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2 text-[12px] text-[#2C2924] dark:text-[#f0f6fc]"
-                        >
-                          <option value="price">Price too high</option>
-                          <option value="no_need">Says they do not need it</option>
-                          <option value="already_has_developer">Already works with someone</option>
-                          <option value="already_has_website">Already has a new website</option>
-                          <option value="no_budget">No budget</option>
-                          <option value="unreachable">Could not reach them</option>
-                          <option value="wrong_contact">Wrong person</option>
-                          <option value="timing">Bad timing</option>
-                          <option value="not_interested">Not interested</option>
-                          <option value="other">Other reason</option>
-                        </select>
-                      </div>
-                    )}
-
-                    <div>
-                      <label htmlFor="lead-outcome-notes" className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-medium block mb-1">Notes</label>
-                      <input
-                        id="lead-outcome-notes"
-                        type="text"
-                        value={outcomeNotes}
-                        onChange={(e) => setOutcomeNotes(e.target.value)}
-                        placeholder="For example: call again next Tuesday"
-                        className="w-full bg-[#FAF8F4] dark:bg-[#0d1117] border border-[#E6E0D4] dark:border-[#30363d] rounded-xl px-3 py-2 text-[12px] text-[#2C2924] dark:text-[#f0f6fc]"
-                      />
-                    </div>
-
-                    <button
-                      onClick={handleSaveOutcome}
-                      disabled={savingOutcome}
-                      className="w-full mt-2 py-2 rounded-xl bg-[#5B7F63] hover:bg-[#4B6B53] text-white text-[12px] font-medium transition-colors cursor-pointer"
-                    >
-                      {savingOutcome ? 'Saving…' : 'Save result'}
-                    </button>
-                  </div>
-                  )}
-                  {outcomeMessage && <p role="status" className={`text-[12px] font-medium ${noteTone(outcomeMessage.ok)}`}>{outcomeMessage.text}</p>}
-                </div>
-              </div>
-              <LeadQualityPanel lead={lead} reviewPacket={reviewPacket} />
-            </div>
+            <LeadOverview
+              lead={lead}
+              reviewPacket={reviewPacket}
+              score={finalScore}
+              scoreEditor={canChangeScore ? scoreEditor : undefined}
+              result={outcomeOptions.length > 0 ? resultForm : undefined}
+            />
           )}
 
           {/* TAB 2: 3-TOUCH PITCH DRAFT */}
@@ -1560,227 +1026,8 @@ const LeadDetailDialog: React.FC<
             </div>
           )}
 
-          {/* TAB 3: AUDIT & EVIDENCE TRAIL */}
           {activeTab === 'trace' && (
-            <div className="space-y-5 max-w-4xl mx-auto">
-              {/* Warnings */}
-              {lead.enrichment?.promptInjectionDetected && (
-                <div className="bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] border border-[#E6D3B2] dark:border-[rgba(210,153,34,0.35)] rounded-2xl p-5 space-y-2">
-                  <span className="font-semibold text-[13px] text-[#8A6427] dark:text-[#f2cc60] flex items-center gap-2">
-                    <ShieldAlert className="h-4 w-4 shrink-0" /> Please note
-                  </span>
-                  <p className="text-[12px] text-[#9A493D] dark:text-[#ff7b72] break-words">Text on their website looked like instructions meant for an AI. It was ignored.</p>
-                </div>
-              )}
-
-              {/* Multi-Agent Audit Trail */}
-              <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
-                <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc] block">
-                  How this lead was judged
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
-                  {[
-                    ['1. What we read', lead.enrichment?.summary],
-                    ['2. What we decided', lead.scoring?.reasoning],
-                    ['3. What to do now', lead.contactStrategy?.approach],
-                  ].map(([title, text]) => (
-                    <div key={title} className="p-3.5 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d] space-y-1">
-                      <span className="font-semibold text-[#5C7690] dark:text-[#79c0ff] block">{title}</span>
-                      <p className="text-[#58524A] dark:text-[#c9d1d9] break-words">{text || 'Not done yet.'}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {lead.contactStrategy && (
-                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">How to contact them</span>
-                      <p className="text-[12px] text-[#736B60] dark:text-[#8b949e] mt-1">Who to contact, how, and what to say.</p>
-                    </div>
-                    <span className="rounded-full px-2.5 py-1 text-[11px] bg-[#E9EEF2] dark:bg-[rgba(88,166,255,0.12)] text-[#5C7690] dark:text-[#79c0ff]">{humanize(String(lead.contactStrategy.decision || 'needs_review'))}</span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px]">
-                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Contact</span><strong>{humanize(lead.contactStrategy.targetRole)}</strong><p className="text-[#736B60] mt-1">{lead.contactStrategy.targetIdentityConfidence}% sure</p></div>
-                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Best channel</span><strong>{channelLabel(lead.contactStrategy.recommendedChannel)}</strong><p className="text-[#736B60] mt-1">{lead.contactStrategy.channelConfidence}% sure</p></div>
-                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Send as</span><strong>{humanize(lead.contactStrategy.senderMode)}</strong><p className="text-[#736B60] mt-1 break-words">{lead.contactStrategy.senderIdentity}</p></div>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px]">
-                  <div><span className="font-medium text-[#58524A] dark:text-[#c9d1d9] block mb-1">How to approach</span><p className="text-[#58524A] dark:text-[#c9d1d9] leading-relaxed">{lead.contactStrategy.approach}</p></div>
-                  <div><span className="font-medium text-[#58524A] dark:text-[#c9d1d9] block mb-1">Why this way</span><p className="text-[#58524A] dark:text-[#c9d1d9] leading-relaxed">{lead.contactStrategy.reason}</p></div>
-                  </div>
-                  <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] p-3"><span className="font-medium text-[#A8763F] dark:text-[#f0883e] block mb-1">Best thing to mention</span><p className="text-[12px] text-[#58524A] dark:text-[#c9d1d9]">{lead.contactStrategy.strongestAngle}</p></div>
-                  {(lead.contactStrategy.researchNeeded?.length > 0 || lead.contactStrategy.risks?.length > 0) && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px]">
-                    {lead.contactStrategy.researchNeeded?.length > 0 && <div className="rounded-xl bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3"><span className="font-medium text-[#8A6427] dark:text-[#f2cc60] block mb-1">Find out first</span><ul className="list-disc pl-4 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.contactStrategy.researchNeeded.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul></div>}
-                    {lead.contactStrategy.risks?.length > 0 && <div className="rounded-xl bg-[#F5E9E5] dark:bg-[rgba(248,81,73,0.12)] p-3"><span className="font-medium text-[#8A4B3C] dark:text-[#ffaba5] block mb-1">Be careful about</span><ul className="list-disc pl-4 space-y-1 text-[#58524A] dark:text-[#c9d1d9]">{lead.contactStrategy.risks.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul></div>}
-                  </div>}
-                </div>
-              )}
-
-              {/* Contact and social research evidence */}
-              <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Contact research</span>
-                    <p className="text-[12px] text-[#736B60] dark:text-[#8b949e] mt-1">Every contact detail found, and whether it was checked.</p>
-                  </div>
-                  <span className="rounded-full px-2.5 py-1 text-[11px] bg-[#E9F0E9] dark:bg-[rgba(46,160,67,0.16)] text-[#3F5A45] dark:text-[#7ee787]">{contactResearch.length} {contactResearch.length === 1 ? 'check' : 'checks'}</span>
-                </div>
-
-                {contactDiscovery && (
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[12px]">
-                    {[
-                      ['Emails', contactDiscovery.emails?.length || 0],
-                      ['Phone numbers', contactDiscovery.phones?.length || 0],
-                      ['Contact pages', contactDiscovery.contactPages?.length || 0],
-                      ['Contact forms', contactDiscovery.contactForms?.length || 0],
-                      ['WhatsApp links', contactDiscovery.whatsappLinks?.length || 0],
-                    ].map(([label, count]) => <div key={label} className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">{label}</span><strong>{count}</strong></div>)}
-                  </div>
-                )}
-
-                {emailDomainMismatch && (
-                  <div className="rounded-xl border border-[#E3A39A] bg-[#FFF4F1] dark:bg-[rgba(248,81,73,0.12)] p-3 text-[12px] text-[#8A4B3C] dark:text-[#ffaba5]">
-                    <strong>Wrong email?</strong> {observedEmail} does not match their website {websiteHost}, so it will not be used.
-                  </div>
-                )}
-
-                {contactResearch.length > 0 ? (
-                  <div className="space-y-2">
-                    {contactResearch.map((record, index) => (
-                      <div key={`${record.provider}-${record.observedAt}-${index}`} className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 text-[12px]">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] capitalize">{CONTACT_SERVICE_NAMES[record.provider] || record.provider}</span>
-                          <span className={`rounded-full px-2 py-0.5 capitalize ${record.status === 'completed' ? 'bg-[#E9F0E9] text-[#3F5A45] dark:bg-[rgba(46,160,67,0.16)] dark:text-[#7ee787]' : record.status === 'failed' ? 'bg-[#F5E9E5] text-[#8A4B3C] dark:bg-[rgba(248,81,73,0.12)] dark:text-[#ffaba5]' : 'bg-[#FFF8E8] text-[#8A6427] dark:bg-[rgba(210,153,34,0.12)] dark:text-[#f2cc60]'}`}>{humanize(record.status)}</span>
-                        </div>
-                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[#58524A] dark:text-[#c9d1d9]">
-                          {record.email && <span>Email: <strong>{record.email}</strong> · {humanize(record.emailStatus || 'not checked').toLowerCase()}</span>}
-                        </div>
-                        {record.evidence?.length > 0 && <p className="mt-1.5 text-[#736B60] dark:text-[#8b949e]">{record.evidence.join(' ')}</p>}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">No address has been checked yet. The details come from public pages.</p>
-                )}
-
-                {contactDiscovery && (contactDiscovery.emails?.length > 0 || contactDiscovery.phones?.length > 0 || contactDiscovery.contactPages?.length > 0 || contactDiscovery.contactForms?.length > 0 || contactDiscovery.whatsappLinks?.length > 0) && (
-                  <div className="space-y-1.5 text-[12px]">
-                    <span className="font-medium text-[#58524A] dark:text-[#c9d1d9]">Where they were found</span>
-                    {[...(contactDiscovery.emails || []), ...(contactDiscovery.phones || [])].slice(0, 6).map((item, index) => <p key={`${item.kind}-${item.value}-${index}`} className="text-[#736B60] dark:text-[#8b949e] break-all"><strong className="capitalize">{item.kind}</strong>: {item.value} · {item.sourceUrl}</p>)}
-                    {[...(contactDiscovery.contactPages || []), ...(contactDiscovery.contactForms || []), ...(contactDiscovery.whatsappLinks || [])].slice(0, 6).map((url, index) => <a key={`${url}-${index}`} href={url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-[#5C7690] dark:text-[#79c0ff] hover:underline break-all"><ExternalLink className="h-3 w-3 shrink-0" />{url}</a>)}
-                  </div>
-                )}
-              </div>
-
-              <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
-                <div>
-                  <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Social pages</span>
-                  <p className="text-[12px] text-[#736B60] dark:text-[#8b949e] mt-1">Linked on their own website or on Google. You can write to them there when no email address was found.</p>
-                </div>
-                {socialLinks.length
-                  ? <div className="space-y-1.5 text-[12px]">{socialLinks.map((link) => <a key={link.url} href={link.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-[#5C7690] dark:text-[#79c0ff] hover:underline break-all"><ExternalLink className="h-3 w-3 shrink-0" /><strong>{channelLabel(link.platform)}</strong> {link.url}</a>)}</div>
-                  : <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">None were found.</p>}
-              </div>
-
-              {/* Canonical Truth Claims */}
-              <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">Facts and their sources</span>
-                  <span className="text-[12px] text-[#736B60] dark:text-[#8b949e]">{truthLoading ? 'Loading…' : `${truthClaims.length} ${truthClaims.length === 1 ? 'fact' : 'facts'}`}</span>
-                </div>
-                {reviewPacket?.claimValidation?.length > 0 && (
-                  <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-[#58524A] dark:text-[#c9d1d9]">How well they are backed up</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {(['corroborated', 'single_source', 'stale', 'conflicted'] as const).map((status) => {
-                        const count = reviewPacket.claimValidation.filter((item: any) => item.status === status).length;
-                        if (!count) return null;
-                        const styles: Record<string, string> = {
-                          corroborated: 'bg-[#E9F0E9] text-[#3F5A45] dark:bg-[rgba(46,160,67,0.16)] dark:text-[#7ee787]',
-                          single_source: 'bg-[#FFF8E8] text-[#8A6427] dark:bg-[rgba(210,153,34,0.12)] dark:text-[#f2cc60]',
-                          stale: 'bg-[#F5E9E5] text-[#8A4B3C] dark:bg-[rgba(248,81,73,0.12)] dark:text-[#ffaba5]',
-                          conflicted: 'bg-[#EFE9F0] text-[#7A6683] dark:bg-[rgba(163,113,247,0.12)] dark:text-[#d2a8ff]',
-                        };
-                        return <span key={status} className={`rounded-full px-2 py-1 text-[11px] ${styles[status]}`}>{CLAIM_STATUS[status]}: {count}</span>;
-                      })}
-                    </div>
-                  </div>
-                )}
-                {truthClaims.length === 0 ? (
-                  <p className="text-[12px] text-[#736B60] dark:text-[#8b949e]">No facts have been saved for this lead yet.</p>
-                ) : (
-                  <div className="space-y-2 max-h-64 overflow-y-auto custom-scrollbar">
-                    {truthClaims.map((claim) => {
-                      const validation = reviewPacket?.claimValidation?.find((item: any) => item.claimId === claim.id);
-                      return (
-                      <div key={claim.id} className="p-2.5 bg-[#FAF8F4] dark:bg-[#21262d] rounded-xl border border-[#F0EBE0] dark:border-[#30363d] text-[12px]">
-                        <div className="flex items-start justify-between gap-2 flex-wrap">
-                          <span className="font-semibold text-[#2C2924] dark:text-[#f0f6fc] break-words">{claimLabel(claim.predicate)}</span>
-                          <span className="text-[#5C7690] dark:text-[#79c0ff] shrink-0">{CLAIM_STATUS[validation?.status || claim.status] || humanize(validation?.status || claim.status)}</span>
-                        </div>
-                        <p className="text-[#58524A] dark:text-[#c9d1d9] mt-1 break-words">
-                          {formatValue(claim.value)}
-                        </p>
-                        <p className="text-[#736B60] dark:text-[#8b949e] mt-1 break-all">
-                          {sourceLabel(claim.source?.kind)} · {claim.source?.observedAt ? new Date(claim.source.observedAt).toLocaleDateString() : 'date not saved'} {claim.source?.url ? `· ${claim.source.url}` : ''}
-                        </p>
-                      </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {reviewPacketError && <p role="alert" className="text-[12.5px] text-[#A85F4F] dark:text-[#ff7b72]">The history could not be loaded: {reviewPacketError}</p>}
-              {reviewPacket && (
-                <div className="bg-white dark:bg-[#161b22] border border-[#E6E0D4] dark:border-[#30363d] rounded-2xl p-5 shadow-xs space-y-4">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[13px] text-[#2C2924] dark:text-[#f0f6fc]">History</span>
-                    <span className="text-[12px] text-[#736B60] dark:text-[#8b949e]">{reviewPacket.statusTransitions?.length || 0} stage changes</span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
-                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Reviews</span><strong>{reviewPacket.humanReviews?.length || 0}</strong></div>
-                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Times contacted</span><strong>{(reviewPacket.outreachAttempts || []).filter((attempt: any) => attempt.status !== 'failed').length}</strong></div>
-                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Facts</span><strong>{reviewPacket.claimSummary?.active || 0} current · {reviewPacket.claimSummary?.expired || 0} expired</strong></div>
-                    <div className="rounded-xl bg-[#FAF8F4] dark:bg-[#21262d] p-2.5"><span className="text-[#736B60] block">Changes noticed</span><strong>{reviewPacket.temporal?.triggers?.length || 0}</strong></div>
-                  </div>
-                  <div className="rounded-xl border border-[#E6E0D4] dark:border-[#30363d] bg-[#FAF8F4] dark:bg-[#21262d] p-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-[#736B60]">Cost of checking this lead</span>
-                      <strong>${Number(reviewPacket.costs?.totalUsd || 0).toFixed(4)}</strong>
-                    </div>
-                    {reviewPacket.costs?.entries?.length > 0 ? (
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {reviewPacket.costs.entries.map((entry: any, index: number) => (
-                          <span key={`${entry.provider}-${entry.stage}-${index}`} className="rounded-full bg-white dark:bg-[#161b22] px-2 py-0.5 border border-[#EAE4D9] dark:border-[#30363d] text-[11px]">
-                            {humanize(entry.provider)} · {humanize(entry.stage)} · ${Number(entry.amountUsd || 0).toFixed(4)}
-                          </span>
-                        ))}
-                      </div>
-                    ) : <p className="mt-1 text-[11px] text-[#736B60]">Nothing was charged.</p>}
-                  </div>
-                  {reviewPacket.temporal?.triggers?.length > 0 && <div className="rounded-xl border border-[#E7C98B] dark:border-[#6e561c] bg-[#FFF8E8] dark:bg-[rgba(210,153,34,0.12)] p-3 space-y-1.5"><span className="font-semibold text-[#8A6427] dark:text-[#f2cc60]">Changes detected</span>{reviewPacket.temporal.triggers.map((trigger: any, index: number) => <div key={`${trigger.id || 'trigger'}-${index}`} className="text-[12px] text-[#58524A] dark:text-[#c9d1d9]"><strong>{humanize(String(trigger.type || 'change'))}</strong>{` · ${formatValue(trigger.previousValue)} → ${formatValue(trigger.currentValue)}`}<div className="text-[#736B60] mt-0.5">Noticed {trigger.detectedAt ? new Date(trigger.detectedAt).toLocaleString() : 'unknown'} · no longer counts after {trigger.expiresAt ? new Date(trigger.expiresAt).toLocaleDateString() : 'unknown'}</div>{trigger.evidence?.length ? <div className="mt-0.5">{trigger.evidence.join(' ')}</div> : null}</div>)}</div>}
-                  <div className="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar">
-                    {(reviewPacket.statusTransitions || []).slice(-8).reverse().map((transition: any, index: number) => (
-                      <div key={`${transition.changedAt}-${index}`} className="flex items-center justify-between gap-3 text-[12px] border-b border-[#F0EBE0] dark:border-[#30363d] pb-1.5">
-                        <span>{statusLabel(transition.fromStatus)} → {statusLabel(transition.toStatus)}</span>
-                        <span className="text-[#736B60] shrink-0">{transition.changedAt ? new Date(transition.changedAt).toLocaleString() : 'unknown'}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="text-[12px] text-[#736B60] dark:text-[#8b949e]">
-                    Places this lead was found: {reviewPacket.sourceObservations?.length || 0}
-                    {reviewPacket.sourceObservations?.map((observation: any, index: number) => (
-                      <span key={`${observation.sourceKind}-${index}`} className="ml-2 inline-flex rounded-full bg-[#FAF8F4] dark:bg-[#21262d] px-2 py-0.5 border border-[#EAE4D9] dark:border-[#30363d]">{humanize(observation.sourceKind)}</span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+            <LeadEvidence lead={lead} reviewPacket={reviewPacket} claims={truthClaims} loading={truthLoading} error={reviewPacketError} />
           )}
         </div>
 

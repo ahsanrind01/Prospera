@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { assessClaimCorroboration, makeTruthClaim } from '../lib/leadEngine/leadTruth';
 import { harvestSignals } from '../lib/signals/signalHarvester';
-import { factInWords, newsOf, openingTimes, socialPages, waysIn, whyNotRead } from '../src/lib/leadFacts';
+import { factInWords, findingInWords, newsOf, notKnown, openingTimes, ownerReplies, socialPages, waysIn, weakPoints, whyNotRead } from '../src/lib/leadFacts';
 import type { LeadRecord, LeadTruthSourceKind } from '../src/types';
 
 const NOW = Date.parse('2026-12-25T12:00:00Z');
@@ -76,4 +76,19 @@ export async function testLeadFacts() {
   const pages = socialPages({ raw: { socialLinks: [{ platform: 'facebook', url: 'https://www.facebook.com/oakplumbing/', source: 'website' }] },
     enrichment: { detectedSocialUrls: ['https://facebook.com/OakPlumbing', 'https://x.com/oak', 'javascript:alert(1)'] } } as unknown as LeadRecord);
   assert.deepEqual(pages.map((page) => page.platform), ['Facebook', 'X']);
+
+  // 9. The website check in plain words, also on leads that were checked long ago, and nothing twice.
+  const part = (deficiencies: string[], status = 'observed') => ({ score: 1, max: 8, status, confidence: 'high', deficiencies, evidence: [] });
+  assert.deepEqual(weakPoints({ ...site, signals: ['Customers cannot book online', 'The site uses a free website-builder address'], websiteAudit: { dimensions: {
+    seo: part(['Missing meta description', 'No description for the results on Google']), bookingCapability: part(['No online booking']),
+    accessibility: part(['2 image(s) lack explicit alt text']), trust: part(['Trust signals could not be fully verified'], 'unknown'),
+  } } }), ['The site uses a free website-builder address', 'No description for the results on Google']);
+  assert.equal(findingInWords('Thin visible content (130 words inspected)'), 'Very little text (130 words)');
+  assert.equal(ownerReplies({ negativeReviewCount: 3, unansweredNegativeReviewCount: 3 } as any), 'We read 3 bad reviews, and the owner answered none of them.');
+  assert.equal(ownerReplies({ negativeReviewCount: 0 } as any), null);
+
+  // 10. What is missing is said once, with the reason, and never for something that is there.
+  const known = { raw: { ...business, openingHours: [day('Monday', 'Closed')], decisionMakerResearch: { name: 'Ann Oak' } }, enrichment: { ...site, detectedEmail: 'ann@oak.example', pageSpeed: {}, reviewIntelligence: { analyzedReviewCount: 3 } } };
+  assert.deepEqual(notKnown(known as any), []);
+  assert.equal(notKnown({ raw: { name: 'Oak' }, enrichment: { ...site } } as any).length, 7);
 }

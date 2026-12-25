@@ -1,4 +1,4 @@
-import type { EnrichmentOutput, HarvestedSignal, InquiryPathStatus, LeadRecord, RawLeadData, SiteToolKind, UnreadReason } from '../types';
+import type { EnrichmentOutput, HarvestedSignal, InquiryPathStatus, LeadRecord, RawLeadData, ReviewIntelligence, SiteToolKind, UnreadReason } from '../types';
 import { channelLabel, formatValue, humanize, websiteLabel, type Tone } from './labels';
 
 /**
@@ -84,9 +84,90 @@ export const siteToolNames = (site?: EnrichmentOutput | null): string[] =>
   (site?.siteTools || []).map((tool) => `${tool.name} (${TOOLS[tool.kind] || humanize(tool.kind).toLowerCase()})`);
 
 /** These sentences repeat what the lead window already shows in its own rows. */
-const SHOWN_ELSEWHERE = /^(?:Email on the site|Tools found on the site|Customers cannot book online|No contact or quote form|The site has no HTTPS|The page is not set up for phone|The footer still says|The site says the business is hiring|Advertising tags found|The business profile lists no website|A website with this name exists)/;
-/** What else we noticed on the website. */
-export const otherSiteNotes = (site?: EnrichmentOutput | null): string[] => (site?.signals || []).filter((note) => !SHOWN_ELSEWHERE.test(note));
+const SHOWN_ELSEWHERE = /^(?:Email on the site|The search description is missing|There is no website|Companies House lists|Tools found on the site|Customers cannot book online|No contact or quote form|The site has no HTTPS|The page is not set up for phone|The footer still says|The site says the business is hiring|Advertising tags found|The business profile lists no website|A website with this name exists)/;
+
+/** The parts of the website score, as shown in its details. */
+export const WEBSITE_PARTS: Record<string, string> = {
+  performance: 'Speed', mobileUx: 'Phone screens', accessibility: 'Easy to use for everyone', seo: 'Found on Google', contentQuality: 'Text',
+  conversionUx: 'Ways to get in touch', trust: 'Trust', modernity: 'Up to date', security: 'Secure', bookingCapability: 'Online booking',
+  ecommerceCapability: 'Sells online', technicalHealth: 'Opens without errors',
+};
+
+/** Leads that were checked before December 2026 store these findings in technical words. */
+const OLD_FINDINGS: Array<[RegExp, string | ((match: RegExpMatchArray) => string)]> = [
+  [/^DOM content loaded after (\d+)ms/, (match) => `The page took ${(Number(match[1]) / 1000).toFixed(1)} seconds to load`],
+  [/^Missing reliable responsive/, 'The page is not set up for phone screens'],
+  [/^Missing meta description/, 'No description for the results on Google'],
+  [/^Missing canonical link/, 'No main address is named for Google (canonical link)'],
+  [/^Missing LocalBusiness/, 'No business details in a form that Google can read (structured data)'],
+  [/^Thin visible content \((\d+) words/, (match) => `Very little text (${match[1]} words)`],
+  [/^Missing clear H1/, 'No main heading'],
+  [/^Only one page was inspected/, 'We could read only one page'],
+  [/^No contact or quote form detected/, 'No contact or quote form'],
+  [/^No direct call or WhatsApp/, 'No phone number or WhatsApp link to tap'],
+  [/^No testimonials/, 'No customer reviews on the site'],
+  [/^No credentials/, 'No license or certificate is shown'],
+  [/^Outdated copyright year (\d+)/, (match) => `The footer still says ${match[1]}`],
+  [/^Legacy hosting/, 'Very old hosting'],
+  [/^HTTPS certificate validation/, 'The security certificate is not valid'],
+  [/^Site is HTTP-only/, 'The connection is not secure (no HTTPS)'],
+  [/^No online booking, scheduling/, 'No online booking'],
+  [/^No e-commerce/, 'Nothing is sold online'],
+  [/^Website is unreachable/, 'The website does not open'],
+  [/^HTTP status (\w+)/, (match) => `The page answered with error ${match[1]}`],
+  [/^(\d+) image\(s\) lack/, (match) => `Pictures without a description for blind visitors: ${match[1]}`],
+  [/^(\d+) form control\(s\)/, (match) => `Form fields without a name: ${match[1]}`],
+  [/^Heading hierarchy/, 'The headings are not in order'],
+  [/^No semantic layout/, 'The parts of the page are not marked for screen readers'],
+];
+/** One finding of the website check in plain words. */
+export function findingInWords(finding: string): string {
+  for (const [old, words] of OLD_FINDINGS) {
+    const match = finding.match(old);
+    if (match) return typeof words === 'string' ? words : words(match);
+  }
+  return finding;
+}
+
+/** The window shows these in rows of their own, or they say nothing about the business. */
+const OWN_ROW = /^(?:No contact or quote form|No online booking|The page is not set up for phone|The footer still says|The security certificate|The connection is not secure|Nothing is sold online|We could read only one page|The website does not open)/;
+/** What is weak about the website, without what has a row of its own. What only a developer cares about stays in the score details. */
+export function weakPoints(site?: EnrichmentOutput | null): string[] {
+  if (!site || site.unreadReason) return [];
+  const notes = (site.signals || []).filter((note) => !SHOWN_ELSEWHERE.test(note));
+  const findings = Object.entries(site.websiteAudit?.dimensions || {})
+    .filter(([part, result]) => part !== 'accessibility' && result.status === 'observed')
+    .flatMap(([, result]) => (result.deficiencies || []).map(findingInWords))
+    .filter((finding) => !OWN_ROW.test(finding));
+  return [...new Set([...notes, ...findings])];
+}
+
+/** How the owner treats bad reviews, counted over the reviews that we read. */
+export function ownerReplies(reviews?: ReviewIntelligence | null): string | null {
+  const bad = reviews?.negativeReviewCount || 0;
+  if (!bad) return null;
+  const answered = bad - (reviews!.unansweredNegativeReviewCount ?? bad);
+  if (bad === 1) return `We read 1 bad review, and the owner ${answered ? 'answered it' : 'did not answer it'}.`;
+  return `We read ${bad} bad reviews, and the owner answered ${answered === 0 ? 'none' : answered === bad ? 'all' : answered} of them.`;
+}
+
+/** What the lead window cannot show, each with the reason, in place of empty boxes. */
+export function notKnown(lead: LeadRecord): string[] {
+  const { raw, enrichment: site } = lead;
+  if (!site) return ['The app has not read the website of this business yet, so most details are missing. They come when it works on this lead.'];
+  const read = site.reviewIntelligence?.analyzedReviewCount || 0;
+  return [
+    !raw.decisionMakerResearch && !site.ownerName && 'The name of the owner: neither the website nor a signed reply to a review gives one.',
+    !site.detectedEmail && !raw.email && 'An email address: none is published, or no guess could be confirmed.',
+    !raw.phone && 'A phone number: Google lists none.',
+    !read && ((raw.rating || 0) >= 4.95 && (raw.userRatingsTotal || 0) < 60
+      ? 'What customers complain about: with this rating there can be no bad review, so none were read.'
+      : 'What customers complain about: no review was read. That needs an Apify or SerpAPI key, and the app reads them only for leads that it works on.'),
+    !raw.openingHours?.length && 'Opening hours: Google gave none.',
+    !raw.rating && 'A Google rating: there is none.',
+    site.pageSpeed === undefined && site.hasWebsite && !site.unreadReason && 'The Google speed test: it did not run for this website.',
+  ].filter((line): line is string => Boolean(line));
+}
 
 const SOCIAL = [['facebook.com', 'facebook'], ['instagram.com', 'instagram'], ['linkedin.com', 'linkedin'], ['tiktok.com', 'tiktok'], ['youtube.com', 'youtube'], ['twitter.com', 'x'], ['x.com', 'x']] as const;
 
@@ -156,3 +237,9 @@ export function factInWords(claim: { predicate: string; value: unknown; observat
   if (value && typeof value === 'object' && !Array.isArray(value)) return { name, text: observation || formatValue(value) };
   return { name, text: formatValue(value) };
 }
+
+const SOURCE_NAMES: Record<string, string> = {
+  google_maps: 'Google Maps', apify_google_maps: 'Google Maps', serpapi: 'Google Maps', openstreetmap: 'OpenStreetMap', osm: 'OpenStreetMap', directory: 'Google Maps', website: 'Their website', search: 'A web search', operator: 'Added by you',
+};
+/** Where a business was found, in plain words. */
+export const sourceName = (kind?: string | null): string => (kind ? SOURCE_NAMES[kind] || humanize(kind) : '');

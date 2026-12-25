@@ -95,6 +95,7 @@ export const leads = pgTable(
     recheckAfter: text('recheck_after'),
     contactRoutes: jsonb('contact_routes').$type<ContactRoute[]>(),
     nextReviewAt: text('next_review_at'),
+    /** Filled by older versions. The changes stand in signal_harvest, each with its end date. */
     currentTrigger: text('current_trigger'),
     decisionSummary: jsonb('decision_summary').$type<DecisionSummary>(),
     raw: jsonb('raw').$type<RawLeadData>().notNull(),

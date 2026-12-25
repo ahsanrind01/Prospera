@@ -79,11 +79,6 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
         : 'non_english_or_unknown';
   const coverageConfidence = languageCoverage === 'english' ? 0.9 : languageCoverage === 'mixed' ? 0.55 : 0.2;
   const ownerResponseCoverage = negativeReviewCount > 0 ? negativeReviewsWithResponse / negativeReviewCount : null;
-  const ownerResponseEvidence = negativeReviewCount > 0
-    ? [negativeReviewCount === 1
-      ? `We read 1 bad review, and the owner ${negativeReviewsWithResponse ? 'answered it' : 'did not answer it'}.`
-      : `We read ${negativeReviewCount} bad reviews, and the owner answered ${negativeReviewsWithResponse === 0 ? 'none' : negativeReviewsWithResponse === negativeReviewCount ? 'all' : negativeReviewsWithResponse} of them.`]
-    : [];
   const entityMatchConfidence = analyzedReviewCount > 0 ? Math.max(0, Math.round((1 - categoryMismatchCount / analyzedReviewCount) * 100)) : 0;
   const reviewCount = lead.userRatingsTotal || reviews.length;
   const minimumReviews = minimumReviewsForConclusion(reviewCount);
@@ -91,9 +86,6 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
   const coverageStatus = analyzedReviewCount >= minimumReviews && recentReviewCount >= Math.min(5, minimumReviews)
     ? 'sufficient' as const
     : analyzedReviewCount >= Math.min(10, minimumReviews) ? 'directional' as const : 'thin' as const;
-  const reviewEntityWarning = categoryMismatchCount > 0
-    ? `${categoryMismatchCount} sampled review${categoryMismatchCount === 1 ? '' : 's'} was excluded because its language appeared inconsistent with the business category.`
-    : undefined;
   return {
     rating: typeof lead.rating === 'number' ? lead.rating : null,
     reviewCount,
@@ -111,12 +103,7 @@ export function analyzeReviewIntelligence(lead: RawLeadData, reviews: PublicRevi
     negativeReviewCount,
     ownerResponseCoverage,
     unansweredNegativeReviewCount,
-    ownerResponseEvidence,
     categoryMismatchCount,
     entityMatchConfidence,
-    reviewEntityWarning,
-    interpretationWarning: coverageStatus !== 'sufficient'
-      ? `Only ${analyzedReviewCount}/${reviewCount} reviews were analyzed; broad reputation conclusions require ${minimumReviews} current reviews, but any explicit or repeated digital-friction evidence is available as a capped directional signal.`
-      : languageCoverage === 'english' ? undefined : 'Only English reviews are read for complaints, so some may have been missed.',
   };
 }

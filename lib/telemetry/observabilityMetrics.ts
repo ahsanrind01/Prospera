@@ -22,7 +22,7 @@ export function buildLeadCoverageMetrics(leads: LeadRecord[]) {
   const reviewText = scored.filter((lead) => (lead.raw.publicReviewSnippets || []).length > 0);
   const verifiedEmail = scored.filter((lead) => lead.enrichment?.contactResearch?.some((record) => record.emailStatus === 'valid'));
   const reviewSampled = scored.filter((lead) => (lead.raw.publicReviewSnippets || []).length > 0);
-  const ownerResponseObserved = reviewSampled.filter((lead) => (lead.enrichment?.reviewIntelligence?.ownerResponseEvidence || []).length > 0);
+  const ownerResponseObserved = reviewSampled.filter((lead) => (lead.enrichment?.reviewIntelligence?.negativeReviewCount || 0) > 0);
   return {
     denominator: scored.length,
     reviewText: { populated: reviewText.length, coverageRate: pct(reviewText.length, scored.length), applicableCoverageRate: pct(reviewText.length, reviewEligible.length) },

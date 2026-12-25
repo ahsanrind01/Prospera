@@ -651,11 +651,8 @@ export interface ReviewIntelligence {
   negativeReviewCount?: number;
   ownerResponseCoverage?: number | null;
   unansweredNegativeReviewCount?: number;
-  ownerResponseEvidence?: string[];
   categoryMismatchCount?: number;
   entityMatchConfidence?: number;
-  reviewEntityWarning?: string;
-  interpretationWarning?: string;
 }
 
 export interface WebsiteAuditDimension {
@@ -865,7 +862,6 @@ export interface LeadRecord {
   nurtureReason?: string | null;
   recheckAfter?: string | null;
   nextReviewAt?: string | null;
-  currentTrigger?: string | null;
   decisionSummary?: DecisionSummary;
   raw: RawLeadData;
   isSynthetic?: boolean;

@@ -225,10 +225,10 @@ function readAccessibility(html: string): { score: number; deficiencies: string[
       (inputs.length === 0 ? 2 : Math.max(0, 2 - Math.min(2, missingLabels))) +
       (headingIssue ? 0 : 1) + (hasLandmark ? 1 : 0))),
     deficiencies: [
-      missingAlt > 0 ? `${missingAlt} image(s) lack explicit alt text` : '',
-      missingLabels > 0 ? `${missingLabels} form control(s) may lack associated labels` : '',
-      headingIssue ? 'Heading hierarchy skips levels or does not begin with H1' : '',
-      !hasLandmark ? 'No semantic layout landmark was detected' : '',
+      missingAlt > 0 ? `Pictures without a description for blind visitors: ${missingAlt}` : '',
+      missingLabels > 0 ? `Form fields without a name: ${missingLabels}` : '',
+      headingIssue ? 'The headings are not in order' : '',
+      !hasLandmark ? 'The parts of the page are not marked for screen readers' : '',
     ].filter(Boolean),
   };
 }

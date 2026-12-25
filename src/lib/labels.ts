@@ -163,3 +163,6 @@ export function formatValue(value: unknown): string {
 }
 
 export const leadCount = (count: number) => `${count} ${count === 1 ? 'lead' : 'leads'}`;
+
+/** A star rating with one digit after the point, as Google shows it. */
+export const starRating = (rating: number) => `${Number(rating.toFixed(1))}★`;
