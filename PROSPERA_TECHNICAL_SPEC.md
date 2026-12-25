@@ -385,7 +385,7 @@ It runs only when an address can still change the decision. The order is by how 
 
 **Is it alive?** Does the domain accept mail (own DNS question, free), then QuickEmailVerification, then ZeroBounce. The result is `valid`, `invalid`, `catch_all` (accepts everything, so nobody knows) or `unknown`. An unchecked address is still an address (Law 2).
 
-**A check gets old.** `valid` counts for 30 days and only for the address that was checked (`emailCheck` in `contactRoutes.ts`). After that the address is "not checked" again, the lead window says so, and **Check again** asks once more. An old `valid` from Hunter is checked again too. Reason: people leave and mailboxes are closed, and too many emails that come back put the next ones into the spam folder.
+**A check gets old.** `valid` counts for 30 days and only for the address that was checked (`emailCheck` in `contactRoutes.ts`). After that the address is "not checked" again, the lead window says so, and **Check again** asks once more. An old `valid` from Hunter is checked again too. The weekly look at a good lead does not buy a new check in the first 15 days; after that it renews it. When the free checks are used up that day, the earlier answer keeps counting until its 30 days are over. Reason: people leave and mailboxes are closed, and too many emails that come back put the next ones into the spam folder.
 
 An address that came back once is never used again.
 

@@ -193,6 +193,39 @@ export async function testContactResearch() {
     assert.equal(phone.phoneValid, true);
     assert.equal(assessContactVerification({ ...elm, country: 'UK', city: 'Leeds', address: 'Leeds, UK', phone: '07911 123456' }).phoneLineType, 'mobile');
     assert.equal(assessContactVerification({ ...elm, phone: '000-000-0000' }).phone, 'invalid');
+
+    // The app looks at good leads every week. A check counts for 30 days, so it is not bought again each time, and a day
+    // without free checks does not make a good address "not checked".
+    const maple = lead('Maple Plumbing');
+    const owner = `mike@${domainOf(maple)}`;
+    world({ mailboxes: { [owner]: 'valid' }, hunter: [{ value: owner, type: 'personal', position: 'Owner', confidence: 95 }] });
+    const first = site();
+    applyContactResearch(maple, first, await researchContacts(maple, first, accepts));
+    assert.equal(emailCheck(maple, first)?.fresh, true);
+    let copies = 0;
+    const checkedDaysAgo = (days: number) => {
+      const copy = structuredClone(maple);
+      const at = new Date(Date.now() - days * 86_400_000).toISOString();
+      copy.placeId += `-${copies++}`;
+      Object.assign(copy.contactVerification.emailConfirmed, { at, record: { ...copy.contactVerification.emailConfirmed.record, observedAt: at } });
+      return copy;
+    };
+    const again = async (raw: any, options: object) => {
+      world(options);
+      const enrichment = site();
+      applyContactResearch(raw, enrichment, await researchContacts(raw, enrichment, accepts));
+      return emailCheck(raw, enrichment);
+    };
+    assert.deepEqual(await again(checkedDaysAgo(8), {}), { daysAgo: 8, fresh: true }, 'it stays the check of that day');
+    assert.equal(calls.length, 0, 'a check of last week costs nothing');
+    assert.equal((await again(checkedDaysAgo(20), { mailboxes: { [owner]: 'valid' }, hunter: [{ value: owner, type: 'generic', confidence: 90 }] }))?.daysAgo, 0, 'renewed before it runs out');
+    assert.deepEqual(await again(checkedDaysAgo(20), { checkerStatus: 402, zero: { error: 'out of credits' } }), { daysAgo: 20, fresh: true });
+    const closed = checkedDaysAgo(20);
+    await again(closed, { mailboxes: {}, hunter: [{ value: owner, type: 'generic', confidence: 90 }] });
+    assert.notEqual(closed.contactVerification.email, 'provider_verified', 'a new "no such mailbox" wins');
+    const bounced = checkedDaysAgo(3);
+    bounced.bouncedEmails = [owner];
+    assert.equal(await again(bounced, {}), null, 'an email that came back wins over every check');
     console.log('✅ Contact research: one checked address, never another firm\'s.');
   } finally {
     globalThis.fetch = originalFetch;

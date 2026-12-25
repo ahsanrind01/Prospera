@@ -63,6 +63,14 @@ function publishedAddresses(lead: RawLeadData, enrichment: EnrichmentOutput, obs
   return seen;
 }
 
+/** An earlier check that still counts, as the answer to a new search. Without the ones that were proven wrong since. */
+function earlierCheck(lead: RawLeadData): { daysAgo: number; result: ContactResearchResult } | null {
+  const { address, at, record, evidence } = lead.contactVerification?.emailConfirmed || {};
+  if (!address || !record || !evidence || lead.bouncedEmails?.includes(address)) return null;
+  const daysAgo = (Date.now() - Date.parse(at!)) / 86_400_000;
+  return daysAgo < EMAIL_CHECK_DAYS ? { daysAgo, result: { email: address, emailStatus: 'valid', evidence, records: [record] } } : null;
+}
+
 /**
  * Finds one address that a person at the business reads. The order is by how
  * sure the address is, and the search stops at the first one that is alive:
@@ -73,6 +81,11 @@ export async function researchContacts(
   enrichment: EnrichmentOutput,
   acceptsMail: (domain: string) => Promise<boolean | null> = domainAcceptsMail,
 ): Promise<ContactResearchResult> {
+  // Good leads are looked at every week. In the first half of its time a check is not bought again, and the second half
+  // is long enough to renew it before it ends.
+  const earlier = earlierCheck(lead);
+  if (earlier && earlier.daysAgo < EMAIL_CHECK_DAYS / 2) return earlier.result;
+
   const observedAt = new Date().toISOString();
   const website = isOwnedBusinessWebsite(lead.website) ? lead.website! : null;
   const published = publishedAddresses(lead, enrichment, observedAt);
@@ -147,6 +160,11 @@ export async function researchContacts(
   // jobs@ or billing@ is better than nothing, but only then.
   for (const address of ranked.filter(isSideInbox).slice(0, 1)) if (!settled()) await consider(published.get(address)!);
 
+  // Nobody could answer today, for example because the free checks are used up. The earlier answer still counts.
+  const { email: address = null } = earlier?.result || {};
+  const answered = records.some((record) => record.email === address && record.emailStatus && record.emailStatus !== 'unknown');
+  if (earlier && !answered) return { ...earlier.result, records: [...records, ...earlier.result.records] };
+
   const chosen = best as { evidence: ContactDiscoveryEvidence; status: EmailStatus } | null;
   const result: ContactResearchResult = { email: chosen?.evidence.value || null, emailStatus: chosen?.status || null, evidence: chosen?.evidence || null, records };
   // A failed or skipped call should be tried again next time, not remembered.
@@ -167,7 +185,9 @@ export function applyContactResearch(raw: RawLeadData, enrichment: EnrichmentOut
   raw.contactVerification = assessContactVerification(raw, enrichment);
   if (found.emailStatus === 'valid') {
     raw.contactVerification.email = 'provider_verified';
-    raw.contactVerification.emailConfirmed = { address: found.email!.toLowerCase(), at: found.records.filter((record) => record.emailStatus === 'valid').at(-1)?.observedAt || new Date().toISOString() };
+    const address = found.email!.toLowerCase();
+    const record = found.records.filter((item) => item.emailStatus === 'valid' && item.email?.toLowerCase() === address).at(-1);
+    raw.contactVerification.emailConfirmed = { address, at: record?.observedAt || new Date().toISOString(), record, evidence: found.evidence };
     raw.contactVerification.hasActuallyVerifiedPath = true;
   } else if (isDeadAddress(found.emailStatus)) {
     raw.contactVerification.email = 'invalid';
