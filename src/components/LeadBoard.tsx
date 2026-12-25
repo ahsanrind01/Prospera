@@ -48,6 +48,8 @@ interface LeadBoardProps {
   onOpenLogs?: (runId?: string) => void;
   onRejectLead: (leadId: string) => void;
   onSendLead: (leadId: string) => void;
+  /** Emails go out from the lead window, where the user reads who gets them. */
+  appSendsEmail?: boolean;
   onBulkApprove?: (leadIds: string[]) => void;
   onBulkReject?: (leadIds: string[]) => void;
   onBulkSend?: (leadIds: string[]) => void;
@@ -76,6 +78,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
   onOpenLogs,
   onRejectLead,
   onSendLead,
+  appSendsEmail,
   onBulkApprove,
   onBulkReject,
   onBulkSend,
@@ -312,6 +315,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
       onApprove={onApproveLead ? () => onApproveLead(lead.id) : undefined}
       onReject={() => onRejectLead(lead.id)}
       onSend={() => onSendLead(lead.id)}
+      appSends={appSendsEmail && lead.draft?.channel === 'email'}
       onCheckAgain={onCheckAgain ? () => onCheckAgain(lead.id) : undefined}
     />
   );

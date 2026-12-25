@@ -930,6 +930,7 @@ export interface LeadRecord {
   salesOutcome?: SalesOutcome;
   approvedAt?: string | null;
   sentAt?: string | null;
+  /** "simulated": the user sent it by hand. What became of an email that the app sent stands in its OutreachAttempt. */
   deliveryStatus?: 'not_sent' | 'simulated' | 'queued' | 'provider_accepted' | 'delivered' | 'failed' | 'suppressed';
   deliveryAttemptKey?: string | null;
   rejectedAt?: string | null;
@@ -937,6 +938,37 @@ export interface LeadRecord {
   createdAt: string;
   updatedAt: string;
 }
+
+/** One message to a business, or one call. */
+export interface OutreachAttempt {
+  idempotencyKey: string;
+  /** The channel and the address, for example "email:info@example.com". */
+  contactKey: string;
+  leadId: string;
+  channel: string;
+  /**
+   * What the user did by hand is "manual_recorded" ("simulated" in older
+   * versions). The app's own emails go from "sending" (perhaps out already) to
+   * "accepted" and "delivered". "failed" means that nobody got it.
+   */
+  status: string;
+  createdAt: string;
+  /** Only for emails that the app sent: the id at SendCorex, and the Message-ID that a follow-up answers to. */
+  providerMessageId?: string | null;
+  messageId?: string | null;
+  /** 1 is the first email, 2 to 4 are the follow-ups. */
+  touch?: number | null;
+  /** What came back: bounce_hard, bounce_soft, blocked, dropped or complaint. */
+  report?: string | null;
+  reportedAt?: string | null;
+}
+
+/** Can the app itself send the next email to this lead? */
+export type EmailSending =
+  /** No SendCorex key, so everything is sent by hand. */
+  | { on: false }
+  /** `blocked` says why this one has to wait or has to go out by hand. */
+  | { on: true; blocked: string | null; from: string; to: string | null; sentToday: number; dailyLimit: number };
 
 export interface TemporalTrigger {
   id: string;

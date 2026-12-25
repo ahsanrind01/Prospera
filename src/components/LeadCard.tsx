@@ -90,11 +90,13 @@ export interface LeadCardProps {
   onApprove?: () => void;
   onReject: () => void;
   onSend: () => void;
+  /** The app sends this email itself, from the lead window. */
+  appSends?: boolean;
   onCheckAgain?: () => void;
 }
 
 export const LeadCard: React.FC<LeadCardProps> = ({
-  lead, isSelected, isDuplicate, detailed, showStatus, onOpen, onToggleSelect, onApprove, onReject, onSend, onCheckAgain,
+  lead, isSelected, isDuplicate, detailed, showStatus, onOpen, onToggleSelect, onApprove, onReject, onSend, appSends, onCheckAgain,
 }) => {
   const isSample = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
   const step = STEPS[lead.status];
@@ -237,12 +239,12 @@ export const LeadCard: React.FC<LeadCardProps> = ({
       {lead.status === 'approved' && (
         <button
           type="button"
-          onClick={stop(onSend)}
+          onClick={stop(appSends ? onOpen : onSend)}
           disabled={isSample}
-          title={isSample ? 'This is a sample lead, so it cannot be sent' : 'Records the message as sent. Prospera does not deliver it for you'}
+          title={isSample ? 'This is a sample lead, so it cannot be sent' : appSends ? 'Opens the lead. You send the email there' : 'Records the message as sent. Prospera does not deliver it for you'}
           className="w-full py-1.5 px-2 rounded-lg text-[12px] font-medium border border-[#CAD8E2] bg-[#E9EEF2] hover:bg-[#DDE6ED] text-[#405B73] flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          <Send className="h-3.5 w-3.5" /> Mark as sent
+          <Send className="h-3.5 w-3.5" /> {appSends ? 'Send email…' : 'Mark as sent'}
         </button>
       )}
 

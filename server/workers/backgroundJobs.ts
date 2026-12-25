@@ -8,6 +8,7 @@ import { expireDemoAgents } from '../services/proof/demoAgentBuilder';
 import { expireProofAssets } from '../services/proof/proofAssetRenderer';
 import { remindAboutVisitors } from '../services/proof/demoEngagementSignals';
 import { recomputeCalibration } from '../services/calibration/recomputeCalibration';
+import { followSentEmails } from '../services/outreach/deliveryReports';
 import { startRecheck } from './recheckLeads';
 
 let timers: NodeJS.Timeout[] = [];
@@ -37,6 +38,15 @@ export function startBackgroundJobs(): void {
   }, 15 * 60 * 1000);
   proofAndDemoExpiryTimer.unref?.();
   timers.push(proofAndDemoExpiryTimer);
+
+  // Who said no and which address is dead. Also soon after the start, because the app may have been off for days.
+  const readReports = () => void followSentEmails().catch((err: any) => {
+    logger.error({ err: err.message }, '[SendCorex] The delivery reports could not be read');
+  });
+  for (const timer of [setTimeout(readReports, 60 * 1000), setInterval(readReports, 15 * 60 * 1000)]) {
+    timer.unref?.();
+    timers.push(timer);
+  }
 
   const nightlyCalibrationTimer = setInterval(() => {
     void recomputeCalibration().catch((err: any) => {

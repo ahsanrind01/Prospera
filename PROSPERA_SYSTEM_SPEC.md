@@ -29,7 +29,7 @@ This document was written on 23 August 2026. **One decision was changed since th
 | Section | The text says | Today |
 |---|---|---|
 | §3, §4.3, §18 | One product for every lead, and every door leads to it | **Changed by the owner on 25 December 2026, §3.0:** all nine services of swarmforge.agency can be offered. Each lead gets the one that solves its best proven problem. |
-| §1, §11.1 | Sending does not work | Still no sender, now on purpose: you send each message yourself and record it, and the follow-ups come on their day. `PRODUCTION_SENDING_ENABLED="true"` still answers 503. |
+| §1, §11.1 | Sending does not work | Built in December 2026, not used for a real email yet: the app sends an approved email through SendCorex, one click for each. `PRODUCTION_SENDING_ENABLED` is gone. The points of §11.2 are in it, with one gap: answers are not detected, you record them. See §9.1 of the technical spec. |
 | §2.1, §6.3, §12 no. 4 | Fees in PKR, floor "deal value ≥ fee × 3" | One place: `MONTHLY_FEE_USD` (500 to 900) in `lib/leadEngine/leadGenModes.ts`. There is no floor. The size of a job only sorts leads. |
 | §2.1, §3.3, §16.2, §16.4 | Keep the Roman-Urdu wording and the Instagram and Facebook search | Taken out: searches cover only the US and the UK, so nothing could reach them. The last version with both is commit `d2bec82`. The WhatsApp adapter and the clients' chat in Urdu are still there. |
 | §4.3 | "No messaging enabled on Google profile" | Google ended that chat in July 2024. Not used. |

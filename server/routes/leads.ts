@@ -14,6 +14,7 @@ import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { MISSING_SENDER } from '../../lib/leadEngine/sender';
 import { serviceById } from '../../lib/leadEngine/services';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
+import { emailSendingFor } from '../services/outreach/emailSending';
 import { recheckLeads } from '../workers/recheckLeads';
 
 export const leadsRouter = Router();
@@ -203,6 +204,7 @@ leadsRouter.get('/leads/:id/review-packet', async (req: Request, res: Response) 
       entries: leadCosts.filter((entry) => entry.leadId === lead.id),
     },
     outreachControls: { whatsapp: whatsappControl, email: emailControl },
+    emailSending: ['awaiting_approval', 'approved'].includes(lead.status) ? await emailSendingFor(lead) : { on: false },
     temporal: { triggers: temporalTriggers },
   });
 });
@@ -263,7 +265,7 @@ leadsRouter.post('/leads/:id/approve', async (req: Request, res: Response) => {
     leadName: lead.raw.name,
     agent: 'human_gate',
     status: 'completed',
-    message: `You approved the text for "${lead.raw.name}". Send it from your own mailbox, then mark it as sent.`,
+    message: `You approved the text for "${lead.raw.name}". Nothing went out yet.`,
     data: { leadId: lead.id, status: 'approved' },
   });
 

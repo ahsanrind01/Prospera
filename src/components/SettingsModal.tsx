@@ -44,6 +44,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isMonitoring, setIsMonitoring] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ text: string; ok: boolean } | null>(null);
   const [monitorState, setMonitorState] = useState<any>(null);
   const [providerHealth, setProviderHealth] = useState<any>(null);
   const isVisible = useDocumentVisibility();
@@ -113,6 +115,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setFeedback(error instanceof Error ? error.message : 'The check could not be started.');
     } finally {
       setIsMonitoring(false);
+    }
+  };
+
+  const sendTest = async () => {
+    setIsTesting(true);
+    setTestResult(null);
+    try {
+      setTestResult({ text: (await apiClient.post<{ message: string }>('/api/outreach/test-email', undefined, { timeoutMs: 60_000 })).message, ok: true });
+    } catch (error) {
+      setTestResult({ text: error instanceof Error ? error.message : 'The test email could not be sent.', ok: false });
+    } finally {
+      setIsTesting(false);
     }
   };
 
@@ -191,6 +205,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
             {lastCheck?.leads?.length > 0 && <p className={`text-[12px] ${muted}`}>Checked: {lastCheck.leads.map((checked: { name: string }) => checked.name).join(', ')}</p>}
           </Box>
+
+          {configStatus?.appSendsEmail && (
+            <Box
+              title="See your own email first"
+              note="Sends a test to the mailbox in SENDCOREX_REPLY_TO, so that you see how your emails arrive."
+              action={<button type="button" onClick={() => void sendTest()} disabled={isTesting} className={button}>{isTesting ? 'Sending…' : 'Send me a test'}</button>}
+            >
+              {testResult && <p role="status" className={`text-[12px] ${testResult.ok ? 'text-[#3F5A45] dark:text-[#7ee787]' : 'text-[#A85F4F] dark:text-[#ff7b72]'}`}>{testResult.text}</p>}
+            </Box>
+          )}
 
           <Box title="Services" note="Who does each job. The first one is tried first; the next one is used when it cannot answer. Your keys stay on the server.">
             {(providerHealth?.warnings || []).length > 0 && (

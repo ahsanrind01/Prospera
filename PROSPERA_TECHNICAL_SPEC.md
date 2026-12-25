@@ -411,12 +411,12 @@ An address that came back once is never used again.
 
 ## 9. Contact, follow-ups, do not contact
 
-**You send every message yourself** and record it. The app has no email sender (§19).
+**Nothing goes out without a click.** The app sends an approved email through SendCorex, or you send it yourself and record it. Without `SENDCOREX_API_KEY` everything goes by hand.
 
-- `approved` → "I sent it" → `sent`. The next follow-up appears on day 3, 8 or 15 after the first email, and never closer than 2 days after the last one.
+- `approved` → "Send email" or "Mark as sent" → `sent`. The next follow-up appears on day 3, 8 or 15 after the first email, and never closer than 2 days after the last one.
 - **30-day pause:** after a contact on any channel the business gets no new first message for 30 days. The follow-ups of the running series go on. A call that nobody answered and an email that came back do not count as a contact.
 - After the pause, a lead starts again only when something new happened since the last contact.
-- **Do not contact** blocks email, phone and website of the business, also when a later search finds it again. It is checked when a message is written and again when it is marked as sent. When the list cannot be read, nothing goes out.
+- **Do not contact** blocks email, phone and website of the business, also when a later search finds it again. It is checked when a message is written and again right before it is sent or marked as sent. When the list cannot be read, nothing goes out.
 
 **Permission** (`permission.ts`, rules as of October 2026, no legal advice):
 
@@ -426,6 +426,32 @@ An address that came back once is never used again.
 | UK registered company | Allowed (PECR) |
 | UK, no registration found | May be a sole trader: record their yes first |
 | WhatsApp, any country | Record their yes first |
+
+### 9.1 Sending from the app (`server/services/outreach`)
+
+```
+click ─► what became of the last emails? (read again when older than an hour)
+      ─► the rules below ─► row "sending" ─► SendCorex ─► "accepted", lead is `sent`
+                                                      └► refused: row away, lead stays `approved`
+                                                      └► no clear answer: row stays, same key at the next click
+every 15 minutes ─► complaints, dead addresses, unsubscribed ─► do not contact, new address, or back to approval
+```
+
+| Rule | Why |
+|---|---|
+| The address is published, not guessed. No personal mailbox without permission | Rules of SendCorex for first emails |
+| It was checked in the last 30 days (first email only). A server that takes every address counts, a check without an answer does not | A dead address harms the sender |
+| Text with name, company and postal address, an honest subject, an unsubscribe link | US law, SendCorex |
+| 5 emails in 24 hours until 25 went out in total, then 10 (until 75), 15 (150), 20 (250), 25 | A new address that sends much lands in the spam folder. SendCorex allows 30 |
+| Rest of 7 days after a spam complaint, or after 3 dead addresses that are more than 3% of the last 30 days | The next emails would land in the spam folder |
+| The reports cannot be read: nothing goes out | Nobody knows who said no |
+| Follow-ups go to the same address, into the same conversation, and only when the first email went out from the app | A stranger's address in the middle of a talk looks like a trick |
+
+- **Never twice:** one email after the other, one key per email (`Idempotency-Key`). When no answer comes, only the sending log of SendCorex decides: found means sent, not found after 24 hours means never sent.
+- **`accepted` is not `delivered`.** `delivered` comes from the sending log.
+- **Asked, not told:** the app asks for reports, because SendCorex could reach a webhook only at a public address. The last 30 days are read each time, so nothing is lost while the app is off.
+- **What the app cannot see:** answers. They go to your mailbox. Record them, or the follow-up stays on the list.
+- **Not tested against the real service yet** (December 2026): the tests use a stand-in that answers as the documentation of SendCorex says.
 
 ---
 
@@ -507,7 +533,7 @@ Added in v2.0, because without them pure chance gave 7 to 11 suggestions per rep
 | `lead_identities` | Known place ids, phones, websites, addresses |
 | `lead_truth_claims` | Every fact with source, date and end date |
 | `lead_signals`, `temporal_triggers` | Signals, changes |
-| `outreach_attempts` | Every contact. `failed` = nobody got it |
+| `outreach_attempts` | Every contact. `failed` = nobody got it. Emails of the app also have the id at SendCorex, the Message-ID, the number in the series and what came back |
 | `outreach_contact_controls` | Do not contact, permission |
 | `inbound_replies` | Answers |
 | `proof_assets`, `demo_agents` | Pages and demos |
@@ -592,6 +618,7 @@ Rule of the project: a service stays only when it makes leads better **and** its
 | Google Places | Optional, wants a billing account; stops at 1,000 calls | Is it still open | Apify and SerpAPI say it too |
 | Gemini, Gemma | Free limits per model | Wording, sorting answers, chat | Next model in the list, then Groq |
 | Groq | Free limits | Second AI service | Standard text |
+| SendCorex | 3,000 emails a month, 30 first emails in 24 hours | Sending approved emails | Your own mailbox |
 
 - **Every paid or limited call goes through `lib/budget`:** first reserve, then ask, then write down the real cost. A service that fails several times rests for a while.
 - **Caps** stand in `providerBudgetTracker.ts` and can be changed with `<PROVIDER>_MONTHLY_CREDIT_CAP`.
@@ -657,24 +684,13 @@ The standing rule of the system spec (§13.1) stays: **before 200 emails are sen
 
 **1. Text answers of callers (client engine).** The missed-call adapter sends the first text through Twilio, but nothing receives the caller's answer, and the web chat cannot book a time yet. The emails promise both, so this has to work **before the first client starts**.
 
-**2. Sending email.** Needed when sending by hand takes too long, not before. What it needs:
+**2. Reading the mailbox,** so that answers come in by themselves and end the follow-ups.
 
-- An adapter: `send(message) → { providerMessageId, accepted }`, `verifyWebhook`, `parseWebhook`. The headers `List-Unsubscribe` and `List-Unsubscribe-Post`, and `In-Reply-To` for follow-ups.
-- `outreach_attempts` needs: number in the series, provider and its message id, thread id, mailbox, subject, a hash of the text, and times for sent, delivered, bounced, complained, answered.
-- `sent` means that the provider took it. Only the provider's webhook may say `delivered`.
-- SPF, DKIM and DMARC pass, and the whole series arrived at your own test addresses.
-- It stops by itself at 3% bounced or 0.1% complaints in the last 500 emails. When the numbers cannot be read, it stops.
-- Checked at the moment of sending, not only when the text is written: do not contact, the stops above, daily limits, an answer in the thread, your approval.
-- Slow start for a new mailbox: 5, 10, 15, 20, 25 emails a day in weeks 1 to 5. Never more than 30.
-- Until then `PRODUCTION_SENDING_ENABLED="true"` answers 503 on purpose.
+**3. A date for "not now",** and a new contact person after "wrong person".
 
-**3. Reading the mailbox,** so that answers and bounced emails come in by themselves.
+**4. More proof of demand:** marketplace listings (Angi, Thumbtack, Checkatrade), Google's ad library per lead, job adverts outside the website (`google_jobs` of SerpAPI; it costs searches that ads and reviews need, and we expect few hits for small firms).
 
-**4. A date for "not now",** and a new contact person after "wrong person".
-
-**5. More proof of demand:** marketplace listings (Angi, Thumbtack, Checkatrade), Google's ad library per lead, job adverts outside the website (`google_jobs` of SerpAPI; it costs searches that ads and reviews need, and we expect few hits for small firms).
-
-**6. Clues for AI apps:** people who look for a developer for their idea do not stand on Google Maps. The monthly "Seeking freelancer" thread of Hacker News can be read free of charge, but that is another kind of lead and another search.
+**5. Clues for AI apps:** people who look for a developer for their idea do not stand on Google Maps. The monthly "Seeking freelancer" thread of Hacker News can be read free of charge, but that is another kind of lead and another search.
 
 ---
 
