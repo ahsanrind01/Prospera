@@ -2,7 +2,7 @@ import { EnrichmentOutput, HarvestedSignal, PainSignalType, RawLeadData, ReviewQ
 import { ageDaysFromTimestamp, freshnessForAgeDays } from './recency';
 
 /**
- * What Google reviews show about lost inquiries and about demand. No network.
+ * What Google reviews show about problems that we solve and about demand. No network.
  *
  * Reviews are read worst first, so every signal here is a statement about the
  * reviews that were read. Nothing here says how often something happens, or
@@ -17,6 +17,10 @@ const THEME_SIGNALS: Array<[ReviewTheme['theme'][], PainSignalType, number, stri
   [['wants_app'], 'customers_ask_for_app', 40, 'they want an app'],
   [['app_problem'], 'app_faults', 40, 'the app does not work well'],
 ];
+
+/** A complaint that one of our services solves. */
+export const canSolveTheme = (theme: ReviewTheme['theme']): boolean =>
+  theme === 'customer_reported_unreachable' || THEME_SIGNALS.some(([themes]) => themes.includes(theme));
 
 /** Many reviews mean many customers, and so many calls and messages. */
 const REVIEW_VOLUME = [{ from: 300, weight: 40 }, { from: 100, weight: 30 }, { from: 40, weight: 15 }];

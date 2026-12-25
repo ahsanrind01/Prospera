@@ -1,5 +1,5 @@
 import { HarvestedSignal, PainCause, PainClusterBreakdown } from '../../src/types';
-import { painCauseOf, signalLabel } from './signalList';
+import { canSolve, painCauseOf, signalLabel } from './signalList';
 
 /**
  * R4/W5 — Cause-cluster scoring.
@@ -93,7 +93,7 @@ export function clusterPainSignals(
   return { total: Math.min(100, Math.round(total)), breakdown };
 }
 
-/** The money, pain and change totals (0-100 each). A signal that was found twice counts once. */
+/** The money, pain and change totals (0-100 each). A signal that was found twice counts once. Pain counts only what we could solve. */
 export function scoreSignals(
   signals: HarvestedSignal[],
   adjustments?: Record<string, number>
@@ -107,6 +107,6 @@ export function scoreSignals(
   const total = (kind: HarvestedSignal['kind'], decays: boolean) => Math.min(100, Math.round(unique
     .filter((signal) => signal.kind === kind)
     .reduce((sum, signal) => sum + adjustedWeight(signal.weight, adjustments?.[signal.type]) * (decays ? signal.freshness ?? 1 : 1), 0)));
-  const pain = clusterPainSignals(unique, adjustments);
+  const pain = clusterPainSignals(unique.filter((signal) => canSolve(signal.type)), adjustments);
   return { moneyScore: total('money', false), painScore: pain.total, changeScore: total('change', true), painClusters: pain.breakdown };
 }

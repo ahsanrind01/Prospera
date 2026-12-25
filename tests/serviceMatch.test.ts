@@ -10,11 +10,9 @@ import { decideLead } from '../lib/leadEngine/leadDecision';
 import { buildDecisionSummary } from '../lib/leadEngine/decisionSummary';
 import { matchServices, SERVICES, serviceById, serviceOf, servicesOf } from '../lib/leadEngine/services';
 import { findTrade } from '../lib/leadEngine/trades';
-import { detectReviewSignals } from '../lib/signals/reviewSignals';
 import { scoreSignals } from '../lib/signals/signalClusters';
+import { detectSignals } from '../lib/signals/signalHarvester';
 import { SIGNALS, signalLabel } from '../lib/signals/signalList';
-import { detectSoftwareSignals } from '../lib/signals/softwareSignals';
-import { detectWebsiteSignals } from '../lib/signals/websiteSignals';
 import { lookUpApp } from '../server/services/externalSources/appStore';
 import { findAppComplaint, findComplaints } from '../server/services/reviews/complaintPatterns';
 import { analyzeReviewIntelligence } from '../server/services/reviews/reviewIntelligence';
@@ -36,7 +34,7 @@ const site = (extra: object = {}): EnrichmentOutput => ({
 } as unknown as EnrichmentOutput);
 const signal = (kind: HarvestedSignal['kind'], type: string, weight: number, value: unknown = null): HarvestedSignal =>
   ({ kind, type, weight, strength: 'strong', detail: `${type}.`, value, source: 'local_html', observedAt: NOW.toISOString(), corroborated: false } as unknown as HarvestedSignal);
-const signalsOf = (raw: RawLeadData, enrichment: EnrichmentOutput) => [...detectWebsiteSignals(enrichment, raw), ...detectSoftwareSignals(enrichment, raw), ...detectReviewSignals(enrichment, raw)];
+const signalsOf = (raw: RawLeadData, enrichment: EnrichmentOutput) => detectSignals(raw, enrichment);
 const harvestOf = (signals: HarvestedSignal[]): any => ({ mode: 'reviews', signals, ...scoreSignals(signals), stagesCompleted: [], skipped: [], harvestedAt: NOW.toISOString() });
 const best = (raw: RawLeadData, enrichment: EnrichmentOutput) => matchServices(signalsOf(raw, enrichment), raw)[0]?.id ?? null;
 const reviews = (raw: RawLeadData, ...texts: string[]) => analyzeReviewIntelligence(raw, texts.map((text, index) => ({ text, rating: 1, publishedAt: daysAgo(20 + index), sourceUrl: `https://maps.google.com/r${index}` })))!;
@@ -130,6 +128,9 @@ export async function testServiceMatch() {
   assert.equal(noSecure.sslStatus, 'http_only');
   const slow = await withFetch((url) => url.startsWith('https:') ? new DOMException('late', 'TimeoutError') : reply(HOME), () => inspectWebsiteUncached('http://203.0.113.23/', noBrowser));
   assert.equal(slow.sslStatus, 'unknown', 'no answer in time proves nothing');
+  const failsWith = (code: string) => withFetch(() => Object.assign(new TypeError('fetch failed'), { cause: { code } }), () => inspectWebsiteUncached('https://203.0.113.24/', noBrowser));
+  assert.equal((await failsWith('CERT_HAS_EXPIRED')).sslStatus, 'https_invalid_certificate', 'also when no browser is installed');
+  assert.equal((await failsWith('UNABLE_TO_VERIFY_LEAF_SIGNATURE')).sslStatus, 'unknown', 'browsers repair this one by themselves');
 
   // 6. Each kind of business lands at the service that solves its problem.
   assert.equal(findTrade('Language school')?.name, 'Language school');
@@ -139,7 +140,10 @@ export async function testServiceMatch() {
   const clues = (extra: object) => ({ softwareClues: { paperForms: [], googleForm: null, formsByEmail: null, officeJob: null, portal: null, appStoreIds: [], playStoreIds: [], wordpress: null, ...extra } });
   const cases: Array<[string, RawLeadData, EnrichmentOutput, string | null]> = [
     ['no website', business({ website: null }), site({ hasWebsite: false, websiteExistenceStatus: 'none', websiteQuality: 'none' }), 'website'],
-    ['no secure connection', business(), site({ sslStatus: 'http_only' }), 'website'],
+    // A missing or broken certificate is a repair. A new website for that alone would be too much.
+    ['no secure connection', business(), site({ sslStatus: 'http_only' }), 'maintenance'],
+    ['a certificate that is not valid', business(), site({ sslStatus: 'https_invalid_certificate' }), 'maintenance'],
+    ['no secure connection and bad on phones', business(), site({ sslStatus: 'http_only', inquiryPathAudit: { bookingStatus: 'working', formStatus: 'working', phoneStatus: 'working', whatsappStatus: 'missing', mobileStatus: 'degraded', failureReasons: [] } }), 'website'],
     ['a customer says that the website is wrong', business(), site({ reviewIntelligence: reviews(business(), 'The website is outdated and shows prices from years ago.') }), 'website'],
     ['paper forms', business(), site(clues({ paperForms: [{ label: 'Registration Form', url: 'https://brightminds.example/r.pdf' }] })), 'web_app'],
     ['the office loses things', business(), site({ reviewIntelligence: reviews(business(), 'They lost my paperwork twice.', 'We were double booked again.') }), 'web_app'],
@@ -159,7 +163,7 @@ export async function testServiceMatch() {
   const mixedRaw = business();
   const mixed = site({ ...clues({ paperForms: [{ label: 'Registration Form', url: 'https://brightminds.example/r.pdf' }] }), sslStatus: 'http_only', reviewIntelligence: reviews(mixedRaw, 'Called three times and nobody picked up.', 'No one answers the phone, ever.', 'They lost my paperwork.') });
   const ranked = matchServices(signalsOf(mixedRaw, mixed), mixedRaw);
-  assert.deepEqual([ranked[0].strength, ranked.slice(0, 3).map((item) => item.id).sort()], ['clear', ['assistant', 'web_app', 'website']]);
+  assert.deepEqual([ranked[0].strength, ranked.slice(0, 3).map((item) => item.id).sort()], ['clear', ['assistant', 'maintenance', 'web_app']]);
   assert.ok(ranked[0].score >= ranked[1].score && ranked[1].score >= ranked[2].score);
   // A guess is never called a clear problem: many regular customers and no app.
   const guess = matchServices(signalsOf(business({ userRatingsTotal: 400, category: 'Martial arts school' }), site(clues({}))), business());
@@ -191,12 +195,22 @@ export async function testServiceMatch() {
     const byHand = decideLead({ raw, enrichment: noAddress, harvest });
     assert.match(manualMessage(raw, harvest.signals, planContact({ raw, decision: byHand }))!.message, /Registration Form[\s\S]+web app/);
 
+    // An app of their own is no problem, so nobody asks whether it is solved.
+    const appOwner = [signal('money', 'own_software', 25, { app: 'Bright' })];
+    const appCall = manualMessage(raw, appOwner, planContact({ raw, decision: decideLead({ raw, enrichment: noAddress, harvest: harvestOf(appOwner) }) }))!.message;
+    assert.match(appCall, /app of your own/);
+    assert.doesNotMatch(appCall, /still a problem/);
+    // "Also" needs something before it.
+    const adsOnly = buildBrief({ ...raw, pickedService: 'website' } as RawLeadData, [signal('money', 'google_ads_active', 45)]);
+    assert.match(adsOnly.demand!, /^You run ads on Google/);
+
     // The user can choose another service. Then everything is about that one, also when we found no problem for it.
     for (const service of SERVICES) {
       const picked = { ...raw, pickedService: service.id } as RawLeadData;
       const chosen = decideLead({ raw: picked, enrichment, harvest });
       assert.equal(chosen.service?.id, service.id);
       assert.equal(chosen.nextStep, 'write_email', `the user wants to pitch ${service.name}, so there is an email`);
+      if (service.id === 'testing') assert.equal(chosen.breakdown.inquiryLoss!.score, 0, 'paper forms are no proof that they need testing');
       const brief = buildBrief(picked, harvest.signals);
       for (const message of plainMessages(brief, { kind: chosen.disposition === 'hot' ? 'sequence' : 'single' })) {
         const facts = [brief.business, brief.demand, brief.offer, brief.question, brief.proof, 'Google', ...brief.points.flatMap((point) => [point.subject, point.fact, point.offer])].join(' . ');
@@ -207,6 +221,23 @@ export async function testServiceMatch() {
     LLMClient.generate = generate;
     for (const name of ['OUTREACH_SENDER_MODE', 'OUTREACH_PERSONAL_NAME']) { if (env[name] === undefined) delete process.env[name]; else process.env[name] = env[name]; }
   }
+
+  // The score follows the same rule: only what we can solve gives points, and hints alone give at most half of them.
+  const judge = (raw: RawLeadData, enrichment: EnrichmentOutput) => {
+    const harvest = harvestOf(signalsOf(raw, enrichment));
+    const decision = decideLead({ raw, enrichment, harvest });
+    return { ...decision, problemPoints: decision.breakdown.inquiryLoss!.score, summary: buildDecisionSummary(decision, raw, harvest) };
+  };
+  const noSite = judge(business({ website: null, userRatingsTotal: 60 }), site({ hasWebsite: false, websiteExistenceStatus: 'none', websiteQuality: 'none', detectedEmail: null, bookingDetectionStatus: 'unknown' }));
+  assert.deepEqual([noSite.service?.id, noSite.disposition, noSite.nextStep], ['website', 'warm', 'contact_by_hand'], 'many customers and no website: worth a call');
+  assert.equal(judge(business({ rating: 3.2 }), site()).problemPoints, judge(business({ rating: 4.8 }), site()).problemPoints, 'no service of ours repairs a low rating');
+  const hints = judge(business({ userRatingsTotal: 400, category: 'Martial arts school' }), site(clues({ officeJob: 'receptionist' })));
+  assert.equal(hints.topProblem, null);
+  assert.ok(hints.problemPoints <= 20, `${hints.problemPoints} points for hints only`);
+  assert.match(hints.summary.door, /^Only a hint: /);
+  const deskJob = judge(business({ userRatingsTotal: 90 }), site({ ...clues({ officeJob: 'receptionist' }), bookingDetectionStatus: 'missing', inquiryPathAudit: { bookingStatus: 'missing', formStatus: 'working', phoneStatus: 'working', whatsappStatus: 'missing', failureReasons: [] } }));
+  assert.deepEqual([deskJob.service?.id, deskJob.summary.door], ['assistant', 'Only a hint: looks for office staff'], 'a job advert says more than a missing booking page');
+  assert.equal(judge(business({ userRatingsTotal: 5 }), site()).summary.door, 'No clear problem found');
 
   // 8. The board can show one service, and older leads get a service from the signals that they already have.
   const lead = (id: string, signals: HarvestedSignal[], extra: object = {}): LeadRecord =>

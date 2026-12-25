@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { findComplaints } from '../../server/services/reviews/complaintPatterns';
+import { canSolveTheme } from '../signals/reviewSignals';
 import type { PublicReviewSnippet, RawLeadData } from '../../src/types';
 import { runGoogleReviews, type ApifyControl } from '../budget/apifyClient';
 import { askSerpApi, rowsOf, serpApiKey, textOf, type Row } from '../search/serpApi';
@@ -143,29 +144,30 @@ export async function addGoogleReviews(
   return { added, costUsd: answer.costUsd };
 }
 
-const saysNobodyAnswers = (review: PublicReviewSnippet) => findComplaints(review.text, review.rating).some((complaint) => complaint.theme === 'customer_reported_unreachable');
+const showsOurProblem = (review: PublicReviewSnippet) => findComplaints(review.text, review.rating).some((complaint) => canSolveTheme(complaint.theme));
 
 /**
  * A busy business can have fifty bad reviews, and we read the ten worst. If all
- * ten are bad and none says that nobody answers, one more search goes through
- * all its reviews for the word "call", the lowest rated first. Returns the
+ * ten are bad and none shows a problem that we solve, one more search goes
+ * through all its reviews for the word "call", the lowest rated first: Google
+ * takes one word, and calls are what people complain about most. Returns the
  * businesses where that brought something. It is an extra, so the first failure
  * ends it.
  */
-export async function lookForMissedCalls(leads: RawLeadData[], { shouldCancel }: Control = {}): Promise<{ asked: number; found: RawLeadData[]; problem: string | null }> {
+export async function lookDeeper(leads: RawLeadData[], { shouldCancel }: Control = {}): Promise<{ asked: number; found: RawLeadData[]; problem: string | null }> {
   const found: RawLeadData[] = [];
   let asked = 0;
   for (const lead of leads) {
     const read = lead.publicReviewSnippets || [];
     const moreAreBad = read.length > 0 && (lead.userRatingsTotal || 0) > read.length && read.every((review) => (review.rating ?? 5) <= 3);
-    if (!moreAreBad || !PLACE_ID.test(lead.placeId || '') || read.some(saysNobodyAnswers)) continue;
+    if (!moreAreBad || !PLACE_ID.test(lead.placeId || '') || read.some(showsOurProblem)) continue;
     if (await shouldCancel?.()) break;
     const answer = await askSerpApi('google_maps_reviews', { place_id: lead.placeId, query: 'call', sort_by: 'ratingLow', num: '20', hl: 'en' });
     if (answer.status !== 'completed') return { asked, found, problem: answer.reason };
     asked++;
     const reviews = rowsOf(answer.value?.reviews).map((row) => readSerpApiReview(row))
-      .filter((review) => review && ((review.rating ?? 5) <= 3 || saysNobodyAnswers(review)));
-    if (keepNew(lead, reviews) && lead.publicReviewSnippets!.some(saysNobodyAnswers)) found.push(lead);
+      .filter((review) => review && ((review.rating ?? 5) <= 3 || showsOurProblem(review)));
+    if (keepNew(lead, reviews) && lead.publicReviewSnippets!.some(showsOurProblem)) found.push(lead);
   }
   return { asked, found, problem: null };
 }

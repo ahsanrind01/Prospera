@@ -44,6 +44,8 @@ export interface LeadDecision {
   /** What we would offer. Null: no clue shows what this business needs. */
   service: Service | null;
   topProblem: HarvestedSignal | null;
+  /** The clue behind the service when no problem is clear. It is good for a question, not for a claim. */
+  hint: HarvestedSignal | null;
   topDemand: HarvestedSignal | null;
   /** An address could still lift this lead over the minimum, so looking for one is worth a free credit. */
   worthFindingEmail: boolean;
@@ -160,9 +162,11 @@ export function decideLead(input: {
   const urgent = trade?.demand === 'urgent';
   const share = (total: number, max: number) => Math.round(Math.min(1, total / FULL) * max);
   const demandSignals = signals.filter((signal) => signal.kind === 'money');
+  const problemPoints = share(harvest.painScore, MAX.inquiryLoss);
   const breakdown: ScoringBreakdown = {
-    inquiryLoss: part(share(harvest.painScore, MAX.inquiryLoss), MAX.inquiryLoss,
-      problem ? `${label(problem)}.` : clue ? `${label(clue)}. That is only a hint.` : 'We found no problem that you could solve.', signals.filter((signal) => signal.kind === 'pain')),
+    // Three weak hints are not one real problem, and what another service would solve is no reason to buy this one.
+    inquiryLoss: part(problem ? problemPoints : clue ? Math.min(problemPoints, MAX.inquiryLoss / 2) : 0, MAX.inquiryLoss,
+      problem ? `${label(problem)}.` : clue ? `${label(clue)}. That is only a hint.` : raw.pickedService ? 'We found no problem that this service solves.' : 'We found no problem that you could solve.', signals.filter((signal) => signal.kind === 'pain')),
     customerValue: part(share(harvest.moneyScore, MAX.demand) + JOB_POINTS[jobValue] + (urgent ? URGENT_POINTS : 0), MAX.demand + MAX.trade,
       `${demand ? `${label(demand)}.` : 'We found no sign of many customers.'} Size of one job in this trade, our estimate: ${JOB_SIZE[jobValue]}.${urgent ? ' Customers of this trade need help at once.' : ''}`, demandSignals),
     emailReach: part(reach.points, MAX.emailReach, reach.words),
@@ -222,7 +226,7 @@ export function decideLead(input: {
     identityConfidence: stop ? 10 : question ? question.confidence : 80 + (raw.placeId || raw.googleMapsUrl ? 10 : 0) + (raw.website ? 5 : 0) + (raw.phone ? 5 : 0),
     commercialFit: Math.round((customerValue.score / customerValue.max) * 100),
     painEvidence: harvest.painScore,
-    service, topProblem: problem, topDemand: demand,
+    service, topProblem: problem, hint: problem ? null : clue, topDemand: demand,
     worthFindingEmail: !stop && !closedForNow && !question && !emailBlockedBy && (goOn || Boolean(raw.pickedService) || (Boolean(problem || demand) && score - reach.points + REACH.C1.points >= minScore)),
   };
 }

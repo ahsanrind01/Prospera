@@ -250,12 +250,14 @@ export function buildBrief(raw: RawLeadData, signals: HarvestedSignal[], now = n
     .filter((signal) => signal.kind === 'money' && !(saidAds && /google_ads|pixel/.test(signal.type)))
     .sort((a, b) => effectivePainWeight(b) - effectivePainWeight(a))
     .map((signal) => DEMAND[signal.type]?.(factsOf(signal), service)).find(Boolean) || null;
+  // Without a first point this sentence starts the message, and there is nothing yet that "also" could mean.
+  const opening = demand && !points.length ? demand.replace(' also ', ' ') : demand;
   const owner = raw.decisionMakerResearch?.name?.trim().split(/\s+/)[0] || null;
   const { id, offer, question, sample, includes, proof } = service || CALLS;
   return {
     business: raw.name,
     firstName: owner && /^\p{Lu}[\p{L}'-]+$/u.test(owner) ? owner : null,
     points: points.slice(0, 2),
-    demand, service: id, offer, question, includes, sample: `${sample} ${raw.name}?`, proof: proof || null,
+    demand: opening, service: id, offer, question, includes, sample: `${sample} ${raw.name}?`, proof: proof || null,
   };
 }

@@ -2,6 +2,7 @@ import React from 'react';
 import type { HarvestedSignal, LeadRecord, LeadTruthClaim } from '../../types';
 import { channelLabel, formatValue, humanize, statusLabel, type Tone } from '../../lib/labels';
 import { factInWords, signalSource, sourceName } from '../../lib/leadFacts';
+import { canSolve } from '../../../lib/signals/signalList';
 import { Badge, body, Facts, line, More, muted, Note, Out, Section, strong } from './LeadKit';
 
 const dateOf = (value?: string | null) => (value ? new Date(value).toLocaleDateString() : 'date not saved');
@@ -15,8 +16,9 @@ const Origin: React.FC<{ name: string; url?: string | null; seen?: string | null
 
 // ---- Signals ------------------------------------------------------------------------
 
-const GROUPS: Array<{ kind: HarvestedSignal['kind']; title: string; score: 'painScore' | 'moneyScore' | 'changeScore' | null }> = [
+const GROUPS: Array<{ kind: HarvestedSignal['kind']; title: string; score: 'painScore' | 'moneyScore' | 'changeScore' | null; notOurs?: boolean }> = [
   { kind: 'pain', title: 'Problems that you could solve', score: 'painScore' },
+  { kind: 'pain', title: 'Also wrong, but none of your services repairs it', score: null, notOurs: true },
   { kind: 'money', title: 'Signs that they can pay', score: 'moneyScore' },
   { kind: 'change', title: 'New since an earlier check', score: 'changeScore' },
   { kind: 'engagement', title: 'What they did with your page', score: null },
@@ -50,12 +52,12 @@ const Signals: React.FC<{ lead: LeadRecord }> = ({ lead }) => {
   const harvest = lead.signalHarvest;
   if (!harvest) return null;
   const signals = [...(harvest.signals || [])].sort((a, b) => b.weight - a.weight);
-  const groups = GROUPS.map((group) => ({ ...group, items: signals.filter((signal) => signal.kind === group.kind) })).filter((group) => group.items.length);
+  const groups = GROUPS.map((group) => ({ ...group, items: signals.filter((signal) => signal.kind === group.kind && (signal.kind !== 'pain' || canSolve(signal.type) !== Boolean(group.notOurs))) })).filter((group) => group.items.length);
   return (
     <Section title="What we found, and where" aside={`${signals.length} ${signals.length === 1 ? 'sign' : 'signs'}, read on ${dateOf(harvest.harvestedAt)}`}>
       {!groups.length && <p className={body}>No sign of a problem or of many customers was found.</p>}
       {groups.map((group) => (
-        <div key={group.kind}>
+        <div key={group.title}>
           <p className="flex items-baseline justify-between gap-3 pb-2">
             <span className={`text-[12.5px] font-semibold ${body}`}>{group.title}</span>
             {group.score && <span className={`text-[12px] ${muted}`}>{harvest[group.score] ?? 0} of 100</span>}

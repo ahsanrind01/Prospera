@@ -129,3 +129,6 @@ const known: Record<string, SignalInfo | undefined> = { ...OLD_SIGNALS, ...SIGNA
 export const signalLabel = (type: string): string | null => known[type]?.label || null;
 
 export const painCauseOf = (type: string): PainCause | undefined => known[type]?.cause;
+
+/** A low rating shows that something is wrong, but no service of ours repairs it. The lead shows it, and it gives no points. */
+export const canSolve = (type: string): boolean => painCauseOf(type) !== 'reputation_decline';

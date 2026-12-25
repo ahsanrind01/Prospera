@@ -64,6 +64,8 @@ function unreadSite(facts: Partial<ScrapedSignals> & Pick<ScrapedSignals, 'websi
   };
 }
 
+/** Every browser warns about these. A missing intermediate certificate is left out: browsers repair that by themselves. */
+const BAD_CERTIFICATE = /CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|ERR_TLS_CERT_ALTNAME_INVALID|DEPTH_ZERO_SELF_SIGNED/i;
 const LEGACY_HOSTING = /~|\.tripod\.com|geocities/i;
 /** The server says the page is gone or broken. 503 is left out: it is also how sites turn robots away. */
 const isDeadStatus = (status: number | undefined) => status === 404 || status === 410 || (status !== undefined && status >= 500 && status !== 503);
@@ -142,12 +144,13 @@ export async function inspectWebsiteUncached(
       rawTextSample: `The website turned the automatic check away (status ${plain.status}). Check it by hand.`,
     });
   }
+  const badCertificate = Boolean(rendered?.tlsError) || BAD_CERTIFICATE.test(plainError);
   return unreadSite({
     websiteExistenceStatus: 'inaccessible',
-    unreadReason: rendered?.tlsError ? 'certificate' : 'no_answer',
-    sslStatus: rendered?.tlsError ? 'https_invalid_certificate' : 'unknown',
+    unreadReason: badCertificate ? 'certificate' : 'no_answer',
+    sslStatus: badCertificate ? 'https_invalid_certificate' : 'unknown',
     statusCode: rendered?.status,
-    rawTextSample: rendered?.tlsError
+    rawTextSample: badCertificate
       ? 'Browsers warn that the security certificate of this website is not valid.'
       : `The website did not answer (${plainError || 'no response'}).`,
   });

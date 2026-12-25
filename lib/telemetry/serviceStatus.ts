@@ -82,7 +82,7 @@ export function getServiceStatus(): { services: ServiceGroup[]; warnings: string
   } else if (!getApifyAccountTokens().length) {
     warnings.push('Without APIFY_API_TOKEN the reviews of each business cost one of the 250 free SerpAPI searches, so a month ends early. Apify adds $5 free every month.');
   } else if (!isProviderConfigured('serpapi')) {
-    warnings.push('Without SERPAPI_KEY the app cannot see who pays Google for calls. Those businesses lose money with each missed call, so they are the best ones to write to. SerpAPI gives 250 free searches every month.');
+    warnings.push('Without SERPAPI_KEY the app cannot see who pays Google for ads or calls. Those businesses have a budget, so they are the best ones to write to. SerpAPI gives 250 free searches every month.');
   }
   if (configuredSender().mode === 'not_configured') {
     warnings.push('Your name is missing, so no message can be approved. Set OUTREACH_SENDER_MODE and OUTREACH_PERSONAL_NAME or OUTREACH_AGENCY_NAME in .env.');

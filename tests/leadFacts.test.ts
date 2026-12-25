@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { assessClaimCorroboration, makeTruthClaim } from '../lib/leadEngine/leadTruth';
 import { harvestSignals } from '../lib/signals/signalHarvester';
-import { factInWords, findingInWords, newsOf, notKnown, openingTimes, ownerReplies, socialPages, waysIn, weakPoints, whyNotRead } from '../src/lib/leadFacts';
+import { factInWords, findingInWords, newsOf, notKnown, openingTimes, ownerReplies, socialPages, softwareFacts, waysIn, weakPoints, whyNotRead } from '../src/lib/leadFacts';
 import type { LeadRecord, LeadTruthSourceKind } from '../src/types';
 
 const NOW = Date.parse('2026-12-25T12:00:00Z');
@@ -83,6 +83,15 @@ export async function testLeadFacts() {
     seo: part(['Missing meta description', 'No description for the results on Google']), bookingCapability: part(['No online booking']),
     accessibility: part(['2 image(s) lack explicit alt text']), trust: part(['Trust signals could not be fully verified'], 'unknown'),
   } } }), ['The site uses a free website-builder address', 'No description for the results on Google']);
+  // A business without a website has no weak website, and nobody asks how one books on it.
+  const none = { ...site, hasWebsite: false, signals: ['The business profile lists no website.'], websiteAudit: { dimensions: { contentQuality: part(['Very little text (6 words)']) } }, inquiryPathAudit: { bookingStatus: 'uncertain', formStatus: 'missing', phoneStatus: 'working', whatsappStatus: 'missing', failureReasons: [] } } as any;
+  assert.deepEqual(weakPoints(none), []);
+  assert.deepEqual(waysIn(none).map((way) => way.name), ['Phone']);
+  // Its own software and its paper forms stand in the window as well.
+  const software = softwareFacts({ softwareClues: { paperForms: [{ label: 'Registration', url: 'https://oak.example/r.pdf' }], googleForm: null, formsByEmail: null, officeJob: 'receptionist', portal: null, appStoreIds: ['1'], playStoreIds: [], wordpress: '5.8' },
+    ownApp: { name: 'Oak', publisher: 'Mindbody', publishedByThem: false, url: 'https://apps.apple.com/app/id1', rating: 2.3, ratingCount: 48, updatedAt: null, complaints: [], observedAt: '' } } as any);
+  assert.deepEqual(software.map((fact) => `${fact.name}: ${fact.words}`), ['App: Oak, 2.3★ from 48 ratings, published by Mindbody, not by them', 'Paper forms: Registration', 'Looks for: receptionist', 'WordPress: Version 5.8']);
+  assert.deepEqual(softwareFacts({ softwareClues: undefined } as any), []);
   assert.equal(findingInWords('Thin visible content (130 words inspected)'), 'Very little text (130 words)');
   assert.equal(ownerReplies({ negativeReviewCount: 3, unansweredNegativeReviewCount: 3 } as any), 'We read 3 bad reviews, and the owner answered none of them.');
   assert.equal(ownerReplies({ negativeReviewCount: 0 } as any), null);

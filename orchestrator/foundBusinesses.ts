@@ -6,7 +6,7 @@ import { leftOutReason } from '../agents/finder/hardFacts';
 import { searchPlaces } from '../agents/finder/placeSearch';
 import { readPlace } from '../lib/leadEngine/place';
 import { findTrade } from '../lib/leadEngine/trades';
-import { addGoogleReviews, lookForMissedCalls } from '../lib/reviews/googleReviews';
+import { addGoogleReviews, lookDeeper } from '../lib/reviews/googleReviews';
 import { withAgentTelemetry } from '../lib/telemetry/agentTelemetry';
 import { db } from '../server/db/database';
 import type { DiscoveryCell, GoogleAdvertiser, RawLeadData, RunRecord, SearchedPlace } from '../src/types';
@@ -136,7 +136,7 @@ export function openCell(run: RunRecord, ensureActive: () => Promise<void>) {
     return true;
   }
 
-  /** The proof that customers do not reach a business stands in its reviews. */
+  /** What goes wrong at a business stands in its reviews: calls, paperwork, booking, the website, an app. */
   async function buyReviews(round: RawLeadData[]): Promise<void> {
     const without = round.filter((raw) => !raw.reviewMonitoring);
     try {
@@ -152,8 +152,8 @@ export function openCell(run: RunRecord, ensureActive: () => Promise<void>) {
     const save = (changed: RawLeadData[]) => db.saveFoundBusinesses(cell.id, changed.map((raw) => ({ id: raw.placeId, raw, score: firstScore(raw) })));
     await save(read);
     await ensureActive();
-    const { asked, found, problem: missing } = await lookForMissedCalls(read, control);
-    if (asked) say(`${asked} businesses have more bad reviews than we read. A search in all of them found "nobody answered" at ${found.length}.`);
+    const { asked, found, problem: missing } = await lookDeeper(read, control);
+    if (asked) say(`${asked} businesses have more bad reviews than we read. A search in all of them found a problem that you can solve at ${found.length}.`);
     if (missing) say(`We could not search in all reviews of the businesses that have many bad ones: ${missing}.`);
     await save(found);
     await ensureActive();

@@ -12,9 +12,10 @@ function customerQuote(signal: HarvestedSignal): string | null {
 
 /** The few lines that the user reads before anything else. Facts only, and what is our own estimate says so. */
 export function buildDecisionSummary(decision: LeadDecision, raw: RawLeadData, harvest: SignalHarvestOutput): DecisionSummary {
-  const { topProblem, topDemand } = decision;
+  const { topProblem, hint, topDemand } = decision;
   const name = (signal: HarvestedSignal) => signalLabel(signal.type) || signal.detail;
-  const others = harvest.signals.filter((signal) => signal.kind === 'pain' && signal !== topProblem).map(name);
+  const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+  const others = harvest.signals.filter((signal) => signal.kind === 'pain' && signal !== topProblem && signal !== hint).map(name);
   const change = harvest.signals.find((signal) => signal.kind === 'change');
   const jobValue = (findTrade(raw.category) || findTrade(raw.requestedCategory))?.jobValue;
   // Without a clue the message asks about calls, so the summary does the same.
@@ -22,7 +23,7 @@ export function buildDecisionSummary(decision: LeadDecision, raw: RawLeadData, h
   const fee = `${service.name}: ${priceOf(service)} on your website${service.id === 'assistant' ? `, $${MONTHLY_FEE_USD.from} to $${MONTHLY_FEE_USD.to} a month in your plan for missed calls` : ''}.`;
   return {
     service: decision.service?.id ?? null,
-    door: topProblem ? name(topProblem) : 'No clear problem found',
+    door: topProblem ? name(topProblem) : hint ? `Only a hint: ${lower(name(hint))}` : 'No clear problem found',
     doorQuote: topProblem ? customerQuote(topProblem) || topProblem.detail : `Ask: "${service.question}"`,
     moneyProof: topDemand ? topDemand.detail : 'We found no sign of many customers.',
     painEvidence: others.length ? `${others.join('. ')}.` : 'Nothing else.',

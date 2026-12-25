@@ -132,6 +132,8 @@ export async function testPlaceSearch() {
   assert.ok(score({}) > score({ website: null, phone: '', phoneUnformatted: '' }));
   assert.ok(score({}) > score({ title: 'Mr. Rooter Plumbing of Austin' }), 'a chain decides elsewhere');
   assert.ok(score({ isAdvertisement: true }) > score({}));
+  assert.equal(score({ website: null, reviewsCount: 140 }), score({ reviewsCount: 140 }), 'a busy business without a website needs one, so it does not wait at the end');
+  assert.ok(score({ website: null, reviewsCount: 3 }) < score({ reviewsCount: 3 }));
 
   const { generate } = LLMClient;
   const fetchBefore = globalThis.fetch;

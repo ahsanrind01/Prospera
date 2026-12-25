@@ -71,6 +71,19 @@ function dedupeByType(signals: HarvestedSignal[]): HarvestedSignal[] {
   return [...byType.values()];
 }
 
+/** Every detector that reads the stored facts. A new one belongs in this list, or nobody ever sees what it finds. */
+export function detectSignals(raw: RawLeadData, enrichment: EnrichmentOutput): HarvestedSignal[] {
+  const signals = [
+    ...detectWebsiteSignals(enrichment, raw),
+    ...detectGoogleAds(raw),
+    ...detectStructuralInquiryLoss(enrichment, raw),
+    ...detectReviewSignals(enrichment, raw),
+    ...detectSoftwareSignals(enrichment, raw),
+  ];
+  const weakLanding = detectAdsToWeakLanding(signals, enrichment, raw.website || null);
+  return weakLanding ? [...signals, weakLanding] : signals;
+}
+
 export async function harvestSignals(input: {
   runId: string;
   leadId: string;
@@ -84,17 +97,7 @@ export async function harvestSignals(input: {
 }): Promise<SignalHarvestOutput> {
   const { runId, leadId, mode, raw, enrichment, triggers = [], interest = [] } = input;
   return withAgentTelemetry('signal_harvest', { runId, leadId }, async () => {
-    const signals = [
-      ...detectWebsiteSignals(enrichment, raw),
-      ...detectGoogleAds(raw),
-      ...detectStructuralInquiryLoss(enrichment, raw),
-      ...detectReviewSignals(enrichment, raw),
-      ...triggersToSignals(triggers),
-      ...interest,
-    ];
-    const weakLanding = detectAdsToWeakLanding(signals, enrichment, raw.website || null);
-    if (weakLanding) signals.push(weakLanding);
-
+    const signals = [...detectSignals(raw, enrichment), ...triggersToSignals(triggers), ...interest];
     markCorroboration(signals);
     const found = dedupeByType(signals);
     const claims = found.map((signal) => claimFor(leadId, signal));
@@ -106,7 +109,7 @@ export async function harvestSignals(input: {
     const scores = scoreSignals(found, await getActiveAdjustments());
     emitTrace({
       runId, leadId, leadName: raw.name, agent: 'signal_harvest', status: 'completed',
-      message: `Found ${found.length} ${found.length === 1 ? 'signal' : 'signals'}. Signs of money: ${scores.moneyScore} of 100. Lost inquiries: ${scores.painScore} of 100.`,
+      message: `Found ${found.length} ${found.length === 1 ? 'signal' : 'signals'}. Signs of money: ${scores.moneyScore} of 100. Problems: ${scores.painScore} of 100.`,
       data: { moneyScore: scores.moneyScore, painScore: scores.painScore, signalCount: found.length, signals: found.map((signal) => signal.type) },
     });
     return { mode, signals: found, ...scores, stagesCompleted: ['stage0_local'], skipped: [], harvestedAt: new Date().toISOString() };

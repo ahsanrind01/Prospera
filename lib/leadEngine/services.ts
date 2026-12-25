@@ -49,7 +49,7 @@ export const SERVICES: readonly Service[] = [
     includes: 'One assistant or one automatic job. After a missed phone call the caller gets a text, or a chat on the website answers questions, also when the business is closed.',
     signals: {
       customer_reported_unreachable: 1, emergency_promise_closed_hours: 1, closed_evenings_evening_demand: 1, phone_only_no_digital_capture: 1,
-      no_online_booking_appointment_trade: 1, no_booking_capability: 0.9, booking_complaint: 0.8, hiring_office_staff: 0.8, unanswered_negative_reviews: 0.7,
+      no_online_booking_appointment_trade: 1, no_booking_capability: 0.9, booking_complaint: 0.8, hiring_office_staff: 1, unanswered_negative_reviews: 0.7,
       booking_path_broken: 0.5, inquiry_form_broken: 0.5, form_capture_at_risk: 0.5, manual_paperwork: 0.5, office_mistakes: 0.4, no_website_or_dead: 0.4,
     },
     offer: 'I can set up a text that goes out to the caller right away.',
@@ -62,7 +62,7 @@ export const SERVICES: readonly Service[] = [
     id: 'website', name: 'Business website or landing page', short: 'Website', fromUsd: 200,
     includes: 'Up to five pages or sections, made for phones, with a contact form.',
     signals: {
-      no_website_or_dead: 1, no_secure_connection: 1, website_complaint: 1, ads_to_weak_landing: 1, inquiry_path_mobile_failure: 1,
+      no_website_or_dead: 1, no_secure_connection: 0.85, website_complaint: 1, ads_to_weak_landing: 1, inquiry_path_mobile_failure: 1,
       website_not_maintained: 0.8, form_capture_at_risk: 0.7, booking_path_broken: 0.5, inquiry_form_broken: 0.5,
     },
     offer: 'I can build you a simple new website that opens safely on every phone, shows what you do and lets people write to you at any time.',
@@ -101,7 +101,7 @@ export const SERVICES: readonly Service[] = [
     includes: 'Up to eight hours each month for repairs, updates and small changes.',
     signals: {
       website_not_maintained: 1, app_not_updated: 1, booking_path_broken: 1, inquiry_form_broken: 1, form_capture_at_risk: 1,
-      no_secure_connection: 0.8, website_complaint: 0.8, app_faults: 0.7, ads_to_weak_landing: 0.6, app_low_rating: 0.4,
+      no_secure_connection: 1, website_complaint: 0.8, app_faults: 0.7, ads_to_weak_landing: 0.6, app_low_rating: 0.4,
     },
     offer: 'I can bring it up to date and then look after it each month: updates, small changes and a check that everything still works.',
     sample: 'Should I send you a short list of what I would repair first for',

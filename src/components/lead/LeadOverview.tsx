@@ -5,7 +5,7 @@ import { nextCheckAt } from '../../../lib/leadEngine/nextCheck';
 import { priceOf, serviceById, serviceOf, SERVICES, servicesOf } from '../../../lib/leadEngine/services';
 import { buildBrief } from '../../../agents/drafting/talkingPoints';
 import { emailSource, humanize, websiteLabel, type Tone } from '../../lib/labels';
-import { findingInWords, newsOf, notKnown, openingTimes, siteToolNames, socialPages, sourceName, waysIn, weakPoints, WEBSITE_PARTS, whyNotRead } from '../../lib/leadFacts';
+import { findingInWords, newsOf, notKnown, openingTimes, siteToolNames, socialPages, softwareFacts, sourceName, waysIn, weakPoints, WEBSITE_PARTS, whyNotRead } from '../../lib/leadFacts';
 import { Badge, body, CopyButton, Facts, line, More, muted, Note, Out, Section, shortUrl, strong, TEXT_TONES, linkStyle } from './LeadKit';
 import { LeadReviews } from './LeadReviews';
 
@@ -29,7 +29,7 @@ const Offer: React.FC<{ lead: LeadRecord; onChoose?: (service: ServiceId | null)
     <Section title="What to offer" aside={service ? `${priceOf(service)} on your website` : undefined}>
       <p className={`text-[16px] font-semibold leading-snug ${strong}`}>{service?.name || 'Not clear yet'}</p>
       <Facts rows={[
-        ['In the message', service ? brief.points[0]?.offer || brief.offer : 'No clue shows what they need, so the first message asks how they deal with missed calls.'],
+        ['In the message', service ? brief.points[0]?.offer || brief.offer : 'No clue shows what they need, so the first message asks what happens to calls that nobody can take.'],
         ['They get', service?.includes],
         ['Because of', service && (brief.points.length ? brief.points.map((point) => humanize(point.type)).join('. ') : 'Your own choice. The message asks a question, because no clue shows this need.')],
         ['Also fits', others.length > 0 && others.map((match) => `${serviceById(match.id)!.short} (${humanize(match.clues[0].type).toLowerCase()})`).join(', ')],
@@ -318,6 +318,7 @@ const Website: React.FC<{ lead: LeadRecord }> = ({ lead }) => {
         ['Speed', speed?.performanceScore !== undefined && <Colored tone={speedTone(speed.performanceScore)}>{speed.performanceScore} of 100 on a phone, measured by Google</Colored>],
         ['Out of date', site.staleYearDetected && `The footer still says ${site.staleYearDetected}`],
         ['Link page', raw.linkPage && <Out href={raw.linkPage}>{shortUrl(raw.linkPage)}</Out>],
+        ...softwareFacts(site).map((fact): [string, React.ReactNode] => [fact.name, <>{fact.words}{fact.url && <> <Out href={fact.url}>Open</Out></>}</>]),
       ]} />
       {site.inquiryPathAudit?.formCaptureRisk?.level === 'at_risk' && <Note tone="warn">{site.inquiryPathAudit.formCaptureRisk.reasons.slice(0, 3).map((reason) => <p key={reason}>{reason}</p>)}</Note>}
       {weak.length > 0 && (

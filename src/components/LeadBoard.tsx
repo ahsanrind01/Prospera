@@ -104,6 +104,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
         stage: STAGE_FILTERS.find((option) => option.value === (link.get('stage') || saved.stageFilter))?.value || 'all',
         interest: link.get('interest') || saved.interestFilter || 'all',
         service: SERVICE_FILTERS.find((option) => option.value === (link.get('service') || saved.serviceFilter))?.value || 'all',
+        alsoFits: link.get('also') === '1' && serviceById(link.get('service')) !== null,
         website: link.get('quality') || saved.qualityFilter || 'all',
         runId: link.get('runId') || 'all',
       } as BoardFilters,
@@ -197,6 +198,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     if (filters.stage !== 'all') params.set('stage', filters.stage);
     if (filters.interest !== 'all') params.set('interest', filters.interest);
     if (filters.service !== 'all') params.set('service', filters.service);
+    if (filters.alsoFits) params.set('also', '1');
     if (filters.website !== 'all') params.set('quality', filters.website);
     if (sortBy !== 'score') params.set('sort', sortBy);
     // "All searches" is written too: without it the app opens the newest search.

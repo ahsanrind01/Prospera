@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { apifyBudgetTracker } from '../lib/budget/apifyBudgetTracker';
 import { getProviderUsage } from '../lib/budget/providerBudgetTracker';
-import { addGoogleReviews, lookForMissedCalls } from '../lib/reviews/googleReviews';
+import { addGoogleReviews, lookDeeper } from '../lib/reviews/googleReviews';
 import { analyzeReviewIntelligence } from '../server/services/reviews/reviewIntelligence';
 import type { PublicReviewSnippet, RawLeadData } from '../src/types';
 import { withSerpApi } from './googleAds.test';
@@ -74,6 +74,8 @@ async function looksDeeper() {
     place('c', { publicReviewSnippets: [...ten().slice(0, 9), bad(12, { text: 'Nice people.', rating: 4 })] }),
     place('d', { publicReviewSnippets: ten(), userRatingsTotal: 10 }),
     place('e'),
+    // Another service solves this one, so no search is spent on calls.
+    place('p', { publicReviewSnippets: [...ten(), bad(13, { text: 'They lost my paperwork twice.' })] }),
   ];
   const deeper = {
     reviews: [
@@ -83,7 +85,7 @@ async function looksDeeper() {
     ],
   };
   await withProviders(SERP, () => withSerpApi({ google_maps_reviews: () => deeper }, async (asked) => {
-    const { asked: count, found, problem } = await lookForMissedCalls(leads);
+    const { asked: count, found, problem } = await lookDeeper(leads);
     assert.deepEqual([count, asked.length, problem], [1, 1, null], 'only where more bad reviews can be, and where the reason is still missing');
     assert.deepEqual(['place_id', 'query', 'sort_by', 'num'].map((name) => asked[0].get(name)), [leads[0].placeId, 'call', 'ratingLow', '20']);
     assert.deepEqual(found, [leads[0]]);
@@ -93,10 +95,10 @@ async function looksDeeper() {
   // A refusal changes nothing, and is not repeated for the others.
   const more = [place('f', { publicReviewSnippets: ten() }), place('g', { publicReviewSnippets: ten() })];
   await withProviders(SERP, () => withSerpApi({ google_maps_reviews: () => Response.json({ error: 'Unsupported value' }, { status: 400 }) }, async (asked) => {
-    assert.deepEqual([await lookForMissedCalls(more), asked.length], [{ asked: 0, found: [], problem: 'HTTP 400: Unsupported value' }, 1]);
+    assert.deepEqual([await lookDeeper(more), asked.length], [{ asked: 0, found: [], problem: 'HTTP 400: Unsupported value' }, 1]);
   }));
   await withProviders({}, () => withSerpApi({}, async (asked) => {
-    assert.deepEqual([(await lookForMissedCalls(more)).problem, asked.length], ['SERPAPI_KEY is not set', 0]);
+    assert.deepEqual([(await lookDeeper(more)).problem, asked.length], ['SERPAPI_KEY is not set', 0]);
   }));
   assert.equal(texts(more[0]).length, 10);
 }

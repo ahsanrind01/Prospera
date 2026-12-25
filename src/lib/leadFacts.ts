@@ -1,5 +1,5 @@
 import type { EnrichmentOutput, HarvestedSignal, InquiryPathStatus, LeadRecord, RawLeadData, ReviewIntelligence, SiteToolKind, UnreadReason } from '../types';
-import { channelLabel, formatValue, humanize, websiteLabel, type Tone } from './labels';
+import { channelLabel, formatValue, humanize, starRating, websiteLabel, type Tone } from './labels';
 
 /**
  * Turns the stored facts of a lead into the words that the screens show. Only
@@ -28,15 +28,15 @@ export interface WayIn {
  */
 export function waysIn(site?: EnrichmentOutput | null): WayIn[] {
   const audit = site?.inquiryPathAudit;
-  if (!audit) return [];
+  if (!site || !audit) return [];
   const online: Record<InquiryPathStatus, string> = { working: 'Yes', broken: 'Link does not work', uncertain: 'Not known', missing: 'Not found', not_applicable: 'Not needed' };
   const phone: Record<InquiryPathStatus, string> = { ...online, working: 'Listed, not called', broken: 'Number cannot exist' };
   const tones: Record<InquiryPathStatus, WayIn['tone']> = { working: 'good', broken: 'bad', uncertain: 'none', missing: 'warn', not_applicable: 'none' };
   const way = (name: string, status: InquiryPathStatus, words: string, kind: string): WayIn =>
     ({ name, words, tone: tones[status], url: audit.checks?.find((check) => check.kind === kind && check.url)?.url || null });
   return [
-    way('Book online', audit.bookingStatus, online[audit.bookingStatus], 'booking'),
-    way('Send a form', audit.formStatus, online[audit.formStatus], 'inquiry_form'),
+    ...(site.hasWebsite || audit.bookingStatus === 'working' ? [way('Book online', audit.bookingStatus, online[audit.bookingStatus], 'booking')] : []),
+    ...(site.hasWebsite ? [way('Send a form', audit.formStatus, online[audit.formStatus], 'inquiry_form')] : []),
     ...(audit.quoteStatus === 'working' ? [way('Ask for a price', 'working', online.working, 'quote')] : []),
     way('Phone', audit.phoneStatus, phone[audit.phoneStatus], 'phone'),
     ...(audit.whatsappStatus === 'working' ? [way('WhatsApp', 'working', online.working, 'whatsapp')] : []),
@@ -133,13 +133,35 @@ export function findingInWords(finding: string): string {
 const OWN_ROW = /^(?:No contact or quote form|No online booking|The page is not set up for phone|The footer still says|The security certificate|The connection is not secure|Nothing is sold online|We could read only one page|The website does not open)/;
 /** What is weak about the website, without what has a row of its own. What only a developer cares about stays in the score details. */
 export function weakPoints(site?: EnrichmentOutput | null): string[] {
-  if (!site || site.unreadReason) return [];
+  if (!site?.hasWebsite || site.unreadReason) return [];
   const notes = (site.signals || []).filter((note) => !SHOWN_ELSEWHERE.test(note));
   const findings = Object.entries(site.websiteAudit?.dimensions || {})
     .filter(([part, result]) => part !== 'accessibility' && result.status === 'observed')
     .flatMap(([, result]) => (result.deficiencies || []).map(findingInWords))
     .filter((finding) => !OWN_ROW.test(finding));
   return [...new Set([...notes, ...findings])];
+}
+
+/** What the website shows about the software and the paperwork of the business. */
+export function softwareFacts(site?: EnrichmentOutput | null): Array<{ name: string; words: string; url: string | null }> {
+  const clues = site?.softwareClues;
+  const app = site?.ownApp;
+  const forms = clues?.paperForms || [];
+  const inStore = Boolean(clues?.appStoreIds.length || clues?.playStoreIds.length);
+  const facts: Array<{ name: string; words: string | false | null | undefined; url?: string | null }> = [
+    { name: 'App', url: app?.url || (clues?.playStoreIds[0] ? `https://play.google.com/store/apps/details?id=${clues.playStoreIds[0]}` : null), words: app ? [
+      app.name,
+      app.rating && app.ratingCount ? `${starRating(app.rating)} from ${app.ratingCount} ratings` : 'no ratings yet',
+      app.updatedAt && `last update ${new Date(app.updatedAt).toLocaleDateString()}`,
+      !app.publishedByThem && `published by ${app.publisher || 'another company'}, not by them`,
+    ].filter(Boolean).join(', ') : inStore && 'The website links to one, but we could not read about it' },
+    { name: 'Customer login', words: clues?.portal && 'At their own address', url: clues?.portal },
+    { name: 'Paper forms', words: forms.length > 0 && forms.slice(0, 3).map((form) => form.label).join(', '), url: forms[0]?.url },
+    { name: 'Google Form', words: clues?.googleForm && (clues.googleForm.label || 'Yes'), url: clues?.googleForm?.url },
+    { name: 'Looks for', words: clues?.officeJob },
+    { name: 'WordPress', words: clues?.wordpress && `Version ${clues.wordpress}` },
+  ];
+  return facts.filter((fact): fact is { name: string; words: string; url?: string | null } => Boolean(fact.words)).map((fact) => ({ ...fact, url: fact.url || null }));
 }
 
 /** How the owner treats bad reviews, counted over the reviews that we read. */

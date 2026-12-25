@@ -92,8 +92,9 @@ export function manualMessage(raw: RawLeadData, signals: HarvestedSignal[], plan
   const me = configuredSender().identity;
   const looked = `I looked at what customers find online about ${raw.name}.`;
   const offer = point?.offer || brief.offer;
-  // Without a fact there is nothing that could be solved already, so we ask our question instead.
-  const question = point ? 'Is that still a problem, or have you already solved it?' : brief.question;
+  // Without a problem there is nothing that could be solved already, so we ask our question instead.
+  const problem = point && signals.some((signal) => signal.type === point.type && signal.kind === 'pain');
+  const question = problem ? 'Is that still a problem, or have you already solved it?' : brief.question;
 
   if (channel === 'phone') {
     return {

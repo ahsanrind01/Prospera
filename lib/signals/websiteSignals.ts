@@ -32,7 +32,7 @@ export function detectWebsiteSignals(enrichment: EnrichmentOutput, raw: RawLeadD
   if (enrichment.possibleWebsite) {
     // A site with this name exists. Until we know whose it is, "no website" could be false.
   } else if (enrichment.hasWebsite === false || enrichment.websiteExistenceStatus === 'none') {
-    add('pain', 'no_website_or_dead', 'strong', 30, 'The business profile lists no website.');
+    add('pain', 'no_website_or_dead', 'strong', 40, 'The business profile lists no website.');
   } else if (enrichment.unreadReason === 'gone' || enrichment.websiteExistenceStatus === 'suspicious_domain') {
     add('pain', 'no_website_or_dead', 'strong', 45, `The business profile sends customers to ${raw.website}, but no website is there.`, { gone: true });
   }
