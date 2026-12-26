@@ -118,6 +118,26 @@ export async function testOutreachWriter() {
     }
     assert.ok(Object.keys(SIGNALS).length > INQUIRY_LOSS_SIGNALS.length);
 
+    // 4b. A site that has a chat is not offered one, and no sentence speaks about jobs: a law firm has clients.
+    for (const type of ['no_online_booking_appointment_trade', 'no_booking_capability', 'booking_complaint', 'booking_path_broken', 'inquiry_form_broken', 'form_capture_at_risk']) {
+      const offer = (extra = {}) => buildBrief({ ...RAW, pickedService: 'assistant' }, [signal('pain', type, 40, { ...values, ...extra })]).points[0].offer;
+      assert.match(offer(), /add a small chat/, type);
+      assert.doesNotMatch(offer(), /on a job/, type);
+      assert.doesNotMatch(offer({ chat: 'Tidio' }), /chat/, type);
+    }
+
+    // 4c. "9 months ago" gives no month. Only a real date does.
+    const read = (publishedAt: string) => buildBrief({ ...RAW, publicReviewSnippets: [{ text: `Bad. ${QUOTE}`, rating: 1, publishedAt }] } as RawLeadData, [COMPLAINT]).points[0];
+    assert.equal(read('a year ago').fact, `One of your Google reviews says: "${QUOTE}"`);
+    assert.equal(read('a year ago').subject, 'one of your reviews');
+    assert.match(read('2025-11-03T10:00:00Z').fact, /from November 2025/);
+
+    // 4d. Quotation marks are for the words of a customer, not for a sentence of our own.
+    const ownWords = 'Your website has no online booking.';
+    const check = (text: string) => messageFaults(`${text} Is that right for you today?`, { facts: `${ownWords} . One of your Google reviews says: "${QUOTE}"`, maxWords: 60 });
+    assert.deepEqual(check(`A customer says: "${QUOTE}"`), []);
+    assert.match(check(`I noticed this: "${ownWords}"`).join(' '), /no customer wrote/);
+
     // 5. A link goes in only when other people can open it.
     process.env.PUBLIC_BASE_URL = 'http://localhost:3000';
     assert.equal(publicBaseUrl(), null, 'the address in the example settings opens on nobody else\'s computer');

@@ -37,8 +37,13 @@ export interface MessageBrief {
 }
 
 const TEXT_BACK = 'I can set up a small fix: when nobody can pick up, the caller gets a text right away and can ask a question or pick a time.';
-const SITE_CHAT = 'I can add a small chat to your website that answers questions and offers a time, also while you are on a job.';
+const SITE_CHAT = 'I can add a small chat to your website that answers questions and offers a time, also when nobody is free to answer.';
+const BOOK_ONLINE = 'I can set up online booking for you: people pick a free time by themselves, also when you are closed.';
+const QUICK_ANSWER = 'I can also set it up so that everybody who writes to you gets an answer right away.';
 const AFTER_HOURS = 'I can set up a small fix: people who call or write when you are closed get an answer right away, and you see it in the morning.';
+/** What we would do about booking, and about a contact path that is broken. A site that has a chat needs no second one. */
+const forBooking = (value: Facts) => (value.chat ? BOOK_ONLINE : SITE_CHAT);
+const forContact = (value: Facts) => `${FREE_ADVICE} ${value.chat ? QUICK_ANSWER : SITE_CHAT}`;
 const FREE_ADVICE = 'That is worth a repair, whatever you do with this email.';
 const BOOKING_APP = 'I can build a small web app where people see your free times and book one by themselves, also when you are closed.';
 /** Without a clue we ask about calls: almost every local business misses some. */
@@ -96,18 +101,18 @@ const POINTS: Record<string, (value: Facts, now: Date) => Point | null> = {
     const review = reviewFact(value, now, 'nobody got back to them');
     return review && { ...review, offers: { assistant: TEXT_BACK } };
   },
-  booking_path_broken: () => ({
+  booking_path_broken: (value) => ({
     subject: 'your booking link', fact: 'The booking link on your website does not work.',
-    offers: { assistant: `${FREE_ADVICE} ${SITE_CHAT}`, maintenance: REPAIR },
+    offers: { assistant: forContact(value), maintenance: REPAIR },
   }),
-  inquiry_form_broken: () => ({
+  inquiry_form_broken: (value) => ({
     subject: 'your contact page', fact: 'The contact page that your website links to does not open.',
-    offers: { assistant: `${FREE_ADVICE} ${SITE_CHAT}`, maintenance: REPAIR },
+    offers: { assistant: forContact(value), maintenance: REPAIR },
   }),
-  form_capture_at_risk: () => ({
+  form_capture_at_risk: (value) => ({
     subject: 'your contact form',
     fact: 'The contact form on your website sends nothing by itself. It opens the visitor\'s own email program, and not everyone has one.',
-    offers: { assistant: `${FREE_ADVICE} ${SITE_CHAT}`, maintenance: REPAIR },
+    offers: { assistant: forContact(value), maintenance: REPAIR },
   }),
   ads_to_weak_landing: (value) => value.problem
     ? { subject: 'the page behind your ads', fact: `Your website counts clicks from paid ads, but ${value.problem}.`, offers: { website: LANDING_PAGE } }
@@ -118,15 +123,15 @@ const POINTS: Record<string, (value: Facts, now: Date) => Point | null> = {
   closed_evenings_evening_demand: (value) => closedWhen(value)
     ? { subject: 'calls after you close', fact: `Google shows that you ${closedWhen(value)}. People who need help then may call someone else.`, offers: { assistant: AFTER_HOURS } }
     : null,
-  no_online_booking_appointment_trade: () => ({
+  no_online_booking_appointment_trade: (value) => ({
     subject: 'booking on your website',
     fact: 'Your website has no online booking, so every appointment has to go through the phone.',
-    offers: { assistant: SITE_CHAT, web_app: BOOKING_APP },
+    offers: { assistant: forBooking(value), web_app: BOOKING_APP },
   }),
-  no_booking_capability: () => ({ subject: 'booking on your website', fact: 'Your website has no online booking.', offers: { assistant: SITE_CHAT, web_app: BOOKING_APP } }),
+  no_booking_capability: (value) => ({ subject: 'booking on your website', fact: 'Your website has no online booking.', offers: { assistant: forBooking(value), web_app: BOOKING_APP } }),
   booking_complaint: (value, now) => {
     const review = reviewFact(value, now, 'booking is hard');
-    return review && { ...review, offers: { assistant: SITE_CHAT, web_app: BOOKING_APP } };
+    return review && { ...review, offers: { assistant: forBooking(value), web_app: BOOKING_APP } };
   },
   phone_only_no_digital_capture: () => ({
     subject: 'calls that nobody can pick up',
@@ -224,7 +229,18 @@ function paysFor(service: Service | null, say: (who: string) => string): string 
   return service.id === 'website' || service.id === 'maintenance' ? say('open your website') : null;
 }
 
-const factsOf = (signal: HarvestedSignal): Facts => (signal.value && typeof signal.value === 'object' ? signal.value as Facts : {});
+const letters = (text: unknown) => String(text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+/**
+ * The facts of a signal. An older lead may know the age of a review only as
+ * "9 months ago". That is good enough for its weight, but it names no month.
+ */
+function factsOf(signal: HarvestedSignal, raw?: RawLeadData): Facts {
+  const facts: Facts = signal.value && typeof signal.value === 'object' ? signal.value as Facts : {};
+  const quote = facts.publishedAt && letters(facts.topQuote);
+  const review = quote && raw?.publicReviewSnippets?.find(({ text }) => letters(text).includes(quote));
+  return review && /\bago$/i.test(review.publishedAt?.trim() || '') ? { ...facts, publishedAt: null } : facts;
+}
 
 export function buildBrief(raw: RawLeadData, signals: HarvestedSignal[], now = new Date()): MessageBrief {
   // One message is about one service. Its clues come best first, and the other services wait for another day.
@@ -239,7 +255,7 @@ export function buildBrief(raw: RawLeadData, signals: HarvestedSignal[], now = n
     // show that nobody answers, but they are two different things to tell the owner.
     const cause = painCauseOf(signal.type);
     const topic = !cause || cause === 'unresponsive' ? signal.type : cause;
-    const point = said.has(topic) ? null : POINTS[signal.type]?.(factsOf(signal), now);
+    const point = said.has(topic) ? null : POINTS[signal.type]?.(factsOf(signal, raw), now);
     if (!point) continue;
     said.add(topic);
     points.push({ type: signal.type, subject: point.subject, fact: point.fact, offer: point.offers?.[service!.id] || service!.offer });

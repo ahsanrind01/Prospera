@@ -74,7 +74,7 @@ MESSAGES TO REWRITE:
 ${plain.map((message, index) => `${index + 1}. (at most ${message.maxWords} words) ${safePromptData(`message_${index + 1}`, message.text, 1200)}`).join('\n')}
 
 RULES
-- Say only what is in the text above. Add no number, name, month, place, result or promise. Copy a quote word for word, inside quotation marks.
+- Say only what is in the text above. Add no number, name, month, place, result or promise. Copy a quote word for word, inside quotation marks. Put nothing else inside quotation marks.
 - Keep the order of each message: the fact, why it matters to them, what we can do, one easy question. The first words are the fact.
 - Simple words and short sentences. Blank lines between paragraphs. Fit the wording to their trade.
 - No greeting, no sign-off, no link and no introduction of ourselves: they are added later.

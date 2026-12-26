@@ -56,6 +56,14 @@ async function withFetch<T>(answer: (url: string) => Response | Error, run: () =
 
 /** The app sells every service on swarmforge.agency, so every clue must lead to the service that solves it. */
 export async function testServiceMatch() {
+  // 0. A chat that the site already has is known to every message about it. We do not offer a second one.
+  const withChat = signalsOf(business({ category: 'Dentist' }), site({ bookingDetectionStatus: 'not_detected', siteTools: [{ name: 'Tidio', kind: 'chat' }] }));
+  assert.equal((withChat.find((item) => item.type === 'no_online_booking_appointment_trade')!.value as any).chat, 'Tidio');
+  assert.doesNotMatch(buildBrief({ ...business(), pickedService: 'assistant' } as RawLeadData, withChat).points[0].offer, /chat/);
+  // A form that nobody answers is no reason for a new website.
+  const ignored = business();
+  assert.equal(best(ignored, site({ reviewIntelligence: reviews(ignored, 'The online form is useless, they ignore your questions.') })), 'assistant');
+
   // 1. The list is the list on the website, and every problem that we can find has a service that solves it.
   assert.deepEqual(SERVICES.map((service) => service.id), ['assistant', 'website', 'web_app', 'mobile_app', 'maintenance', 'testing', 'ui_ux', 'ai_feature', 'ai_app']);
   const pointed = new Set(SERVICES.flatMap((service) => Object.keys(service.signals)));

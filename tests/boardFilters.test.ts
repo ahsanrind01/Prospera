@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import type { LeadRecord, LeadStatus } from '../src/types';
-import { ADVANCED_FILTERS, DEFAULT_FILTERS, filterLeads, inStage, NEEDS_YOU, SERVICE_FILTERS, STAGE_COLUMNS, STAGE_FILTERS } from '../src/lib/boardFilters';
+import type { LeadRecord, LeadStatus, RunRecord } from '../src/types';
+import { ADVANCED_FILTERS, DEFAULT_FILTERS, filterLeads, inStage, NEEDS_YOU, searchToOpen, SERVICE_FILTERS, STAGE_COLUMNS, STAGE_FILTERS } from '../src/lib/boardFilters';
 
 const NOW = Date.parse('2026-12-20T12:00:00Z');
 const day = (days: number) => new Date(NOW + days * 86_400_000).toISOString();
@@ -44,6 +44,18 @@ export async function testBoardFilters(): Promise<void> {
   assert.equal(filterLeads([...rated, ...news], DEFAULT_FILTERS, NOW).length, 6);
   assert.equal(filterLeads([...rated, lead('other', 'nurture', { runId: 'run2' })], { ...DEFAULT_FILTERS, runId: 'run2' }, NOW).length, 1);
   assert.ok(ADVANCED_FILTERS.every((name) => name in DEFAULT_FILTERS));
+
+  // 6b. Leads from other countries can be found together, so that the user can put them aside in one go.
+  const places = [lead('us', 'nurture', { raw: { country: 'US' } }), lead('uk', 'nurture', { raw: { country: 'GB' } }), lead('dubai', 'nurture', { raw: { country: 'AE' } }), lead('unknown', 'nurture')];
+  assert.deepEqual(['US', 'GB', 'other'].map((country) => names(filterLeads(places, { ...DEFAULT_FILTERS, country }, NOW)).join()), ['us', 'uk', 'dubai']);
+
+  // 6c. The board opens with all leads, or with the search that runs now. A cancelled search hides what waits for the user.
+  const runs = [{ id: 'cancelled', status: 'cancelled' }, { id: 'old', status: 'completed' }] as RunRecord[];
+  assert.equal(searchToOpen(null, runs), 'all');
+  assert.equal(searchToOpen('old', runs), 'old', 'a link to one search still works');
+  assert.equal(searchToOpen('deleted', runs), 'all');
+  assert.equal(searchToOpen(null, [{ id: 'now', status: 'running' } as RunRecord, ...runs]), 'now');
+  assert.equal(searchToOpen('all', [{ id: 'now', status: 'running' } as RunRecord]), 'all');
 
   // 7. Every service has a filter, and every lead stands in exactly one of them.
   const mixed = [...news, lead('decided', 'nurture', { decisionSummary: { service: 'website' } })];

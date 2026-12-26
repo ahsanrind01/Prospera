@@ -61,8 +61,10 @@ export function messageFaults(message: string, check: { facts: string; mention?:
 
   // A quote is checked word for word, so a number or a strong word inside it is the customer's, not ours.
   let own = message;
+  const customers = [...check.facts.matchAll(/["“]([^"“”]+)["”]/g)].map(([, words]) => ` ${plain(words)} `);
   for (const [whole, quote] of message.matchAll(QUOTE)) {
-    if (facts.includes(` ${plain(quote)} `)) own = own.replace(whole, ' ');
+    if (customers.some((words) => words.includes(` ${plain(quote)} `))) own = own.replace(whole, ' ');
+    else if (facts.includes(` ${plain(quote)} `)) faults.push(`"${quote.slice(0, 60)}" stands in quotation marks, but no customer wrote it.`);
     else faults.push(`The quote "${quote.slice(0, 60)}" is not word for word.`);
   }
   const unknown = [...new Set([...(own.match(/\d+(?:[.,]\d+)?/g) || []), ...namesIn(own)])].filter((item) => !facts.includes(` ${plain(item)} `));

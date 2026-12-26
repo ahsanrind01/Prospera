@@ -10,13 +10,17 @@ export interface FirecrawlWebsiteResult {
   pages: Array<{ url: string; kind: string; words: number }>;
 }
 
-/** One page costs one credit. The stronger proxy would cost five. */
+/**
+ * One page costs one credit. The stronger proxy would cost five. The format
+ * "html" has no head and no scripts, so the phone layout, the tools and the ads
+ * of a site would all look missing: "rawHtml" is the page as it is.
+ */
 async function scrape(url: string, signal: AbortSignal): Promise<{ url: string; html: string; links: string[] } | null> {
   const response = await fetch('https://api.firecrawl.dev/v2/scrape', {
     method: 'POST',
     signal,
     headers: { Authorization: `Bearer ${process.env.FIRECRAWL_API_KEY?.trim()}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, formats: ['html', 'links'], onlyMainContent: false, removeBase64Images: true, proxy: 'basic', timeout: 15_000 }),
+    body: JSON.stringify({ url, formats: ['rawHtml', 'links'], onlyMainContent: false, removeBase64Images: true, proxy: 'basic', timeout: 15_000 }),
   });
   if (!recordKeyOrPlanProblem('firecrawl', response.status)) recordProviderResponse('firecrawl', response.status);
   if (!response.ok) {
@@ -24,8 +28,8 @@ async function scrape(url: string, signal: AbortSignal): Promise<{ url: string; 
     return null;
   }
   const data = ((await response.json()) as any)?.data;
-  if (typeof data?.html !== 'string' || !data.html) return null;
-  return { url: String(data.metadata?.sourceURL || data.metadata?.url || url), html: data.html.slice(0, 1_500_000), links: (Array.isArray(data.links) ? data.links : []).map(String) };
+  if (typeof data?.rawHtml !== 'string' || !data.rawHtml) return null;
+  return { url: String(data.metadata?.sourceURL || data.metadata?.url || url), html: data.rawHtml.slice(0, 1_500_000), links: (Array.isArray(data.links) ? data.links : []).map(String) };
 }
 
 /** Reads the home page and the contact, about and booking pages of a site that we could not read ourselves. */

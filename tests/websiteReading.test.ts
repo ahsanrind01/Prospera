@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
 import { fetchPublicPage, guardBrowserRequest } from '../agents/enrichment/crawler';
+import { parseFeaturesAndSignals } from '../agents/enrichment/featureParser';
+import { crawlWebsiteWithFirecrawl } from '../agents/enrichment/lib/websiteCrawl';
 import { inspectWebsiteUncached } from '../agents/enrichment/inspector';
 import { buildWebsiteAuditScore, deriveWebsiteQuality } from '../agents/enrichment/qualityAudit';
 import { canonicalizeWebsiteUrl, isOwnedBusinessWebsite, pageOwner, websiteHost } from '../agents/enrichment/lib/websiteUrl';
@@ -56,6 +58,29 @@ export async function testWebsiteReading() {
   await withFetch({ [SITE]: { status: 302, location: 'http://127.0.0.1/' } }, async () => {
     await assert.rejects(fetchPublicPage(SITE), /not allowed|private/);
   });
+
+  // Firecrawl reads the sites that turn us away. Its cleaned page has no head and no scripts, so
+  // a site made for phones would look old, and its chat and its ads would be missed.
+  const original = globalThis.fetch;
+  const key = process.env.FIRECRAWL_API_KEY;
+  process.env.FIRECRAWL_API_KEY = 'fc-test';
+  globalThis.fetch = (async (_url: any, options: any) => {
+    const page: Record<string, unknown> = {
+      rawHtml: HOME.replace('</body>', '<script src="https://embed.tawk.to/abc/default"></script></body>'),
+      html: HOME.replace(/<head>.*<\/head>/, ''), links: [],
+    };
+    const data = Object.fromEntries((JSON.parse(options.body).formats as string[]).map((format) => [format, page[format]]));
+    return Response.json({ success: true, data: { ...data, metadata: { sourceURL: SITE } } });
+  }) as any;
+  try {
+    const crawl = await crawlWebsiteWithFirecrawl(SITE);
+    const site = await parseFeaturesAndSignals(crawl!.html, crawl!.finalUrl, true, false, false);
+    assert.equal(site.features.isMobileResponsive, true, 'a site made for phones is read as one');
+    assert.deepEqual(site.siteTools!.map((tool) => tool.name), ['tawk.to']);
+  } finally {
+    globalThis.fetch = original;
+    if (key === undefined) delete process.env.FIRECRAWL_API_KEY; else process.env.FIRECRAWL_API_KEY = key;
+  }
 
   const noBrowser = async (url: string) => ({ html: '', finalUrl: url });
 

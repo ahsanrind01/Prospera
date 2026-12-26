@@ -264,9 +264,15 @@ export function readTagManagerContainer(script: string): AdTags {
 
 // ---- What the site promises ----------------------------------------------------
 
+const EMERGENCY = /\baround the clock\b|\b(?:emergency|same[- ]day emergency) (?:service|services|repair|repairs|call|calls|call[- ]?outs?|plumb\w*|electric\w*|locksmith\w*|response|appointments?|dentist|vet)\b/i;
+/** "Book online 24/7" is about a page, not about people. */
+const ANY_HOUR = /(?<!\b(?:online|booking|portal)\s+)\b24\s*\/\s*7\b(?!\s+(?:online|booking|access|portal))/i;
+/** "Open 24 hours", but not "we answer within 24 hours" or "24 hours' notice". */
+const ALL_DAY = /(?<!\b(?:within|in|under|than|after|every|next|first|last|least|about|around|for|to|approximately)\s+(?:the\s+)?)\b24[- ]?(?:hours?|hrs?)\b(?!['\u2019]?\s*(?:notice|before|in advance|of|prior|after|turn[- ]?around|response|cancell?ation|delivery))/i;
+
 /** The site tells customers they can call at any hour. */
 export function promisesEmergencyService(text: string): boolean {
-  return /\b24\s*\/\s*7\b|\b24[- ]?(?:hours?|hrs?)\b(?!\s*(?:notice|before|in advance|of|prior|after|turnaround|response))|\baround the clock\b|\b(?:emergency|same[- ]day emergency) (?:service|services|repair|repairs|call|calls|call[- ]?outs?|plumb\w*|electric\w*|locksmith\w*|response|appointments?|dentist|vet)\b/i.test(text);
+  return EMERGENCY.test(text) || ANY_HOUR.test(text) || ALL_DAY.test(text);
 }
 
 /** The site itself says that the business is looking for staff. */

@@ -253,11 +253,13 @@ export async function recheckLead(raw: RawLeadData, context: ProcessContext, lea
   // A text that the user approved or changed is only replaced when it says something that is not true any more.
   const usersText = lead.status === 'approved' || Boolean(lead.draft?.editedAt);
   const betterNow = oldReason !== decision.topProblem?.type || (before?.nextStep === 'contact_by_hand' && decision.nextStep === 'write_email');
+  const noText = lead.status === 'awaiting_approval' && !lead.draft;
   const startAgain = contacted
     ? !(await checkSuppression({ leadId: lead.id, phone: raw.phone, website: raw.website })).isSuppressed && await hasNewReason(lead.id, harvest)
-    : notTrueAnyMore || (!usersText && betterNow);
+    : noText || notTrueAnyMore || (!usersText && betterNow);
   if (!startAgain) return;
   say('scoring', 'info', contacted ? `Something new happened at "${raw.name}" since you contacted them.`
+    : noText ? `"${raw.name}" had no message yet, so one is written now.`
     : notTrueAnyMore ? `The reason in the text for "${raw.name}" is not true any more, so the text is written again.`
       : `There is a better reason to contact "${raw.name}" now, so the text is written again.`);
   if (contacted) await move('nurture');

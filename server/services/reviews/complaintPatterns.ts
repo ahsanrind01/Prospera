@@ -33,7 +33,9 @@ const UNREACHABLE = any(
   String.raw`\b(?:phone|line)\s+(?:just\s+)?(?:rings|rang|ringing)\b`,
   String.raw`\b(?:call(?:ed)?|phoned|rang|e-?mailed|texted|messaged|contacted)\s+${FEW}(?:times|twice)\b[^.!?]{0,80}\b(?:no|never|nobody|no one|without|still|nothing|voice\s?mail|ignored|didn'?t|did not)\b`,
   String.raw`\b(?:left|kept|been|was|were)\s+${FEW}on hold\b|\bon hold for\b`,
-  String.raw`\bignor(?:ed?|es|ing)\s+(?:my|our|all|me|us|every|multiple|several)\b`,
+  String.raw`\bignor(?:ed?|es|ing)\s+(?:my|our|your|all|me|us|you|every|multiple|several)\b`,
+  String.raw`(?<!\bno\s)\b(?:calls?|e-?mails?|messages?|voice\s?mails?|texts?|questions?|requests?|forms?|enquir(?:y|ies)|inquir(?:y|ies))\b[^.!?]{0,30}\b(?:ignored|unanswered)\b`,
+  String.raw`\bnever\s+(?:got|received|had)\s+(?:an?|any)\s+(?:\w+\s+)?(?:answer|reply|response)\b`,
   String.raw`\b(?:unreachable|unresponsive|non[- ]?responsive|radio silence)\b`,
 );
 

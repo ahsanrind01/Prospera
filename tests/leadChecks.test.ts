@@ -98,6 +98,12 @@ export async function testLeadChecks() {
   assert.equal(inDays(lead('failed')), -2);
   for (const status of ['won', 'lost', 'rejected', 'not_interested', 'replied'] as const) assert.equal(inDays(lead(status)), null, status);
   assert.equal(inDays(lead('awaiting_approval', { isSynthetic: true })), null);
+  // The app only searches in the US and the UK, so it spends no money on older leads from elsewhere, or on a hospital.
+  const at = (extra: Partial<RawLeadData>) => inDays(lead('awaiting_approval', { priority: 'P1', raw: place(PLACE, extra) }));
+  assert.equal(at({ country: 'United Arab Emirates', address: 'Al Wasl Rd, Dubai' }), null);
+  assert.equal(at({ country: 'GB', address: '1 High St, Leeds LS1 4AP, UK' }), 4);
+  assert.equal(at({ country: undefined, address: undefined }), 4, 'a country that we do not know is no reason to forget a lead');
+  assert.equal(at({ country: 'GB', address: '1 High St, Leeds LS1 4AP, UK', website: 'https://www.leedsth.nhs.uk/' }), null);
 
   // 5. The best lead stands first. A fresh change decides only between equals.
   const ranked = bestLeadsFirst([
