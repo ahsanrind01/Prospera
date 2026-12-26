@@ -76,6 +76,8 @@ A new address starts slowly, or its emails land in the spam folder: 5 emails in 
 
 The app does not see answers, because they go to your mailbox. Record them on the Replies page, so that nobody gets a follow-up after an answer.
 
+**Operations > Sent emails** shows what became of every email: arrived, answered, came back or marked as spam. "Arrived" can also mean the spam folder. Nobody can see that from outside, so send yourself a test now and then.
+
 ## Before others can open the app
 
 1. Set `APP_PASSWORD`. Without it, everybody who knows the address can read and change your leads. `npm start` refuses to start without it.

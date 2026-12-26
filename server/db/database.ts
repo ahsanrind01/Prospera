@@ -1967,6 +1967,16 @@ class DatabaseService {
     return result.rows[0] || null;
   }
 
+  /** The keys on the do-not-contact list that have exactly this reason. */
+  async listSuppressedContacts(reason: string): Promise<string[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.pool) {
+      return Object.values(this.memoryFallback.outreachControls).filter((item) => item.suppressed && item.suppressionReason === reason).map((item) => item.contactKey);
+    }
+    const result = await this.pool.query('SELECT contact_key AS "contactKey" FROM outreach_contact_controls WHERE suppressed AND suppression_reason = $1', [reason]);
+    return result.rows.map((row) => row.contactKey);
+  }
+
   async recordOutreachConsent(contactKey: string, channel: string, source: string, capturedAt?: string): Promise<any> {
     await this.init();
     const now = capturedAt || new Date().toISOString();

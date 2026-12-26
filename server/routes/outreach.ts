@@ -9,7 +9,7 @@ import { emitTrace } from '../../orchestrator/telemetryEvents';
 import { outreachLimiter } from '../middleware/auth';
 import { OutreachChannel, LeadRecord } from '../../src/types';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
-import { followUpsToSend, NotSent, sendLeadEmail, sendTestEmail } from '../services/outreach/emailSending';
+import { followUpsToSend, listSentEmails, NotSent, sendLeadEmail, sendTestEmail } from '../services/outreach/emailSending';
 import { recordOutcome } from '../services/outreach/outcomes';
 import { checkSuppression, markDoNotContact } from '../services/outreach/suppressionAndOutcomeStore';
 
@@ -21,6 +21,11 @@ outreachRouter.get('/outreach/follow-ups', async (_req: Request, res: Response) 
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to build follow-up queue' });
   }
+});
+
+/** Every email with what became of it, and today's limit. */
+outreachRouter.get('/outreach/sent-emails', async (_req: Request, res: Response) => {
+  res.json(await listSentEmails());
 });
 
 const outcomeSchema = z.object({

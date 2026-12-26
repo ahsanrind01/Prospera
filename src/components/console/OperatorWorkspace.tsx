@@ -9,6 +9,7 @@ import {
   Clock,
   Layers,
   CalendarClock,
+  MailCheck,
 } from 'lucide-react';
 import { apiClient } from '../../lib/apiClient';
 import { conversationApi } from '../../lib/conversationApi';
@@ -23,6 +24,7 @@ import { RecordAnswer } from './RecordAnswer';
 import { ReplySlaQueue } from './ReplySlaQueue';
 import { OperatorOverview } from './OperatorOverview';
 import { FollowUpQueue } from './FollowUpQueue';
+import { SentEmails } from './SentEmails';
 import { useDocumentVisibility } from '../../lib/useDocumentVisibility';
 import type { LeadRecord } from '../../types';
 
@@ -31,6 +33,7 @@ export type OperatorView =
   | 'approvals'
   | 'replies'
   | 'followups'
+  | 'sent'
   | 'inbox'
   | 'clients'
   | 'performance'
@@ -42,6 +45,7 @@ const TABS: { view: OperatorView; label: string; Icon: React.ElementType; forCli
   { view: 'overview', label: 'Summary', Icon: BarChart3 },
   { view: 'replies', label: 'Replies', Icon: Clock },
   { view: 'followups', label: 'Follow-ups', Icon: CalendarClock },
+  { view: 'sent', label: 'Sent emails', Icon: MailCheck },
   { view: 'clients', label: 'Clients', Icon: Building2, forClients: true },
   { view: 'inbox', label: 'Conversations', Icon: MessageSquare, forClients: true },
   { view: 'approvals', label: 'AI replies to approve', Icon: ShieldCheck, forClients: true },
@@ -141,6 +145,7 @@ export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (le
         )}
         {currentView === 'inbox' && <ConversationInbox />}
         {currentView === 'followups' && <FollowUpQueue onOpenLead={onOpenLead} onAnswered={(leadId) => { setAnsweredLeadId(leadId); setCurrentView('replies'); }} />}
+        {currentView === 'sent' && <SentEmails onOpenLead={onOpenLead} onAnswered={(leadId) => { setAnsweredLeadId(leadId); setCurrentView('replies'); }} />}
         {currentView === 'clients' && (
           <div className="space-y-4">
             <div className="flex items-center gap-3 bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800">
