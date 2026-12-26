@@ -3,13 +3,14 @@ import { isMailboxProvider } from '../../../lib/leadEngine/emailSanity';
 import { isSample } from '../../../lib/leadEngine/leadStateMachine';
 import { permissionNeeded } from '../../../lib/leadEngine/permission';
 import { emailSignature, MISSING_SENDER } from '../../../lib/leadEngine/sender';
+import { describeSentEmails } from '../../../lib/telemetry/sentEmails';
 import type { ServiceGroup } from '../../../lib/telemetry/serviceStatus';
 import { emitTrace } from '../../../orchestrator/telemetryEvents';
 import type { EmailSending, LeadRecord, OutreachAttempt } from '../../../src/types';
 import { db } from '../../db/database';
 import { readReportsWhenOld } from './deliveryReports';
 import { listDueManualFollowUps } from './followUpScheduler';
-import { neverContactAgain } from './outcomes';
+import { neverContactAgain, UNSUBSCRIBED } from './outcomes';
 import { ReportsUnreadable, sendcorexKey, sendThroughSendcorex } from './sendcorex';
 import { checkSuppression } from './suppressionAndOutcomeStore';
 
@@ -134,6 +135,21 @@ async function whyNot(lead: LeadRecord, touch: number, state: State): Promise<st
   return state.stopped || (again ? null : state.full);
 }
 
+/** How many emails may still go out, and why none may go out now. Null when the app does not send emails. */
+async function sendingLimit(): Promise<{ sentToday: number; dailyLimit: number; waiting: string | null } | null> {
+  if (!sendcorexKey() || sender().missing.length) return null;
+  const { sentToday, dailyLimit, stopped, full } = await currentState();
+  return { sentToday, dailyLimit, waiting: stopped || full };
+}
+
+/** The page with all sent emails. */
+export async function listSentEmails() {
+  const [attempts, leads, replies, unsubscribed, limit] = await Promise.all([
+    db.listOutreachAttempts(), db.listLeads(), db.listInboundReplies(), db.listSuppressedContacts(UNSUBSCRIBED), sendingLimit(),
+  ]);
+  return { ...describeSentEmails({ attempts, leads, replies, unsubscribed }), limit };
+}
+
 /** What the lead window and the follow-up list show. */
 export async function emailSendingFor(lead: LeadRecord, touch = 1, known?: State): Promise<EmailSending> {
   if (!sendcorexKey() || lead.draft?.channel !== 'email' || isSample(lead)) return { on: false };
@@ -206,7 +222,7 @@ async function send(leadId: string, touch: number): Promise<{ lead: LeadRecord; 
     // An earlier try without an answer may be out. Only the sending log can tell, and until then nobody writes to them again.
     const settled = answer.sure && !open;
     if (settled) await db.releaseEmail(attempt.idempotencyKey);
-    if (answer.code === 'RECIPIENT_UNSUBSCRIBED') await neverContactAgain(lead, 'They unsubscribed from your emails');
+    if (answer.code === 'RECIPIENT_UNSUBSCRIBED') await neverContactAgain(lead, UNSUBSCRIBED);
     throw new NotSent(settled ? answer.message : `${answer.message} An earlier try got no answer. The app looks into the sending log to find out if that one went out, which can take a day.`, answer.code);
   }
   const say = (message: string) => emitTrace({ runId: lead.runId, leadId: lead.id, leadName: lead.raw.name, agent: 'human_gate', status: 'completed', message, data: { to, touch, test: answer.test } });

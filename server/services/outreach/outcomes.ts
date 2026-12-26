@@ -4,6 +4,9 @@ import type { LeadRecord, SalesOutcome } from '../../../src/types';
 import { db } from '../../db/database';
 import { suppressLead } from './suppressionAndOutcomeStore';
 
+/** The reason on the do-not-contact list when somebody pressed the unsubscribe link. The list of sent emails looks for it. */
+export const UNSUBSCRIBED = 'They unsubscribed from your emails';
+
 export type OutcomeDetails = Partial<Pick<SalesOutcome, 'lostReason' | 'notes' | 'revenueAmount' | 'revenueCurrency' | 'revenueType'>> & {
   /** Why nobody may write to this business again. */
   reason?: string;

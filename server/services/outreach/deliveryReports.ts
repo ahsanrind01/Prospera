@@ -4,7 +4,7 @@ import { emitTrace } from '../../../orchestrator/telemetryEvents';
 import type { LeadRecord, OutreachAttempt } from '../../../src/types';
 import { db } from '../../db/database';
 import { recordAccepted } from './emailSending';
-import { neverContactAgain } from './outcomes';
+import { neverContactAgain, UNSUBSCRIBED } from './outcomes';
 import { type Feedback, findInSendingLog, readFeedback, readSendingLog, readUnsubscribed, sendcorexKey } from './sendcorex';
 import { checkSuppression, markDoNotContact } from './suppressionAndOutcomeStore';
 
@@ -70,7 +70,7 @@ async function readReports(): Promise<void> {
   for (const attempt of emails) {
     const report = feedback.get(attempt.providerMessageId || '');
     if (report && report.kind !== attempt.report) await apply(attempt, report);
-    if (unsubscribed.includes(addressOf(attempt))) await stopWriting(attempt.leadId, addressOf(attempt), 'They unsubscribed from your emails');
+    if (unsubscribed.includes(addressOf(attempt))) await stopWriting(attempt.leadId, addressOf(attempt), UNSUBSCRIBED);
   }
   readAt = Date.now();
 }

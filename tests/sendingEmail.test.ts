@@ -278,6 +278,12 @@ export async function testSendingEmail() {
     assert.equal((await fresh(impatient)).status, 'not_interested');
     assert.equal((await checkSuppression({ phone: impatient.raw.phone })).doNotContact, true, 'the unsubscribe link counts like a no');
     assert.deepEqual([(await attemptsOf(unclear))[0].status, (await attemptsOf(unclear))[0].messageId], ['delivered', '<real@id>']);
+    // The page with all sent emails shows the same.
+    const sentPage = async () => (await ask('/outreach/sent-emails')).body;
+    const resultsOf = async (lead: LeadRecord) => (await sentPage()).emails.filter((item: any) => item.leadId === lead.id).map((item: any) => item.result);
+    assert.deepEqual([await resultsOf(refusedByServer), await resultsOf(impatient), await resultsOf(unclear), await resultsOf(byHand)], [['came_back'], ['unsubscribed'], ['arrived'], ['by_hand']]);
+    const { limit } = await sentPage();
+    assert.deepEqual([limit.sentToday, limit.dailyLimit, limit.waiting], [1, 5, null]);
     const reads = state.reads;
     await followSentEmails();
     assert.deepEqual([(await fresh(back)).status, state.reads > reads], ['approved', true], 'reading the same reports again changes nothing');
@@ -315,6 +321,8 @@ export async function testSendingEmail() {
     await nothingWentOut(sixth, /marked one of your emails as spam/);
     assert.equal((await checkSuppression({ phone: fifth.raw.phone })).doNotContact, true);
     assert.deepEqual([(await sendingRow()).state, (await overview()).complaintRate > 0], ['paused', true]);
+    assert.match((await sentPage()).limit.waiting, /marked one of your emails as spam/);
+    assert.deepEqual(await resultsOf(fifth), ['complaint']);
     state.events.at(-1).at = ago(9 * DAY);
     await letTimePass(8 * DAY);
     const dead = [await saveLead(), await saveLead(), await saveLead()];
