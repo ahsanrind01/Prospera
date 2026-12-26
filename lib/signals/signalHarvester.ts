@@ -81,7 +81,11 @@ export function detectSignals(raw: RawLeadData, enrichment: EnrichmentOutput): H
     ...detectSoftwareSignals(enrichment, raw),
   ];
   const weakLanding = detectAdsToWeakLanding(signals, enrichment, raw.website || null);
-  return weakLanding ? [...signals, weakLanding] : signals;
+  const found = weakLanding ? [...signals, weakLanding] : signals;
+  // Nobody needs a second chat on the website, so every message has to know about the first one.
+  const chat = enrichment.siteTools?.find((tool) => tool.kind === 'chat')?.name;
+  if (chat) for (const signal of found) if (signal.kind === 'pain') signal.value = { ...(signal.value as object | null), chat };
+  return found;
 }
 
 export async function harvestSignals(input: {

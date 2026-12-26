@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { extractEmailsFromHtml, parseFeaturesAndSignals } from '../agents/enrichment/featureParser';
-import { detectSiteTools, findBookingLinks, readAdTags, readTagManagerContainer, findOwnerName } from '../agents/enrichment/lib/siteFacts';
+import { detectSiteTools, findBookingLinks, promisesEmergencyService, readAdTags, readTagManagerContainer, findOwnerName } from '../agents/enrichment/lib/siteFacts';
 import { isPlausibleBusinessEmail, emailBelongsToBusiness, rankBusinessEmails } from '../lib/leadEngine/emailSanity';
 
 const page = (body: string, head = '<meta name="viewport" content="width=device-width, initial-scale=1">') =>
@@ -44,6 +44,13 @@ export async function testSiteFacts() {
   assert.deepEqual((await parse('<a href="/information">Info</a><a href="/platform">P</a><a href="/contact-us">Contact</a>')).contactDiscovery!.contactForms, ['https://smithtree.example/contact-us']);
   assert.equal((await parse('<footer>&copy; 2026 Smith Tree, serving Austin since 2009</footer>')).staleYearDetected, null);
   assert.equal((await parse('<footer>© 2015 Smith Tree</footer>')).staleYearDetected, 2015);
+
+  // "We answer within 24 hours" promises an answer tomorrow, not somebody who picks up at night.
+  for (const text of ['24/7 emergency plumbing', 'Open 24 hours a day', 'Our 24-hour service', 'We are here 24 hours', 'Call us around the clock', 'Emergency repairs']) assert.equal(promisesEmergencyService(text), true, text);
+  for (const text of [
+    'We will get back to you within 24 hours.', 'Expect a reply in 24 hours', 'in less than 24 hours', 'in under 24 hrs', 'within the next 24 hours', 'Please allow up to 24 hours',
+    'Do not drive on the glass for 24 hours', "Please give 24 hours' notice", '24-hour cancellation policy', 'Book online 24/7', '24/7 online booking',
+  ]) assert.equal(promisesEmergencyService(text), false, text);
 
   // Emails: never invented, never dropped for an unusual ending.
   assert.deepEqual(extractEmailsFromHtml('<p>Find us at smithdental.com today</p>'), []);

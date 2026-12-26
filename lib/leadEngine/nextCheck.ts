@@ -1,5 +1,7 @@
 import type { LeadRecord, LeadStatus, SalesPriority } from '../../src/types';
 import { isSample } from './leadStateMachine';
+import { marketOf } from './permission';
+import { publicBodyReason } from './publicBody';
 
 const DAY = 86_400_000;
 /** The facts of a lead are read again after this many days, the best leads most often. */
@@ -15,6 +17,8 @@ const CLOSED: LeadStatus[] = ['replied', 'interested', 'not_interested', 'meetin
 /** When the app looks at this lead again, or null for never. */
 export function nextCheckAt(lead: LeadRecord): number | null {
   if (isSample(lead) || CLOSED.includes(lead.status)) return null;
+  // A check costs money. The app searches in the US and the UK only, and a public body buys nothing.
+  if (marketOf(lead.raw) === 'other' || publicBodyReason(lead.raw)) return null;
   const planned = WAITING.includes(lead.status) ? Date.parse(lead.recheckAfter || lead.nextReviewAt || '') : NaN;
   if (Number.isFinite(planned)) return planned;
   if (IN_USE.includes(lead.status) || WAITING.includes(lead.status)) {

@@ -204,7 +204,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
     if (filters.alsoFits) params.set('also', '1');
     if (filters.website !== 'all') params.set('quality', filters.website);
     if (sortBy !== 'score') params.set('sort', sortBy);
-    // "All searches" is written too: without it the app opens the newest search.
+    // "All searches" is written too: without it the app opens the search that runs now.
     if (selectedRunId !== 'all' || hasRuns) params.set('runId', selectedRunId);
     window.history.replaceState({}, '', `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`);
   }, [viewMode, sortBy, filters, hasRuns]);
@@ -498,6 +498,13 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
               <option value="good">Good website</option>
               <option value="excellent">Excellent website</option>
               <option value="unknown">Website not read</option>
+            </select>
+
+            <select aria-label="Filter by country" value={filters.country} onChange={(e) => setFilter({ country: e.target.value })} className={SELECT_CLASS}>
+              <option value="all">Any country</option>
+              <option value="US">United States</option>
+              <option value="GB">United Kingdom</option>
+              <option value="other">Other countries</option>
             </select>
 
             <select aria-label="Filter by way to contact" value={filters.contact} onChange={(e) => setFilter({ contact: e.target.value })} className={SELECT_CLASS}>

@@ -7,6 +7,7 @@ import { signalLabel } from '../signals/signalList';
 import { buildContactRoutes, contactGrade } from './contactRoutes';
 import { DEMAND_SIGNALS } from './leadGenModes';
 import { permissionNeeded } from './permission';
+import { publicBodyReason } from './publicBody';
 import { matchServices, serviceById, type Service } from './services';
 import { findTrade, type JobValue } from './trades';
 
@@ -86,6 +87,8 @@ export function reasonToStop(raw: RawLeadData): string | null {
   if (raw.businessStatus === 'CLOSED_PERMANENTLY' || raw.operatingStatus === 'permanently_closed') return 'Google shows that this business has closed for good.';
   if (raw.entityType === 'directory') return 'This is a directory of businesses, not a business.';
   if (raw.entityType === 'government_entity' || raw.entityType === 'public_institution') return 'This is a public body. It cannot buy from you directly.';
+  const publicBody = publicBodyReason(raw);
+  if (publicBody) return publicBody;
   return raw.commercialEligibility === 'excluded' ? 'This is not a business that can buy from you.' : null;
 }
 

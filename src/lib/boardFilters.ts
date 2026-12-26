@@ -1,5 +1,6 @@
-import type { LeadRecord, LeadStatus } from '../types';
+import type { LeadRecord, LeadStatus, RunRecord } from '../types';
 import { buildContactRoutes } from '../../lib/leadEngine/contactRoutes';
+import { marketOf } from '../../lib/leadEngine/permission';
 import { serviceOf, SERVICES, servicesOf } from '../../lib/leadEngine/services';
 import { SIGNALS } from '../../lib/signals/signalList';
 import { findTrade } from '../../lib/leadEngine/trades';
@@ -114,6 +115,7 @@ export interface BoardFilters {
   alsoFits: boolean;
   clue: string;
   trade: string;
+  country: string;
   website: string;
   contact: string;
   evidence: string;
@@ -124,10 +126,10 @@ export interface BoardFilters {
 }
 
 export const DEFAULT_FILTERS: BoardFilters = {
-  runId: 'all', text: '', stage: 'all', interest: 'all', service: 'all', alsoFits: false, clue: 'all', trade: 'all', website: 'all', contact: 'all', evidence: 'all', address: 'all', age: 'all', allowed: 'all', newsOnly: false,
+  runId: 'all', text: '', stage: 'all', interest: 'all', service: 'all', alsoFits: false, clue: 'all', trade: 'all', country: 'all', website: 'all', contact: 'all', evidence: 'all', address: 'all', age: 'all', allowed: 'all', newsOnly: false,
 };
 /** These stand behind "More filters". */
-export const ADVANCED_FILTERS: Array<keyof BoardFilters> = ['clue', 'trade', 'website', 'contact', 'evidence', 'address', 'age', 'allowed', 'newsOnly'];
+export const ADVANCED_FILTERS: Array<keyof BoardFilters> = ['clue', 'trade', 'country', 'website', 'contact', 'evidence', 'address', 'age', 'allowed', 'newsOnly'];
 
 /** Facts older than this are old. */
 const OLD_FACTS_MS = 30 * 86_400_000;
@@ -163,6 +165,7 @@ export function filterLeads(leads: LeadRecord[], filters: BoardFilters, now = Da
       && offers(lead, filters)
       && (filters.clue === 'all' || Boolean(lead.signalHarvest?.signals.some((signal) => signal.type === filters.clue)))
       && is(filters.trade, tradeOf(lead))
+      && is(filters.country, marketOf(lead.raw))
       && is(filters.website, lead.enrichment?.websiteQuality)
       && is(filters.contact, lead.contactabilityGrade || 'C0')
       && is(filters.evidence, lead.scoring?.evidenceTier)
@@ -172,4 +175,14 @@ export function filterLeads(leads: LeadRecord[], filters: BoardFilters, now = Da
       && (!filters.newsOnly || newsOf(lead, now) !== null)
       && matchesText(lead, filters.text);
   });
+}
+
+/**
+ * What the board shows first: the search in the link, the search that runs now,
+ * or all leads. The newest search is no good choice: it may be cancelled or
+ * empty, and then nothing on the screen says how many leads wait for the user.
+ */
+export function searchToOpen(linked: string | null, runs: RunRecord[]): string {
+  if (linked === 'all' || runs.some((run) => run.id === linked)) return linked!;
+  return runs.find((run) => run.status === 'running')?.id || 'all';
 }

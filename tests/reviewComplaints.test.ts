@@ -36,6 +36,11 @@ export async function testReviewComplaints() {
     'Never heard back from them.',
     'Hard to reach by phone.',
     'They ignored my calls for a week.',
+    'The online form is useless, they ignore your questions.',
+    'Submitted questions through the website form and they were ignored.',
+    'My request on their website was ignored.',
+    'I sent a message through their website and never got a response.',
+    'Website form went unanswered.',
   ]) assert.ok(themes(text, 1).includes('customer_reported_unreachable'), `missed: ${text}`);
 
   // Happy or unrelated reviews must never become a complaint.
@@ -50,6 +55,8 @@ export async function testReviewComplaints() {
     ["I can't wait to use them again. They answered every question.", 5],
     ['Left a message and they called back in ten minutes, but the price was too high.', 3],
     ['Expensive.', 2],
+    ['They ignored the weeds along the fence.', 2],
+    ['No question went unanswered, but the price was too high.', 3],
   ] as Array<[string, number]>) assert.ok(!themes(text, rating).includes('customer_reported_unreachable'), `false complaint: ${text}`);
   assert.deepEqual(themes('Very convenient location. Booking was easy and the price was fair.', 5), []);
 

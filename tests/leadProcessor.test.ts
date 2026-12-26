@@ -107,6 +107,19 @@ export async function testLeadProcessor() {
     assert.equal(await processLead(closed, { runId }), 'rejected');
     assert.equal(await find(closed), undefined);
 
+    // 5b. A hospital that an older search saved leaves the list, whatever its category says.
+    await processLead({ ...callOnly, website: 'https://www.leedsth.nhs.uk/' }, { runId }, byHand);
+    const hospital = (await find(callOnly))!;
+    assert.equal(hospital.status, 'rejected');
+    assert.match(hospital.errorMessage!, /public body/);
+
+    // 5c. A lead that says "message to approve" and has no message gets one at the next check.
+    await db.updateLead(answered.id, { draft: null } as any);
+    const empty = (await find(twin))!;
+    assert.deepEqual([empty.status, empty.draft ?? null], ['awaiting_approval', null]);
+    await withReviewRows(() => [], async () => recheckLeads([empty]));
+    assert.ok((await find(twin))!.draft?.message.includes(QUOTE));
+
     // 6. A business that said no is never written to again, also when a new search finds it.
     const refused = business(mailbox());
     await suppressLead({ raw: refused, enrichment: { detectedEmail: `alvareztree${count}@gmail.com` } } as any, 'They said no.');

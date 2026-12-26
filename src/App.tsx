@@ -3,6 +3,7 @@ import { Header } from './components/Header';
 import { SearchForm } from './components/SearchForm';
 import { LiveTraceFeed } from './components/LiveTraceFeed';
 import { LeadBoard } from './components/LeadBoard';
+import { searchToOpen } from './lib/boardFilters';
 import { BulkPreflightDialog, BulkResultReportDialog, BulkResultItem } from './components/BulkActionModals';
 const LeadDetailModal = lazy(() => import('./components/LeadDetailModal').then((module) => ({ default: module.LeadDetailModal })));
 const SalesDashboardModal = lazy(() => import('./components/SalesDashboardModal').then((module) => ({ default: module.SalesDashboardModal })));
@@ -41,10 +42,10 @@ export default function App() {
   const [workspaceRunId, setWorkspaceRunId] = useState<string>(
     () => new URLSearchParams(window.location.search).get('runId') || 'all'
   );
-  // The newest search is picked once, on the first load. After that the
+  // The first list is picked once, on the first load. After that the
   // operator's own choice stands, including "All searches".
   const hasPickedInitialRun = useRef(false);
-  const [openedWithAllSearches] = useState(() => new URLSearchParams(window.location.search).get('runId') === 'all');
+  const [linkedRunId] = useState(() => new URLSearchParams(window.location.search).get('runId'));
   const [initialLoad, setInitialLoad] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [activeRun, setActiveRun] = useState<RunRecord | null>(null);
   const activeRunId = activeRun?.id ?? null;
@@ -227,8 +228,7 @@ export default function App() {
       setActiveRun((active) => running || runsList.find((run) => run.id === active?.id) || active);
       if (!hasPickedInitialRun.current) {
         hasPickedInitialRun.current = true;
-        const preferred = running?.id || runsList[0]?.id || 'all';
-        setWorkspaceRunId((current) => ((current === 'all' ? openedWithAllSearches : runsList.some((run) => run.id === current)) ? current : preferred));
+        setWorkspaceRunId((current) => searchToOpen(current === 'all' ? linkedRunId : current, runsList));
       }
     }
     if (runsData && leadsLoaded) return setInitialLoad('ready');
