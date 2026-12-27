@@ -10,7 +10,8 @@
     "start:production": "NODE_ENV=production node dist/server.cjs",
     "lint": "tsc --noEmit",
     "test": "tsx tests/runAllTests.ts",
-    "test:client-engine": "npm test"
+    "test:client-engine": "npm test",
+    "remove-test-leads": "tsx scripts/removeTestLeads.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -30,6 +30,7 @@
     "agents/**/*",
     "lib/**/*",
     "tests/**/*",
+    "scripts/**/*",
     "server.ts",
     "vite.config.ts"
   ]
