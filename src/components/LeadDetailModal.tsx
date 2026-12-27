@@ -27,6 +27,7 @@ import {
   channelLabel,
   dispositionLabel,
   humanize,
+  openQuestionOf,
   starRating,
   statusLabel,
 } from '../lib/labels';
@@ -536,7 +537,7 @@ const LeadDetailDialog: React.FC<
   const locationLabel = lead.raw?.city || lead.raw?.address || (lead.raw?.searchCityContext ? `Search area: ${lead.raw.searchCityContext}` : 'Location unknown');
   const isSynthetic = Boolean(lead.raw?.isSynthetic || lead.isSynthetic);
   /** What waits for the user, or why the app waits. */
-  const openQuestion = lead.status === 'verification_required' ? lead.errorMessage || lead.verificationReasons?.at(-1) : null;
+  const openQuestion = openQuestionOf(lead);
   const outcomeOptions = allowedOutcomes(lead);
   const approveBlockedBy = lead.status === 'awaiting_approval' ? approvalBlocker(lead) : null;
   const putAside = ['verification_required', 'qualified_no_contact', 'nurture'].includes(lead.status);

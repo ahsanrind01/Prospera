@@ -28,7 +28,7 @@ import { emailRoute } from '../../lib/leadEngine/contactRoutes';
 import { LeadCard, leadScore } from './LeadCard';
 import { ADVANCED_FILTERS, CLUE_FILTERS, DEFAULT_FILTERS, filterLeads, isLeadSuppressed, NO_SERVICE, SERVICE_FILTERS, STAGE_COLUMNS, STAGE_FILTERS, tradeOf, type BoardFilters, type StageColumn } from '../lib/boardFilters';
 import { serviceById, serviceOf } from '../../lib/leadEngine/services';
-import { CONTACT_GRADE_OPTIONS, contactGrade, dispositionLabel, starRating, statusLabel, websiteLabel } from '../lib/labels';
+import { CONTACT_GRADE_OPTIONS, contactGrade, dispositionLabel, readable, starRating, statusLabel, websiteLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 
 interface LeadBoardProps {
@@ -949,7 +949,7 @@ export const LeadBoard: React.FC<LeadBoardProps> = ({
                       </td>
                       <td className="py-3 px-3 text-[#2C2924]">{statusLabel(lead.status)}</td>
                       <td className="py-3 px-3 whitespace-nowrap text-[#2C2924]">{serviceById(serviceOf(lead))?.short || 'Not clear yet'}</td>
-                      <td className="py-3 px-3 text-[#58524A]">{lead.decisionSummary?.door || 'Not checked yet'}</td>
+                      <td className="py-3 px-3 text-[#58524A]">{readable(lead.decisionSummary?.door) || 'Not checked yet'}</td>
                       <td className="py-3 px-3" title={contact.detail}>
                         <span className={`whitespace-nowrap ${hasEmail ? 'font-medium text-[#4B6B53]' : 'text-[#2C2924]'}`}>{emailRoute(lead.raw, lead.enrichment) || lead.raw.phone || contact.label}</span>
                         <div className="text-[12px] text-[#736B60]">{[lead.raw.decisionMakerResearch?.name, contact.label].filter(Boolean).join(' · ')}</div>

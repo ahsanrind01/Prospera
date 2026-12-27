@@ -5,6 +5,7 @@ import { serviceById, serviceOf } from '../../../lib/leadEngine/services';
 import { findTrade } from '../../../lib/leadEngine/trades';
 import { resultsBy } from '../../../lib/telemetry/results';
 import type { LeadRecord } from '../../types';
+import { readable } from '../../lib/labels';
 import { ENOUGH, ResultsTable } from '../ResultsTable';
 
 const CARD = 'rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-3';
@@ -15,7 +16,7 @@ export const WhatWorks: React.FC<{ leads: LeadRecord[] }> = ({ leads }) => {
     const contacted = leads.filter(wasContacted);
     return {
       services: resultsBy(contacted, (lead) => [serviceById(serviceOf(lead))?.name || 'No service, only a question']),
-      reasons: resultsBy(contacted, (lead) => [lead.decisionSummary?.door || 'No reason saved']),
+      reasons: resultsBy(contacted, (lead) => [readable(lead.decisionSummary?.door) || 'No reason saved']),
       trades: resultsBy(contacted, (lead) => [(findTrade(lead.raw.category) || findTrade(lead.raw.requestedCategory))?.name || lead.raw.category || 'Unknown trade']),
     };
   }, [leads]);

@@ -7,6 +7,8 @@ import {
   emailSource,
   formatValue,
   humanize,
+  openQuestionOf,
+  problemOf,
   approvalBlocker,
   starRating,
   statusLabel,
@@ -64,14 +66,13 @@ const otherSigns = (lead: LeadRecord): string[] => {
   const names = [...(lead.signalHarvest?.signals || [])]
     .filter((signal) => signal.kind === 'pain' || signal.kind === 'money')
     .sort((a, b) => b.weight - a.weight).map((signal) => humanize(signal.type));
-  return [...new Set(names)].filter((name) => name !== lead.decisionSummary?.door).slice(0, 4);
+  return [...new Set(names)].filter((name) => name !== problemOf(lead)).slice(0, 4);
 };
 
 /** One line that says why the lead stands where it is. */
 const whyHere = (lead: LeadRecord): string | null => {
   switch (lead.status) {
     case 'nurture': return lead.nurtureReason ? formatValue(lead.nurtureReason) : null;
-    case 'verification_required': return lead.errorMessage || lead.scoring?.reasoning || null;
     case 'qualified_no_contact': return lead.contactStrategy?.approach || null;
     default: return null;
   }
@@ -109,12 +110,13 @@ export const LeadCard: React.FC<LeadCardProps> = ({
   const service = serviceById(serviceOf(lead));
   const place = lead.raw.city || (lead.raw.address || '').split(',')[0];
   const rating = lead.raw.rating ? `${starRating(lead.raw.rating)} (${lead.raw.userRatingsTotal ?? '?'})` : null;
-  const problem = lead.decisionSummary?.door === 'No clear problem found' ? null : lead.decisionSummary?.door;
+  const problem = problemOf(lead);
+  const question = openQuestionOf(lead);
   const others = detailed ? otherSigns(lead) : [];
   // On the narrow board only a weak website is worth the room.
   const quality = lead.enrichment?.websiteQuality;
   const showWebsite = !detailed && (quality === 'none' || quality === 'poor');
-  const nextCheck = reason ? nextCheckAt(lead) : null;
+  const nextCheck = detailed && (reason || question) ? nextCheckAt(lead) : null;
   const blocker = lead.status === 'awaiting_approval' ? approvalBlocker(lead) : null;
   const stop = (action?: () => void) => (event: React.MouseEvent) => {
     event.stopPropagation();
@@ -206,7 +208,13 @@ export const LeadCard: React.FC<LeadCardProps> = ({
           </dl>
         )}
 
-        {reason && (
+        {question && (
+          <p className={`text-[12px] leading-snug text-[#8a6431] ${detailed ? '' : 'line-clamp-3'}`} title={question}>
+            <strong>Question: </strong>{question}
+          </p>
+        )}
+
+        {(reason || nextCheck !== null) && (
           <p className="text-[12px] text-[#58524A] leading-relaxed">
             {reason}
             {nextCheck !== null && ` Next check: ${new Date(nextCheck).toLocaleDateString()}.`}
@@ -232,6 +240,19 @@ export const LeadCard: React.FC<LeadCardProps> = ({
             className="flex-1 py-1.5 px-2 rounded-lg text-[12px] font-medium bg-[#5B7F63] hover:bg-[#4B6B53] text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Approve
+          </button>
+        </div>
+      )}
+
+      {(question || lead.status === 'qualified_no_contact') && (
+        <div className="pt-2 border-t border-[#F0EBE0]">
+          <button
+            type="button"
+            onClick={stop(onOpen)}
+            title={question ? 'Opens the lead. There you say if it is the right business, or reject it' : 'Opens the lead. The text to use is in its Message tab'}
+            className="w-full py-1.5 px-2 rounded-lg text-[12px] font-medium border border-[#CAD8E2] bg-[#E9EEF2] hover:bg-[#DDE6ED] text-[#405B73] transition-colors cursor-pointer"
+          >
+            {question ? 'Answer question…' : 'Open and contact…'}
           </button>
         </div>
       )}

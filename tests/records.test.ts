@@ -4,7 +4,7 @@ import { activeTruthClaims, buildLeadTruthClaims } from '../lib/leadEngine/leadT
 import { findTrade, TRADES } from '../lib/leadEngine/trades';
 import { calculateFunnelMetrics, calculateRevenueMetrics } from '../lib/telemetry/funnelMetrics';
 import { apiClient, combineSignals, leadSchema } from '../src/lib/apiClient';
-import { approvalBlocker, emailSource } from '../src/lib/labels';
+import { approvalBlocker, emailSource, openQuestionOf, problemOf } from '../src/lib/labels';
 import type { LeadRecord } from '../src/types';
 
 /** What the screens and the reports say about a lead must be what was stored, and why. */
@@ -15,6 +15,19 @@ export async function testRecords() {
     ['proposal_sent', 'won', true], ['won', 'contacted', false], ['rejected', 'verification_required', true],
   ];
   for (const [from, to, allowed] of steps) assert.equal(canTransitionLead(from, to), allowed, `${from} → ${to}`);
+
+  // 1b. Older leads hold short codes. The screens show the same plain words as for a new lead.
+  const problem = (door?: string) => problemOf({ decisionSummary: door && { door } } as unknown as LeadRecord);
+  assert.equal(problem('customer_reported_unreachable'), 'Customers say nobody answers');
+  assert.equal(problem('Only a hint: website_not_maintained'), 'Only a hint: nobody looks after the website');
+  assert.equal(problem('Customers say nobody answers'), 'Customers say nobody answers');
+  assert.deepEqual([problem('No clear problem found'), problem()], [null, null]);
+  // The card shows the question itself, and always something that the user can answer.
+  const question = (fields: Partial<LeadRecord>) => openQuestionOf({ status: 'verification_required', ...fields } as LeadRecord);
+  assert.equal(question({ errorMessage: 'This may be the same business as another lead.' }), 'This may be the same business as another lead.');
+  assert.equal(question({ verificationReasons: ['first', 'phone_not_confirmed'] }), 'Phone not confirmed');
+  assert.match(question({})!, /right business\?/);
+  assert.equal(question({ status: 'nurture', errorMessage: 'x' }), null);
 
   // 2. The funnel counts what each lead has reached, also after it moved on. "No thanks" is an answer.
   const leads = [

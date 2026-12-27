@@ -4,6 +4,7 @@ import { marketOf } from '../../lib/leadEngine/permission';
 import { serviceOf, SERVICES, servicesOf } from '../../lib/leadEngine/services';
 import { SIGNALS } from '../../lib/signals/signalList';
 import { findTrade } from '../../lib/leadEngine/trades';
+import { readable } from './labels';
 import { newsOf } from './leadFacts';
 
 /** What the board shows: the columns, the filters and the text search. No React, so it can be tested. */
@@ -141,7 +142,7 @@ function matchesText(lead: LeadRecord, text: string): boolean {
   const { raw, enrichment } = lead;
   const words = [
     raw.name, raw.address, raw.category, raw.city, raw.phone, raw.website, raw.email, enrichment?.detectedEmail, raw.socialProfile?.handle, raw.socialDiscovery?.instagramHandle,
-    raw.decisionMakerResearch?.name, lead.decisionSummary?.door, ...(raw.socialLinks || []).map((link) => `${link.platform} ${link.url}`),
+    raw.decisionMakerResearch?.name, readable(lead.decisionSummary?.door), ...(raw.socialLinks || []).map((link) => `${link.platform} ${link.url}`),
   ];
   // "512 555 0111" finds +1 (512) 555-0111.
   const isNumber = /^[\d\s()+.-]{5,}$/.test(query);

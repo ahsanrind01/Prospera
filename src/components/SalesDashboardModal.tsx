@@ -22,7 +22,7 @@ import type { Results } from '../../lib/telemetry/results';
 import { ResultsTable } from './ResultsTable';
 import { serviceById, serviceOf, servicesOf } from '../../lib/leadEngine/services';
 import { LeadRecord, SearchedPlace } from '../types';
-import { contactGrade, dispositionLabel, humanize, leadCount, priorityLabel, statusLabel, websiteLabel } from '../lib/labels';
+import { contactGrade, dispositionLabel, humanize, leadCount, priorityLabel, readable, statusLabel, websiteLabel } from '../lib/labels';
 import { useEscapeKey } from '../lib/useEscapeKey';
 import {
   apiClient,
@@ -189,7 +189,7 @@ export const SalesDashboardModal: React.FC<SalesDashboardModalProps> = ({ isOpen
       contactGrade(l.contactability || l.contactabilityGrade).label, l.raw.website, websiteLabel(l.enrichment?.websiteQuality), l.enrichment?.ownerName || l.raw.decisionMakerResearch?.name,
       l.raw.rating, l.raw.userRatingsTotal, l.raw.googleMapsUrl, l.finalScore ?? l.scoring?.score, dispositionLabel(l.disposition),
       serviceById(serviceOf(l))?.name || 'Not clear yet', servicesOf(l).filter((match) => match.id !== serviceOf(l)).map((match) => serviceById(match.id)!.short).join('; '),
-      l.decisionSummary?.door, l.decisionSummary?.doorQuote, [...new Set((l.signalHarvest?.signals || []).map((signal) => humanize(signal.type)))].join('; '),
+      readable(l.decisionSummary?.door), l.decisionSummary?.doorQuote, [...new Set((l.signalHarvest?.signals || []).map((signal) => humanize(signal.type)))].join('; '),
       statusLabel(l.status), l.salesOutcome?.revenueAmount, l.createdAt.slice(0, 10), l.id,
     ]);
     const csvContent = [headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\n');
