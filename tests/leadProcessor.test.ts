@@ -9,6 +9,7 @@ import { recordPageView } from '../server/services/proof/demoEngagementSignals';
 import { renderProofAsset } from '../server/services/proof/proofAssetRenderer';
 import { leadsRouter } from '../server/routes/leads';
 import { recheckDueLeads, recheckLeads } from '../server/workers/recheckLeads';
+import { refreshOldTexts } from '../server/workers/refreshOldTexts';
 import type { LeadRecord, PublicReviewSnippet, RawLeadData, RunRecord } from '../src/types';
 import { withReviewRows } from './leadChecks.test';
 
@@ -71,7 +72,7 @@ export async function testLeadProcessor() {
     const ready = (await find(good))!;
     assert.deepEqual([ready.status, ready.disposition, ready.contactStrategy?.recommendedChannel], ['awaiting_approval', 'hot', 'email']);
     assert.ok(ready.draft!.message.includes(QUOTE), `the email quotes the customer: ${ready.draft!.message}`);
-    assert.ok(ready.draft!.message.includes('Sam Reed') && !ready.draft!.message.includes('http'), 'no link as long as nobody else can open it');
+    assert.ok(ready.draft!.message.includes('Sam Reed') && !/\/proof\//.test(ready.draft!.message), 'no link to a page as long as nobody else can open it');
     assert.equal(ready.decisionSummary?.contactabilityRung, 'C2', 'a small firm reads its own Gmail inbox');
     assert.ok(written <= 2, `the AI is asked for the wording only: ${written} calls`);
     assert.ok((await db.listTruthClaims(ready.id)).length > 0, 'every sentence can be traced to a fact');
@@ -82,6 +83,24 @@ export async function testLeadProcessor() {
     const byHand = (await find(callOnly))!;
     assert.deepEqual([byHand.status, byHand.draft ?? null, byHand.manualOutreachAsset?.type], ['qualified_no_contact', null, 'phone_script']);
     assert.ok(byHand.manualOutreachAsset!.message.includes(QUOTE));
+
+    // 2b. After an update of the app, a text that nobody used yet gets the new words. The user's own text stays.
+    const oldDraft = (text: string) => ({ ...ready.draft!, message: text, sequence: { ...ready.draft!.sequence, touch1: { ...ready.draft!.sequence.touch1, message: text } } });
+    const refresh = async () => refreshOldTexts([(await find(good))!, (await find(callOnly))!]);
+    await db.updateLead(ready.id, { draft: oldDraft('An old text.') });
+    await db.updateLead(byHand.id, { contactStrategy: undefined, manualOutreachAsset: { ...byHand.manualOutreachAsset!, message: 'Old words.' } }); // PostgreSQL has no column for the plan
+    assert.equal(await refresh(), 2);
+    const [newEmail, newCall] = [(await find(good))!, (await find(callOnly))!];
+    assert.deepEqual([newEmail.status, newEmail.draft!.message], ['awaiting_approval', ready.draft!.message]);
+    assert.deepEqual(newEmail.draft!.truthClaimIds, ready.draft!.truthClaimIds, 'the facts behind it stay linked');
+    assert.deepEqual([newCall.status, newCall.manualOutreachAsset], ['qualified_no_contact', byHand.manualOutreachAsset]);
+    const callsBefore = written;
+    assert.equal(await refresh(), 0, 'a new text is not written again');
+    assert.equal(written, callsBefore, 'and the AI is not asked');
+    await db.updateLead(ready.id, { draft: { ...oldDraft('My own text.'), editedAt: new Date().toISOString() } });
+    assert.equal(await refresh(), 0);
+    assert.equal((await find(good))!.draft!.message, 'My own text.');
+    await db.updateLead(ready.id, { draft: ready.draft });
 
     // 3. An open question. The answer "go on" does the rest of the work, and the question does not come back.
     const twin = business(mailbox(), { possibleDuplicateUnresolved: true });
@@ -187,7 +206,7 @@ export async function testLeadProcessor() {
     assert.equal(await offerService(before, 'web_app'), 'email_ready');
     const changed = (await find(other))!;
     assert.deepEqual([changed.status, changed.decisionSummary?.service, changed.raw.pickedService, reads], ['awaiting_approval', 'web_app', 'web_app', 0]);
-    assert.match(changed.draft!.message, /no online booking[\s\S]*small web app where people see your free times/, 'a clue for that service comes before a question');
+    assert.match(changed.draft!.message, /no way to book a time[\s\S]*small web app where people see your free times/, 'a clue for that service comes before a question');
     assert.ok(!changed.draft!.message.includes(QUOTE), 'the missed call belongs to another service');
     assert.match(changed.decisionSummary!.oneExtraCustomerMath, /\$1,200/);
     assert.deepEqual(changed.signalHarvest, before.signalHarvest);

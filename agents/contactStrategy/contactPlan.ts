@@ -3,7 +3,7 @@ import type {
 } from '../../src/types';
 import type { LeadDecision } from '../../lib/leadEngine/leadDecision';
 import { marketOf } from '../../lib/leadEngine/permission';
-import { configuredSender } from '../../lib/leadEngine/sender';
+import { configuredSender, senderIntroduction, senderLines, WEBSITE } from '../../lib/leadEngine/sender';
 import { serviceById } from '../../lib/leadEngine/services';
 import type { SuppressionCheckResult } from '../../server/services/outreach/suppressionAndOutcomeStore';
 import { buildBrief } from '../drafting/talkingPoints';
@@ -84,7 +84,7 @@ export function planContact(input: { raw: RawLeadData; decision: LeadDecision; s
 }
 
 /** What to say on the phone, or to paste into a contact form or a direct message. It uses the same facts as the email. */
-export function manualMessage(raw: RawLeadData, signals: HarvestedSignal[], plan: ContactStrategyOutput): ManualOutreachAsset | undefined {
+export function manualMessage(raw: RawLeadData, signals: HarvestedSignal[], plan: Pick<ContactStrategyOutput, 'recommendedChannel'>): ManualOutreachAsset | undefined {
   const channel = plan.recommendedChannel;
   if (channel === 'avoid' || channel === 'website' || channel === 'email') return undefined;
   const brief = buildBrief(raw, signals);
@@ -117,9 +117,15 @@ export function manualMessage(raw: RawLeadData, signals: HarvestedSignal[], plan
   const form = channel === 'contact_form';
   return {
     type: form ? 'contact_form_message' : 'social_dm', channel, title: form ? 'Message for the contact form' : `${LABELS[channel]}`,
-    message: [`${brief.firstName ? `Hi ${brief.firstName}` : 'Hello'},`, point?.fact || brief.demand || looked, ...(form ? [offer] : []), question, me].join('\n\n'),
+    message: [
+      `${brief.firstName ? `Hi ${brief.firstName}` : 'Hello'},`, point?.fact || brief.demand || looked,
+      ...(form ? [`${senderIntroduction()} ${offer}`, point ? brief.sample : brief.question, senderLines()] : [question, me]),
+    ].join('\n\n'),
     instructions: [
-      form ? 'Open the contact page, paste the text and give your own email address, so that they can answer.' : 'Check that the profile belongs to this business, then send the message yourself.',
+      ...(form ? [
+        'Open the contact page, paste the text and give your own email address, so that they can answer.',
+        `If the form refuses the link, write ${new URL(WEBSITE).hostname} instead, or leave that line out.`,
+      ] : ['Check that the profile belongs to this business, then send the message yourself.']),
       'Record here what happened.',
     ],
   };

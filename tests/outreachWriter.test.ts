@@ -52,17 +52,20 @@ export async function testOutreachWriter() {
     assert.deepEqual([touch1, touch2, touch3, touch4].map((touch) => touch?.delayDays), [0, 3, 8, 15]);
     assert.match(touch3!.message, /close before 6 pm/, 'the third message brings a second fact, not the first one again');
     for (const touch of [touch1, touch2, touch3, touch4]) {
-      assert.ok(touch!.message.includes('Sam Reed\nPO Box 12, Denver, CO 80201'), 'every email says who writes and from where');
+      assert.ok(touch!.message.includes('Sam Reed\nhttps://swarmforge.agency\nPO Box 12, Denver, CO 80201'), 'every email says who writes, where to look them up and from where');
       assert.match(touch!.message, /Reply "no" and I will not write again/, 'and how to say no');
-      assert.doesNotMatch(touch!.message, /https?:|localhost/, 'no link without a public page');
+      assert.deepEqual(touch!.message.match(/https?:\S+/g), ['https://swarmforge.agency'], 'no other link without a public page');
       assert.ok(touch!.message.includes('\n\n'), 'the paragraphs are kept');
     }
     assert.ok(wordCount(touch1.subject!) <= 7);
+    assert.match(touch1.message, /\n\nI'm Sam Reed, a software engineer\. I can set up/, 'the first email says who offers this');
+    for (const later of [touch2, touch3, touch4]) assert.doesNotMatch(later!.message, /software engineer/, 'and only the first one');
 
     // 2. A lead where one sign is weak gets one short email, and a lead without a problem gets a question.
     const single = await write({ signals: [CLOSED, REVIEWS], kind: 'single' });
     assert.deepEqual(Object.keys(single.sequence), ['touch1']);
     assert.ok(wordCount(single.message!) < 100, single.message);
+    assert.match(single.message!, /Should I send you a short example for Alvarez Septic\?/, 'it asks for a small yes');
     const question = await write({ raw: { ...RAW, decisionMakerResearch: undefined }, signals: [REVIEWS], kind: 'single' });
     assert.match(question.message!, /^Hello,\n\nWith 212 Google reviews[\s\S]+What happens to a call when nobody can pick up\?/);
 
@@ -79,7 +82,15 @@ export async function testOutreachWriter() {
     answers.push(good);
     const byAi = await write();
     assert.equal(byAi.subject, good.subject);
-    assert.ok(byAi.message!.includes(good.messages[0]), 'the text stays as written, with its paragraphs');
+    assert.ok(byAi.message!.includes(good.messages[0].replace('I can set up', "I'm Sam Reed, a software engineer. I can set up")), 'the text stays as written, with its paragraphs');
+    // The introduction never lands inside the words of a customer.
+    const words = 'Nobody came. I can not recommend them to anyone.';
+    const quoted = { ...good, messages: [`One of your Google reviews from November 2025 says: "${words}"\n\nA text to the caller would help here.\n\nShould I send you a short example for Alvarez Septic?`, ...good.messages.slice(1)] };
+    answers.push(quoted);
+    const besideQuote = await write({ signals: [ADS, CLOSED, { ...COMPLAINT, value: { ...COMPLAINT.value as object, topQuote: words } } as HarvestedSignal, REVIEWS] });
+    assert.match(besideQuote.languageNotes, /^Written by AI/);
+    assert.ok(besideQuote.message!.includes(`"${words}"`), besideQuote.message);
+    assert.match(besideQuote.message!, /\n\nI'm Sam Reed, a software engineer\.\n\nShould I send/);
     assert.match(byAi.languageNotes, /^Written by AI/);
 
     const spoil = (change: (text: string) => string) => ({ ...good, messages: [change(good.messages[0]), ...good.messages.slice(1)] });
@@ -124,6 +135,13 @@ export async function testOutreachWriter() {
       assert.match(offer(), /add a small chat/, type);
       assert.doesNotMatch(offer(), /on a job/, type);
       assert.doesNotMatch(offer({ chat: 'Tidio' }), /chat/, type);
+    }
+
+    // 4e. We say what we looked for and did not find. Nobody knows from a website that there is no other way.
+    for (const type of ['no_online_booking_appointment_trade', 'no_booking_capability', 'phone_only_no_digital_capture']) {
+      const { fact } = buildBrief({ ...RAW, pickedService: 'assistant' }, [signal('pain', type, 40, values)]).points[0];
+      assert.match(fact, /\bI found\b/, type);
+      assert.doesNotMatch(fact, /every|only way|has no/, type);
     }
 
     // 4c. "9 months ago" gives no month. Only a real date does.
@@ -179,11 +197,28 @@ export async function testOutreachWriter() {
     assert.ok(script.message.includes(QUOTE) && script.message.includes('Is Mike there?') && script.message.includes('Sam Reed'), script.message);
     assert.match(script.instructions[0], /TPS/, 'the UK has a list of numbers that must not be called');
 
+    // 8b. A contact form gets the whole message: the fact, who we are, the offer, a small question and where to look us up.
+    process.env.OUTREACH_SENDER_MODE = 'hybrid';
+    process.env.OUTREACH_AGENCY_NAME = 'SwarmForge';
+    const lawFirm = { ...RAW, name: 'Hale Law', category: 'Law firm', decisionMakerResearch: undefined } as RawLeadData;
+    const form = manualMessage(lawFirm, [signal('pain', 'no_online_booking_appointment_trade', 40)], { ...callPlan, recommendedChannel: 'contact_form' })!;
+    assert.equal(form.message, [
+      'Hello,', 'I found no way to book a time on your website.',
+      "I'm Sam Reed, a software engineer. I can add a small chat to your website that answers questions and offers a time, also when nobody is free to answer.",
+      'Should I send you a short example for Hale Law?', 'Sam Reed\nSwarmForge\nhttps://swarmforge.agency',
+    ].join('\n\n'));
+    assert.match(form.instructions.join(' '), /refuses the link/);
+    const noProblem = manualMessage(lawFirm, [REVIEWS], { ...callPlan, recommendedChannel: 'contact_form' })!;
+    assert.match(noProblem.message, /What happens to a call when nobody can pick up\?\n\nSam Reed/, 'without a clue it asks our question');
+    process.env.OUTREACH_SENDER_MODE = 'agency';
+    assert.match(manualMessage(lawFirm, [REVIEWS], { ...callPlan, recommendedChannel: 'contact_form' })!.message, /I'm a software engineer\. I can/, 'a company has no first name');
+    process.env.OUTREACH_SENDER_MODE = 'personal';
+
     const blocked = planContact({ raw: RAW, decision: decideLead({ raw: RAW, enrichment: withEmail, harvest }), suppression: { isSuppressed: true, doNotContact: true, inCooldown: false, reason: 'They said no.' } });
     assert.deepEqual([blocked.recommendedChannel, blocked.decision, blocked.reason], ['avoid', 'avoid_outreach', 'They said no.']);
   } finally {
     LLMClient.generate = generate;
-    for (const name of ['OUTREACH_SENDER_MODE', 'OUTREACH_PERSONAL_NAME', 'OUTREACH_POSTAL_ADDRESS', 'PUBLIC_BASE_URL']) {
+    for (const name of ['OUTREACH_SENDER_MODE', 'OUTREACH_PERSONAL_NAME', 'OUTREACH_AGENCY_NAME', 'OUTREACH_POSTAL_ADDRESS', 'PUBLIC_BASE_URL']) {
       if (env[name] === undefined) delete process.env[name];
       else process.env[name] = env[name];
     }
