@@ -28,6 +28,8 @@ The same app also runs the first of these services: a chat that answers a client
 
 You need Node 22 and PostgreSQL with pgvector. `docker compose up -d` starts such a database on your computer.
 
+To move that database to Neon: create a project there with PostgreSQL 16, put its address into `.env` as `NEON_DATABASE_URL`, stop the app and run `npm run copy-to-neon`. It makes a backup file, copies everything, compares every row and only reads the database in Docker.
+
 ```bash
 npm install
 npx playwright install chromium

@@ -45,6 +45,7 @@ import { testReplies } from './replies.test';
 import { testSendingEmail } from './sendingEmail.test';
 import { testSentEmails } from './sentEmails.test';
 import { testTestLeads } from './testLeads.test';
+import { testCopyToNeon } from './copyToNeon.test';
 import { testLeadChecks } from './leadChecks.test';
 import { testLeadProcessor } from './leadProcessor.test';
 import { testUntrustedPages } from './untrustedPages.test';
@@ -98,6 +99,7 @@ async function runAllTests() {
     { name: 'Sending The Approved Emails', fn: testSendingEmail },
     { name: 'What Became Of The Sent Emails', fn: testSentEmails },
     { name: 'Finding The Old Test Leads', fn: testTestLeads },
+    { name: 'The Addresses For The Move To Neon', fn: testCopyToNeon },
     { name: 'Reviews, Changes And The Next Check', fn: testLeadChecks },
     { name: 'One Lead From Start To End', fn: testLeadProcessor },
     { name: 'Pages That Block Us Or Give Orders To The AI', fn: testUntrustedPages },
