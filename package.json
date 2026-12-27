@@ -11,7 +11,8 @@
     "lint": "tsc --noEmit",
     "test": "tsx tests/runAllTests.ts",
     "test:client-engine": "npm test",
-    "remove-test-leads": "tsx scripts/removeTestLeads.ts"
+    "remove-test-leads": "tsx scripts/removeTestLeads.ts",
+    "copy-to-neon": "tsx scripts/copyToNeon.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
