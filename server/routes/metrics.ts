@@ -11,7 +11,7 @@ import { listLeadPages, takeDownPages } from '../services/proof/leadPages';
 import { buildEvidenceCoverageMetrics, buildHumanGateMetrics, buildLeadCoverageMetrics, buildProviderReliabilityMetrics } from '../../lib/telemetry/observabilityMetrics';
 import { getSecurityPosture } from '../../lib/telemetry/securityPosture';
 import { getProviderCircuitSnapshot } from '../../lib/budget/providerCircuitBreaker';
-import { DEFAULT_MIN_SCORE } from '../../lib/leadEngine/leadDecision';
+import { listDueManualFollowUps } from '../services/outreach/followUpScheduler';
 import { isSample } from '../../lib/leadEngine/leadStateMachine';
 
 export const metricsRouter = Router();
@@ -30,11 +30,11 @@ metricsRouter.get('/operator-overview', async (_req: Request, res: Response): Pr
     const now = Date.now();
     const dayStart = new Date();
     dayStart.setHours(0, 0, 0, 0);
-    const [pendingReplies, attempts, pages, allLeads] = await Promise.all([
+    const [pendingReplies, attempts, pages, followUps] = await Promise.all([
       db.listInboundReplies({ status: 'pending', requiresHumanReview: true }),
       db.listOutreachAttempts(),
       listLeadPages(),
-      realLeads(),
+      listDueManualFollowUps(),
     ]);
 
     const sendsToday = attempts.filter((attempt) => {
@@ -46,6 +46,7 @@ metricsRouter.get('/operator-overview', async (_req: Request, res: Response): Pr
     res.json({
       generatedAt: new Date().toISOString(),
       repliesWaiting: pendingReplies.length,
+      followUpsDue: followUps.filter((item) => item.status === 'due').length,
       artifactViews48h: pages.filter((page) => Date.parse(page.lastSeenAt || '') >= now - 48 * 60 * 60 * 1000).length,
       sendsToday,
       // SendCorex reports what came back, and the user records it for emails from their own mailbox. Nobody reports a spam complaint about those, and zero would look like good news.
@@ -53,15 +54,6 @@ metricsRouter.get('/operator-overview', async (_req: Request, res: Response): Pr
       complaintRate: byApp.length ? byApp.filter((attempt) => attempt.report === 'complaint').length / byApp.length : null,
       bounceBreakerThreshold: 0.03,
       complaintBreakerThreshold: 0.001,
-      funnelCapacity: {
-        discovered: allLeads.length,
-        good: allLeads.filter(isGoodLead).length,
-        verificationRequired: allLeads.filter((lead) => lead.status === 'verification_required').length,
-        nurture: allLeads.filter((lead) => lead.status === 'nurture').length,
-        outreachReady: allLeads.filter((lead) => ['awaiting_approval', 'approved', 'qualified_no_contact'].includes(lead.status)).length,
-        manualChannelReady: allLeads.filter((lead) => lead.status === 'qualified_no_contact').length,
-        minimumScore: DEFAULT_MIN_SCORE,
-      },
       dataNotes: {
         sendsToday: 'Messages since midnight that did not fail.',
         artifactViews48h: 'Businesses that opened their page or demo in the last 48 hours.',

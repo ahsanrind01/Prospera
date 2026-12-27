@@ -37,7 +37,7 @@ export const WhatWorks: React.FC<{ leads: LeadRecord[] }> = ({ leads }) => {
       ) : (
         <>
           {[...services, ...reasons, ...trades].some((row) => row.contacted < ENOUGH) && (
-            <p className="text-[13px] text-slate-600 dark:text-slate-300">Rows in grey have fewer than {ENOUGH} contacted businesses. That is too few to judge, so write about one or two services and one trade until there are more.</p>
+            <p className="text-[13px] text-slate-600 dark:text-slate-300">Percentages show up from {ENOUGH} contacted businesses. Before that they are luck. You get there sooner with one trade and one or two services.</p>
           )}
           <div className={CARD}>
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">By service</h3>

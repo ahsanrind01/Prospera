@@ -905,7 +905,7 @@ export default function App() {
         <section className="flex-1 min-w-0 p-4 sm:p-6 lg:p-7 space-y-6">
           {sidebarTab === 'operator_console' ? (
             /* 1. Operator Console Workspace */
-            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading…</div>}><OperatorWorkspace leads={leads} onOpenLead={handleSelectLead} /></Suspense>
+            <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-8 text-sm text-slate-500">Loading…</div>}><OperatorWorkspace leads={leads} onOpenLead={handleSelectLead} onShowStage={showBoardStage} /></Suspense>
           ) : (
             /* 2. The board with all leads */
             <LeadBoard

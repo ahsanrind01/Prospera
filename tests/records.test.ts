@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { canTransitionLead } from '../lib/leadEngine/leadStateMachine';
 import { activeTruthClaims, buildLeadTruthClaims } from '../lib/leadEngine/leadTruth';
 import { findTrade, TRADES } from '../lib/leadEngine/trades';
 import { calculateFunnelMetrics, calculateRevenueMetrics } from '../lib/telemetry/funnelMetrics';
 import { apiClient, combineSignals, leadSchema } from '../src/lib/apiClient';
 import { approvalBlocker, emailSource, openQuestionOf, problemOf } from '../src/lib/labels';
+import { ResultsTable } from '../src/components/ResultsTable';
 import type { LeadRecord } from '../src/types';
 
 /** What the screens and the reports say about a lead must be what was stored, and why. */
@@ -28,6 +31,12 @@ export async function testRecords() {
   assert.equal(question({ verificationReasons: ['first', 'phone_not_confirmed'] }), 'Phone not confirmed');
   assert.match(question({})!, /right business\?/);
   assert.equal(question({ status: 'nurture', errorMessage: 'x' }), null);
+
+  // 1c. A percentage from two businesses is luck, so it only shows up from 30 on. The counts always do.
+  const tableFor = (contacted: number) => renderToStaticMarkup(createElement(ResultsTable, { label: 'Trade', rows: [{ key: 'Law firm', leads: contacted, contacted, answered: 1, good: 1, meetings: 0, won: 0 }] })).split('<tbody')[1];
+  assert.match(tableFor(29), />29</);
+  assert.doesNotMatch(tableFor(29), /%/);
+  assert.match(tableFor(30), />3\.3%</);
 
   // 2. The funnel counts what each lead has reached, also after it moved on. "No thanks" is an answer.
   const leads = [

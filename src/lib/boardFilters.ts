@@ -83,6 +83,16 @@ export const STAGE_FILTERS: Array<{ value: string; label: string; statuses?: Lea
   { value: 'failed', label: 'Needs retry', statuses: ['failed'] },
 ];
 
+/** The options that hold several others. Without them every lead stands in exactly one. */
+const WIDE_STAGES = ['all', NEEDS_YOU, APPROVED_OR_LATER];
+
+/** How many leads stand where. The numbers add up to all leads, and stages without leads are left out. */
+export function leadsByStage(leads: readonly LeadRecord[]): Array<{ stage: string; label: string; count: number }> {
+  return STAGE_FILTERS.filter((option) => !WIDE_STAGES.includes(option.value))
+    .map(({ value, label }) => ({ stage: value, label, count: leads.filter((lead) => inStage(lead.status, value)).length }))
+    .filter((stage) => stage.count > 0);
+}
+
 /** A stage that nobody knows, for example from an old link, hides nothing. */
 export function inStage(status: LeadStatus, stage: string): boolean {
   const statuses = STAGE_FILTERS.find((option) => option.value === stage)?.statuses;

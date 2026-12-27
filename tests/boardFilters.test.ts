@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { LeadRecord, LeadStatus, RunRecord } from '../src/types';
-import { ADVANCED_FILTERS, DEFAULT_FILTERS, filterLeads, inStage, NEEDS_YOU, searchToOpen, SERVICE_FILTERS, STAGE_COLUMNS, STAGE_FILTERS } from '../src/lib/boardFilters';
+import { ADVANCED_FILTERS, DEFAULT_FILTERS, filterLeads, inStage, leadsByStage, NEEDS_YOU, searchToOpen, SERVICE_FILTERS, STAGE_COLUMNS, STAGE_FILTERS } from '../src/lib/boardFilters';
 
 const NOW = Date.parse('2026-12-20T12:00:00Z');
 const day = (days: number) => new Date(NOW + days * 86_400_000).toISOString();
@@ -19,6 +19,13 @@ export async function testBoardFilters(): Promise<void> {
     assert.equal(STAGE_COLUMNS.filter((column) => column.statuses.includes(status)).length, 1, `${status} stands in one column`);
     assert.ok(STAGE_FILTERS.some((option) => option.value !== 'all' && inStage(status, option.value)), `a filter option finds "${status}"`);
   }
+
+  // 1b. The Summary counts every lead exactly once, so its numbers add up to the total. Empty stages are not shown.
+  const oneOfEach = leadsByStage(statuses.map((status) => lead(status, status)));
+  assert.equal(oneOfEach.reduce((sum, stage) => sum + stage.count, 0), statuses.length);
+  assert.deepEqual(leadsByStage([lead('a', 'rejected'), lead('b', 'awaiting_approval'), lead('c', 'rejected')]), [
+    { stage: 'awaiting_approval', label: 'Message to approve', count: 1 }, { stage: 'rejected', label: 'Not a fit', count: 2 },
+  ]);
 
   // 2. "Needs you" holds all that waits for the user, not only the emails to approve.
   assert.deepEqual(['awaiting_approval', 'qualified_no_contact', 'verification_required'].map((status) => inStage(status as LeadStatus, NEEDS_YOU)), [true, true, true]);
