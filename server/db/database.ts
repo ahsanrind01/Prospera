@@ -1,5 +1,5 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { eq, desc, and, gt, sql, inArray, getTableColumns } from 'drizzle-orm';
+import { asc, eq, desc, and, gt, sql, inArray, getTableColumns } from 'drizzle-orm';
 import pg from 'pg';
 import dotenv from 'dotenv';
 import { randomUUID } from 'node:crypto';
@@ -127,6 +127,17 @@ const ATTEMPT_COLUMNS = `idempotency_key AS "idempotencyKey", contact_key AS "co
   provider_message_id AS "providerMessageId", message_id AS "messageId", touch, report, reported_at AS "reportedAt"`;
 
 /** A business that a search found. "waiting" means that nobody worked on it yet. */
+/** One step of a lead from stage to stage. */
+export interface LeadStep {
+  id: string;
+  leadId: string;
+  fromStatus: LeadStatus;
+  toStatus: LeadStatus;
+  source: string;
+  metadata?: Record<string, unknown>;
+  changedAt: string;
+}
+
 export interface FoundBusiness {
   id: string;
   raw: RawLeadData;
@@ -158,15 +169,7 @@ class DatabaseService {
     outreachAttempts: [] as OutreachAttempt[],
     agentTelemetry: [] as AgentTelemetryRecord[],
     costLedger: [] as CostLedgerEntry[],
-    statusTransitions: [] as Array<{
-      id: string;
-      leadId: string;
-      fromStatus: LeadStatus;
-      toStatus: LeadStatus;
-      source: string;
-      metadata?: Record<string, unknown>;
-      changedAt: string;
-    }>,
+    statusTransitions: [] as LeadStep[],
     runRequests: {} as Record<string, string>,
     runLeases: {} as Record<string, { owner: string; expiresAt: number }>,
     leadStageClaims: {} as Record<string, { owner: string; expiresAt: number }>,
@@ -1639,6 +1642,42 @@ class DatabaseService {
       return true;
     });
     return { updated: await this.getLead(leadId), transitioned };
+  }
+
+  /** Every step of one lead, the oldest first, with what it changed. */
+  async listStepsOfLead(leadId: string): Promise<LeadStep[]> {
+    await this.init();
+    if (this.useMemoryFallback || !this.db) return this.memoryFallback.statusTransitions.filter((step) => step.leadId === leadId);
+    return await this.db.select().from(leadStatusTransitions).where(eq(leadStatusTransitions.leadId, leadId)).orderBy(asc(leadStatusTransitions.changedAt)) as LeadStep[];
+  }
+
+  /** Takes a wrongly recorded step back, all of it or nothing. The usual rules only lead forward, so this goes around them. */
+  async undoLeadStep(leadId: string, expected: LeadStatus, back: LeadStatus, { changes, stepIds, attemptKeys, replyIds, blockKeys, blockReason }: {
+    changes: Partial<LeadRecord>; stepIds: string[]; attemptKeys: string[]; replyIds: string[]; blockKeys: string[]; blockReason: string | null;
+  }): Promise<LeadRecord | null> {
+    await this.init();
+    const updatedAt = new Date().toISOString();
+    if (this.useMemoryFallback || !this.db) {
+      const memory = this.memoryFallback;
+      if (memory.leads[leadId]?.status !== expected) return null;
+      memory.leads[leadId] = { ...memory.leads[leadId], ...changes, status: back, updatedAt };
+      memory.statusTransitions = memory.statusTransitions.filter((step) => !stepIds.includes(step.id));
+      memory.outreachAttempts = memory.outreachAttempts.filter((attempt) => !attemptKeys.includes(attempt.idempotencyKey));
+      memory.inboundReplies = memory.inboundReplies.filter((reply) => !replyIds.includes(reply.id));
+      for (const key of blockKeys) if (memory.outreachControls[key]?.suppressionReason === blockReason) delete memory.outreachControls[key];
+      return memory.leads[leadId];
+    }
+    const done = await this.db.transaction(async (tx) => {
+      const changed = await tx.update(leads).set({ ...leadValues(changes), status: back, updatedAt })
+        .where(and(eq(leads.id, leadId), eq(leads.status, expected))).returning({ id: leads.id });
+      if (!changed.length) return false;
+      if (stepIds.length) await tx.delete(leadStatusTransitions).where(inArray(leadStatusTransitions.id, stepIds));
+      if (attemptKeys.length) await tx.delete(outreachAttempts).where(inArray(outreachAttempts.idempotencyKey, attemptKeys));
+      if (replyIds.length) await tx.delete(inboundReplies).where(inArray(inboundReplies.id, replyIds));
+      for (const key of blockKeys) await tx.execute(sql`DELETE FROM outreach_contact_controls WHERE contact_key = ${key} AND suppression_reason = ${blockReason}`);
+      return true;
+    });
+    return done ? this.getLead(leadId) : null;
   }
 
   async recordAgentTelemetry(record: AgentTelemetryRecord): Promise<void> {

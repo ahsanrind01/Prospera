@@ -4,7 +4,7 @@ import { emitTrace } from '../../../orchestrator/telemetryEvents';
 import type { LeadRecord, OutreachAttempt } from '../../../src/types';
 import { db } from '../../db/database';
 import { recordAccepted } from './emailSending';
-import { neverContactAgain, UNSUBSCRIBED } from './outcomes';
+import { MARKED_AS_SPAM, neverContactAgain, UNSUBSCRIBED } from './outcomes';
 import { type Feedback, findInSendingLog, readFeedback, readSendingLog, readUnsubscribed, sendcorexKey } from './sendcorex';
 import { checkSuppression, markDoNotContact } from './suppressionAndOutcomeStore';
 
@@ -50,7 +50,7 @@ const NOT_READ: Partial<Record<Feedback['kind'], string>> = {
 async function apply(attempt: OutreachAttempt, { kind, at, reason }: Feedback): Promise<void> {
   const email = addressOf(attempt);
   // First what follows from it, then the note that it is done. When the app stops in between, the next look does it again.
-  if (kind === 'complaint') await stopWriting(attempt.leadId, email, 'They marked your email as spam');
+  if (kind === 'complaint') await stopWriting(attempt.leadId, email, MARKED_AS_SPAM);
   await db.updateOutreachAttempt(attempt.idempotencyKey, { report: kind, reportedAt: at, ...(kind === 'complaint' ? {} : { status: 'failed' }) });
   if (!NOT_READ[kind]) return;
   const lead = await db.getLead(attempt.leadId);

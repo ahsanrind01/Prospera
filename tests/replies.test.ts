@@ -229,6 +229,72 @@ export async function testReplies() {
     const round = await ask(`/leads/${again.id}/mark-sent`, {});
     assert.equal(round.status, 200, `a lead can be contacted again after something new happened: ${JSON.stringify(round.body)}`);
     assert.equal((await followUpOf(again.id, 4))?.touch, 2, 'the messages of the first round do not count');
+
+    // 8. A wrong click can be taken back, step by step, with everything that it caused.
+    const undoOf = async (id: string) => (await ask(`/leads/${id}/undo-result`)).body.undo;
+    const undo = async (id: string, status: string) => ask(`/leads/${id}/undo-result`, { status });
+    const mistake = await contactedLead();
+    const neighbour = await contactedLead({ raw: { phone: mistake.raw.phone } });
+    const reachable = async (lead: LeadRecord) => !(await checkSuppression({ email: lead.enrichment!.detectedEmail, website: lead.raw.website, cooldownDays: 0 })).doNotContact;
+    const contactedBefore = (await totals())[1];
+    assert.equal((await ask('/replies', { leadId: mistake.id, category: 'not_interested', messageText: 'No thanks.' })).status, 201);
+    assert.equal(await reachable(mistake), false);
+    const offered = await undoOf(mistake.id);
+    assert.deepEqual([offered.status, offered.back, offered.reason, offered.blocked, offered.forgetsContact], ['not_interested', 'sent', 'They answered: not interested', null, false]);
+    assert.ok(Date.parse(offered.at) > 0, 'it says since when');
+    assert.equal((await undo(mistake.id, 'lost')).status, 409, 'an old window does not take back something else');
+    const back = await undo(mistake.id, 'not_interested');
+    assert.deepEqual([back.status, back.body.status, back.body.salesOutcome ?? null], [200, 'sent', null], JSON.stringify(back.body));
+    assert.equal(await reachable(mistake), true, 'the do-not-contact entry is gone');
+    assert.equal((await db.listInboundReplies()).filter((reply) => reply.leadId === mistake.id).length, 0, 'the answer that nobody gave is gone');
+    assert.equal((await followUpOf(mistake.id, 4))?.touch, 2, 'the follow-ups go on');
+    const mark = await undoOf(mistake.id);
+    assert.deepEqual([mark.status, mark.back, mark.forgetsContact], ['sent', 'approved', true]);
+    const neverSent = (await undo(mistake.id, 'sent')).body;
+    assert.deepEqual([neverSent.status, neverSent.sentAt ?? null, (await db.listOutreachAttemptsForLead(mistake.id)).length], ['approved', null, 0]);
+    assert.equal((await totals())[1], contactedBefore - 1, 'no report counts a contact that never was');
+    assert.equal(await undoOf(mistake.id), null, 'an approval is no result');
+    assert.equal((await undo(mistake.id, 'approved')).status, 409);
+
+    // Only this mistake goes. Another business with the same phone number said no for itself.
+    for (const lead of [mistake, neighbour]) {
+      if (lead === mistake) assert.equal((await ask(`/leads/${lead.id}/mark-sent`, {})).status, 200, 'it can be sent for real now');
+      assert.equal((await ask(`/leads/${lead.id}/outcome`, { status: 'not_interested' })).status, 200);
+    }
+    await undo(mistake.id, 'not_interested');
+    assert.equal((await checkSuppression({ phone: mistake.raw.phone, cooldownDays: 0 })).doNotContact, true);
+
+    // Won is no dead end either, and the step before keeps its dates.
+    const won = await contactedLead();
+    for (const status of ['interested', 'meeting_booked', 'proposal_sent', 'won']) assert.equal((await ask(`/leads/${won.id}/outcome`, { status })).status, 200);
+    const notWon = (await undo(won.id, 'won')).body;
+    assert.deepEqual([notWon.status, notWon.salesOutcome.status, notWon.salesOutcome.closedAt], ['proposal_sent', 'proposal_sent', null]);
+    assert.ok(notWon.salesOutcome.repliedAt);
+
+    // What the business did itself stays.
+    const { neverContactAgain, UNSUBSCRIBED } = await import('../server/services/outreach/outcomes');
+    const left = await contactedLead();
+    await neverContactAgain(left, UNSUBSCRIBED);
+    assert.match((await undoOf(left.id)).blocked, /They unsubscribed/);
+    assert.equal((await undo(left.id, 'not_interested')).status, 409);
+    const wrote = await contactedLead();
+    await processInboundReply({ leadId: wrote.id, messageText: 'STOP', channel: 'whatsapp' });
+    assert.equal((await db.getLead(wrote.id))!.status, 'not_interested');
+    assert.equal((await undo(wrote.id, 'not_interested')).status, 409, 'their own message is no wrong click');
+    for (const lead of [left, wrote]) assert.equal(await reachable(lead), false);
+
+    // An email that the app sent went out, so only the result can be taken back.
+    const real = await contactedLead();
+    await db.updateOutreachAttempt(`sent:${real.id}`, { status: 'accepted', providerMessageId: 'mail_1' });
+    assert.match((await undoOf(real.id)).blocked, /The app sent/);
+    assert.equal((await undo(real.id, 'sent')).status, 409);
+    await db.releaseEmail(`sent:${real.id}`);
+
+    // Older versions kept no steps. Such a lead goes back to the approval.
+    const old = await contactedLead();
+    const { id: _id, ...without } = old;
+    const legacy = await db.createLead({ ...without, id: 'reply_lead_old', raw: { ...old.raw, placeId: 'place_old', website: 'https://old.example.com/', phone: '(512) 555-0299' }, status: 'not_interested', sentAt: old.sentAt } as LeadRecord);
+    assert.deepEqual([(await undoOf(legacy.id)).back, (await undo(legacy.id, 'not_interested')).body.status], ['awaiting_approval', 'awaiting_approval']);
   } finally {
     globalThis.fetch = fetchBefore;
     LLMClient.generate = generate;

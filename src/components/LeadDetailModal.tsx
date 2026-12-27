@@ -18,6 +18,7 @@ import { EmailSending, LeadRecord, LostReason, OutreachTouch, LeadTruthClaim, Sa
 import { LeadOverview } from './lead/LeadOverview';
 import { LeadEvidence } from './lead/LeadEvidence';
 import { Section } from './lead/LeadKit';
+import { ResultMistake } from './lead/ResultMistake';
 import { LeadDetailErrorBoundary } from './LeadDetailErrorBoundary';
 import { canTransitionLead } from '../../lib/leadEngine/leadStateMachine';
 import { emailCheck, emailRoute } from '../../lib/leadEngine/contactRoutes';
@@ -623,7 +624,8 @@ const LeadDetailDialog: React.FC<
   );
   const resultForm = (
     <Section title="What happened after contact">
-        <div className="space-y-3 text-[12px]">
+        <ResultMistake lead={lead} onUndone={(updated) => { onLeadChanged?.(updated); setOutcomeMessage({ text: `Taken back. This lead is “${statusLabel(updated.status)}” again.`, ok: true }); }} />
+        {outcomeOptions.length > 0 && <div className="space-y-3 text-[12px]">
           <div>
             <label htmlFor="lead-outcome" className="text-[12px] text-[#736B60] dark:text-[#8b949e] font-medium block mb-1">Result</label>
             <select
@@ -685,7 +687,7 @@ const LeadDetailDialog: React.FC<
           >
             {savingOutcome ? 'Saving…' : 'Save result'}
           </button>
-        </div>
+        </div>}
       {outcomeMessage && <p role="status" className={`text-[12px] font-medium ${noteTone(outcomeMessage.ok)}`}>{outcomeMessage.text}</p>}
     </Section>
   );
@@ -858,7 +860,7 @@ const LeadDetailDialog: React.FC<
               reviewPacket={reviewPacket}
               score={finalScore}
               scoreEditor={canChangeScore ? scoreEditor : undefined}
-              result={outcomeOptions.length > 0 ? resultForm : undefined}
+              result={outcomeOptions.length > 0 || lead.status === 'won' || outcomeMessage ? resultForm : undefined}
               onChooseService={canChooseService ? (service) => {
                 if (canLeave()) void runDecision(async () => { setActionNote(await onChooseService!(lead.id, service)); }, 'The service could not be changed.', false);
               } : undefined}

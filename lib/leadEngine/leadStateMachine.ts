@@ -58,6 +58,9 @@ const ANSWERED_WELL: readonly LeadStatus[] = ['replied', 'interested', 'meeting_
 /** An invented business that shows how the app looks. No report counts it. */
 export const isSample = (lead: Pick<LeadRecord, 'isSynthetic' | 'raw'>): boolean => Boolean(lead.isSynthetic || lead.raw?.isSynthetic);
 
+/** A lead only stands in one of these stages after the first contact. */
+export const wasContactedAt = (status: string): boolean => (CONTACTED as readonly string[]).includes(status);
+
 /** The business got a message or a call from us. Every report counts it the same way. */
 export function wasContacted(lead: Pick<LeadRecord, 'status' | 'sentAt' | 'salesOutcome'>): boolean {
   return CONTACTED.includes(lead.status) || Boolean(lead.sentAt || lead.salesOutcome?.contactedAt);

@@ -940,6 +940,20 @@ export interface LeadRecord {
 }
 
 /** One message to a business, or one call. */
+/** The last thing that the user recorded about a lead, in case it was a mistake. */
+export interface ResultUndo {
+  status: LeadStatus;
+  /** Where the lead stands after that. */
+  back: LeadStatus;
+  at: string | null;
+  /** Why nobody may write to this business now. */
+  reason: string | null;
+  /** Why it has to stay, or null. */
+  blocked: string | null;
+  /** Without this step the business was never contacted. */
+  forgetsContact: boolean;
+}
+
 export interface OutreachAttempt {
   idempotencyKey: string;
   /** The channel and the address, for example "email:info@example.com". */
