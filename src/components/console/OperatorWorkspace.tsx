@@ -54,7 +54,7 @@ const TABS: { view: OperatorView; label: string; Icon: React.ElementType; forCli
   { view: 'proofs', label: 'Pages and demos', Icon: Sparkles },
 ];
 
-export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (leadId: string) => void }> = ({ leads, onOpenLead }) => {
+export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (leadId: string) => void; onShowStage: (stage: string) => void }> = ({ leads, onOpenLead, onShowStage }) => {
   // The SLA queue is the operator home because it is the shortest path from
   // attention to revenue. The measured overview remains one click away.
   const [currentView, setCurrentView] = useState<OperatorView>('replies');
@@ -135,7 +135,7 @@ export const OperatorWorkspace: React.FC<{ leads: LeadRecord[]; onOpenLead?: (le
 
       {/* Main View Area */}
       <div>
-        {currentView === 'overview' && <OperatorOverview onReplyCountChange={setPendingRepliesCount} />}
+        {currentView === 'overview' && <OperatorOverview leads={leads} onReplyCountChange={setPendingRepliesCount} onOpenView={setCurrentView} onShowStage={onShowStage} />}
         {currentView === 'approvals' && <ApprovalQueue onActionComplete={fetchClientsAndCounts} />}
         {currentView === 'replies' && (
           <div className="space-y-5">

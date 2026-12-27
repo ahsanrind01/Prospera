@@ -68,6 +68,8 @@ Together that is enough for about 200 first emails a month. (Calculated, not mea
 
 ## Sending emails from the app
 
+Each message says who you are and ends with your name and `https://swarmforge.agency`. To change either, see `lib/leadEngine/sender.ts`. When the app starts after an update, unsent texts that you did not approve or change get the new words.
+
 Without a key you send every email from your own mailbox. With SendCorex (free: 3,000 emails a month) the app sends the one that you click. Nothing goes out by itself.
 
 1. In SendCorex: confirm a domain, best an own part of it like `mail.your-company.com`. Create a sender on it that is called exactly `Your Name from Your Company`. Create a key that may send emails, with `feedback:read`, `contact:read` and `logs:read`.

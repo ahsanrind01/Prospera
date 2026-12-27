@@ -206,6 +206,23 @@ export async function suppressLead(lead: Pick<LeadRecord, 'id' | 'raw' | 'enrich
   });
 }
 
+/** The entries that a no of this lead made. What belongs to another business that also said no is left out. */
+export async function blockKeysOf(lead: Pick<LeadRecord, 'id' | 'raw' | 'enrichment'>, emails: string[]): Promise<string[]> {
+  const keysOf = (item: Pick<LeadRecord, 'id' | 'raw' | 'enrichment'>) =>
+    extractEntityKeys({ leadId: item.id, phone: item.raw.phone, email: item.enrichment?.detectedEmail || item.raw.email, website: item.raw.website });
+  const keys = new Set([...keysOf(lead), ...emails.map((email) => `email:${normalizeKey(email)}`)]);
+  for (const other of await db.listLeads()) {
+    const shared = other.id === lead.id ? [] : keysOf(other).filter((key) => keys.has(key));
+    if (shared.length && (await db.getOutreachControl(`id:${normalizeKey(other.id)}`))?.suppressed) shared.forEach((key) => keys.delete(key));
+  }
+  return [...keys];
+}
+
+/** The database forgot these entries, so the fast copy does too. */
+export function forgetBlocks(keys: string[], reason: string | null): void {
+  for (const key of keys) if (MEMORY_SUPPRESSIONS.get(key)?.reason === reason) MEMORY_SUPPRESSIONS.delete(key);
+}
+
 /**
  * Records an outreach contact event to initiate channel cooldown.
  */

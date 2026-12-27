@@ -18,6 +18,26 @@ export function humanize(value: unknown): string {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : '';
 }
 
+/** Older versions stored short codes such as "no_website_or_dead" inside a sentence. */
+export function readable(text?: string | null): string {
+  return (text || '').replace(/\b[a-z]+(?:_[a-z0-9]+)+\b/g, (code, at: number) => {
+    const words = humanize(code);
+    return at ? words.charAt(0).toLowerCase() + words.slice(1) : words;
+  });
+}
+
+/** The strongest reason to write to this business, or null when there is none. */
+export function problemOf(lead: Pick<LeadRecord, 'decisionSummary'>): string | null {
+  const problem = readable(lead.decisionSummary?.door);
+  return problem && problem !== 'No clear problem found' ? problem : null;
+}
+
+/** What the user has to answer before the app goes on, or null. */
+export function openQuestionOf(lead: Pick<LeadRecord, 'status' | 'errorMessage' | 'verificationReasons'>): string | null {
+  if (lead.status !== 'verification_required') return null;
+  return readable(lead.errorMessage || lead.verificationReasons?.at(-1)) || 'Is this the right business? Compare its name, address and website.';
+}
+
 const STATUS_LABELS: Record<string, string> = {
   found: 'Found',
   enriching: 'Checking website',

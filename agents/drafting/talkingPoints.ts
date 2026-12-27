@@ -125,17 +125,17 @@ const POINTS: Record<string, (value: Facts, now: Date) => Point | null> = {
     : null,
   no_online_booking_appointment_trade: (value) => ({
     subject: 'booking on your website',
-    fact: 'Your website has no online booking, so every appointment has to go through the phone.',
+    fact: 'I found no way to book a time on your website.',
     offers: { assistant: forBooking(value), web_app: BOOKING_APP },
   }),
-  no_booking_capability: (value) => ({ subject: 'booking on your website', fact: 'Your website has no online booking.', offers: { assistant: forBooking(value), web_app: BOOKING_APP } }),
+  no_booking_capability: (value) => ({ subject: 'booking on your website', fact: 'I found no way to book a time on your website.', offers: { assistant: forBooking(value), web_app: BOOKING_APP } }),
   booking_complaint: (value, now) => {
     const review = reviewFact(value, now, 'booking is hard');
     return review && { ...review, offers: { assistant: forBooking(value), web_app: BOOKING_APP } };
   },
   phone_only_no_digital_capture: () => ({
     subject: 'calls that nobody can pick up',
-    fact: 'On your website the phone is the only way to reach you, so a call that nobody can pick up leaves nothing behind.',
+    fact: 'On your website I found only a phone number to reach you, so a call that nobody can pick up leaves nothing behind.',
     offers: { assistant: TEXT_BACK },
   }),
   no_website_or_dead: (value) => ({

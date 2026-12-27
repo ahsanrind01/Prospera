@@ -1,7 +1,7 @@
 import { Type } from '@google/genai';
 import { LLMClient } from '../../lib/core/llmClient';
 import { logger } from '../../lib/core/logger';
-import { emailSignature } from '../../lib/leadEngine/sender';
+import { emailSignature, senderIntroduction } from '../../lib/leadEngine/sender';
 import type { DraftingOutput, HarvestedSignal, OutreachTouch, RawLeadData } from '../../src/types';
 import { safePromptData } from '../enrichment/lib/untrustedContent';
 import { buildBrief, type MessageBrief } from './talkingPoints';
@@ -31,7 +31,7 @@ export function plainMessages(brief: MessageBrief, request: Pick<DraftRequest, '
   const paragraphs = (...parts: Array<string | null | undefined>) => parts.filter(Boolean).join('\n\n');
   const opening = first
     ? request.kind === 'single'
-      ? paragraphs(first.fact, first.offer, 'Is that still a problem, or have you already solved it?')
+      ? paragraphs(first.fact, first.offer, brief.sample)
       : paragraphs(first.fact, brief.demand, first.offer, request.proofUrl ? 'Worth a look?' : brief.sample)
     // No problem was found, so we ask instead of telling.
     : paragraphs(brief.demand || `I looked at what customers find online about ${brief.business}.`, brief.question, `I ask because ${brief.offer} Is that useful to you?`);
@@ -83,6 +83,16 @@ RULES
 - Return ${plain.length} message${plain.length === 1 ? '' : 's'}.${faults.length ? `\n\nYOUR LAST ANSWER WAS NOT USABLE:\n${faults.map((fault) => `- ${fault}`).join('\n')}` : ''}`;
 }
 
+/** Says who we are right before what we can do. Never inside a paragraph with the words of a customer. */
+function introduce(paragraphs: string[]): string[] {
+  const offer = /(^|[.!?]\s+)(?=I can |I ask because )/;
+  const place = paragraphs.findIndex((paragraph) => !/["“”]/.test(paragraph) && offer.test(paragraph));
+  const introduction = senderIntroduction();
+  return place < 0
+    ? [...paragraphs.slice(0, -1), introduction, ...paragraphs.slice(-1)]
+    : paragraphs.map((paragraph, index) => (index === place ? paragraph.replace(offer, (before) => `${before}${introduction} `) : paragraph));
+}
+
 const validSubject = (subject: unknown): subject is string =>
   typeof subject === 'string' && wordCount(subject) >= 2 && wordCount(subject) <= 7 && !hasGenericSpamLanguage(subject) && !/^(?:re|fwd?):|!|[[\]]/i.test(subject.trim());
 
@@ -130,7 +140,8 @@ export async function runDraftingAgent(request: DraftRequest): Promise<DraftingO
   const signature = emailSignature();
   const sequence: Partial<Record<TouchKey, OutreachTouch>> = {};
   plain.forEach((message, index) => {
-    const paragraphs = texts[index].split(/\n{2,}/);
+    const written = texts[index].split(/\n{2,}/);
+    const paragraphs = message.key === 'touch1' ? introduce(written) : written;
     if (request.proofUrl && message.key === 'touch1') paragraphs.splice(-1, 0, `I put what I found on one page: ${request.proofUrl}`);
     if (request.proofUrl && message.key === 'touch2') paragraphs.push(`The page with what I found is still here: ${request.proofUrl}`);
     sequence[message.key] = { subject, message: [greeting, ...paragraphs, signature].join('\n\n'), delayDays: DAYS[message.key] };

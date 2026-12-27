@@ -116,6 +116,7 @@ export async function processInboundReply(input: {
   const now = new Date();
   const lead = input.leadId ? await db.getLead(input.leadId) : null;
   const channel = input.channel || 'email';
+  const fromThem = !input.category;
   let saysNo = NO.includes(category) && read.confidence === 1;
   const noAnswer = category === 'auto_reply' || category === 'bounce_notification';
 
@@ -124,7 +125,7 @@ export async function processInboundReply(input: {
     const reason = `They answered: ${category === 'hostile' ? 'an angry no' : category === 'unsubscribe' ? 'no more messages' : 'not interested'}`;
     try {
       if (input.senderContact?.includes('@')) await markDoNotContact({ email: input.senderContact, reason });
-      if (lead) await neverContactAgain(lead, reason);
+      if (lead) await neverContactAgain(lead, reason, fromThem);
       actionTaken = 'Added to the do-not-contact list. No more messages to this business.';
     } catch (error) {
       if (!(error instanceof BlockNotSaved)) throw error;
@@ -135,7 +136,7 @@ export async function processInboundReply(input: {
   } else if (noAnswer) {
     actionTaken = category === 'auto_reply' ? 'An automatic message. The next message waits a week.' : 'The email came back. That address is not used again.';
   } else if (lead) {
-    await recordOutcome(lead, category === 'interested' ? 'interested' : 'replied');
+    await recordOutcome(lead, category === 'interested' ? 'interested' : 'replied', { fromThem });
   }
 
   const waits = !saysNo && !noAnswer;

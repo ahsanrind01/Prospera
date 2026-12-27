@@ -4,7 +4,7 @@ import { buildContactRoutes, emailCheck, emailRoute } from '../../../lib/leadEng
 import { nextCheckAt } from '../../../lib/leadEngine/nextCheck';
 import { priceOf, serviceById, serviceOf, SERVICES, servicesOf } from '../../../lib/leadEngine/services';
 import { buildBrief } from '../../../agents/drafting/talkingPoints';
-import { emailSource, humanize, websiteLabel, type Tone } from '../../lib/labels';
+import { emailSource, humanize, openQuestionOf, readable, websiteLabel, type Tone } from '../../lib/labels';
 import { findingInWords, newsOf, notKnown, openingTimes, siteToolNames, socialPages, softwareFacts, sourceName, waysIn, weakPoints, WEBSITE_PARTS, whyNotRead } from '../../lib/leadFacts';
 import { Badge, body, CopyButton, Facts, line, More, muted, Note, Out, Section, shortUrl, strong, TEXT_TONES, linkStyle } from './LeadKit';
 import { LeadReviews } from './LeadReviews';
@@ -67,7 +67,7 @@ const WhyThisLead: React.FC<{ lead: LeadRecord }> = ({ lead }) => {
   return (
     <Section title="Why this lead">
       <div className="space-y-2">
-        <p className={`text-[16px] font-semibold leading-snug ${strong}`}>{humanize(summary.door)}</p>
+        <p className={`text-[16px] font-semibold leading-snug ${strong}`}>{readable(summary.door)}</p>
         {summary.doorQuote && <p className={`border-l-2 border-[#C9A36B] pl-3 text-[13.5px] ${body}`}>{summary.doorQuote}</p>}
       </div>
       <Facts rows={[
@@ -399,7 +399,7 @@ export const LeadOverview: React.FC<{
   onChooseService?: (service: ServiceId | null) => void;
   choosing?: boolean;
 }> = ({ lead, reviewPacket, score, scoreEditor, result, onChooseService, choosing }) => {
-  const question = lead.status === 'verification_required' ? lead.errorMessage || lead.verificationReasons?.at(-1) : null;
+  const question = openQuestionOf(lead);
   const next = nextCheckAt(lead);
   const missing = notKnown(lead);
   return (

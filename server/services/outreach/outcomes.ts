@@ -7,9 +7,16 @@ import { suppressLead } from './suppressionAndOutcomeStore';
 /** The reason on the do-not-contact list when somebody pressed the unsubscribe link. The list of sent emails looks for it. */
 export const UNSUBSCRIBED = 'They unsubscribed from your emails';
 
+/** The reason when their mail program reported the email as spam. */
+export const MARKED_AS_SPAM = 'They marked your email as spam';
+/** The source of a step that the business took itself. The user cannot take it back. */
+export const FROM_THEM = 'from_the_business';
+
 export type OutcomeDetails = Partial<Pick<SalesOutcome, 'lostReason' | 'notes' | 'revenueAmount' | 'revenueCurrency' | 'revenueType'>> & {
   /** Why nobody may write to this business again. */
   reason?: string;
+  /** The business did it itself, for example with a message that the app received. */
+  fromThem?: boolean;
 };
 
 /**
@@ -38,7 +45,7 @@ export async function recordOutcome(lead: LeadRecord, status: SalesOutcome['stat
   };
   // The emails promise it: who says no is never contacted again. When that cannot be saved, the lead stays where it is and the user hears it.
   if (status === 'not_interested') await suppressLead(lead, details.reason || 'They are not interested');
-  const { transitioned, updated } = await db.transitionLeadStatus(lead.id, lead.status, status, { salesOutcome }, 'sales_outcome');
+  const { transitioned, updated } = await db.transitionLeadStatus(lead.id, lead.status, status, { salesOutcome }, details.fromThem ? FROM_THEM : 'sales_outcome');
   if (!transitioned) return null;
   emitTrace({
     runId: lead.runId, leadId: lead.id, leadName: lead.raw.name, agent: 'human_gate', status: 'completed',
@@ -49,8 +56,8 @@ export async function recordOutcome(lead: LeadRecord, status: SalesOutcome['stat
 }
 
 /** They asked us to stop, or the user decided it. Blocks every way to reach them, wherever the lead stands now. */
-export async function neverContactAgain(lead: LeadRecord, reason: string): Promise<void> {
-  if (await recordOutcome(lead, 'not_interested', { reason })) return;
+export async function neverContactAgain(lead: LeadRecord, reason: string, fromThem = false): Promise<void> {
+  if (await recordOutcome(lead, 'not_interested', { reason, fromThem })) return;
   await suppressLead(lead, reason);
   if (canTransitionLead(lead.status, 'rejected')) await db.transitionLeadStatus(lead.id, lead.status, 'rejected', { errorMessage: reason }, 'do_not_contact');
 }

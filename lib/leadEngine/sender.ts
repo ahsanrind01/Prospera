@@ -14,6 +14,18 @@ export function configuredSender(): { mode: ContactSenderMode; identity: string 
   return { mode: 'not_configured', identity: MISSING_SENDER };
 }
 
+/** Where people look up who writes to them. lib/leadEngine/services.ts holds what this website sells. */
+export const WEBSITE = 'https://swarmforge.agency';
+
+/** One sentence about who offers this. A company name alone tells the reader nothing. */
+export function senderIntroduction(): string {
+  const { mode, identity } = configuredSender();
+  return mode === 'personal' || mode === 'hybrid' ? `I'm ${identity.split(', ')[0]}, a software engineer.` : 'I\'m a software engineer.';
+}
+
+/** The name, the company and the website, each on a line of its own. */
+export const senderLines = (): string => `${configuredSender().identity.replace(', ', '\n')}\n${WEBSITE}`;
+
 /**
  * The end of every email: who writes, where they are, and how to say no. A
  * commercial email needs the last two by law in the US (CAN-SPAM), and a way
@@ -21,7 +33,7 @@ export function configuredSender(): { mode: ContactSenderMode; identity: string 
  */
 export function emailSignature(): string {
   return [
-    configuredSender().identity.replace(', ', '\n'),
+    senderLines(),
     process.env.OUTREACH_POSTAL_ADDRESS?.trim(),
     '\nNot interested? Reply "no" and I will not write again.',
   ].filter(Boolean).join('\n');

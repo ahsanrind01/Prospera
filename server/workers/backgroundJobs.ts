@@ -10,6 +10,7 @@ import { remindAboutVisitors } from '../services/proof/demoEngagementSignals';
 import { recomputeCalibration } from '../services/calibration/recomputeCalibration';
 import { followSentEmails } from '../services/outreach/deliveryReports';
 import { startRecheck } from './recheckLeads';
+import { refreshOldTexts } from './refreshOldTexts';
 
 let timers: NodeJS.Timeout[] = [];
 
@@ -19,6 +20,9 @@ export function startBackgroundJobs(): void {
   });
   void db.pruneOperationalData().catch((err: any) => {
     logger.error({ err: err.message }, '[Database] Operational retention failed');
+  });
+  void refreshOldTexts().catch((err: any) => {
+    logger.error({ err: err.message }, '[Texts] The old texts could not be written again');
   });
   startBookingSweeper();
   startInboundQueueWorker();

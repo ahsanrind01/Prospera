@@ -9,6 +9,11 @@ type FollowUpItem = { leadId: string; leadName: string; channel: string; touch: 
 
 const canSend = (item: FollowUpItem) => Boolean(item.sending?.on && !item.sending.blocked);
 
+const FollowUpText: React.FC<{ item: FollowUpItem }> = ({ item }) => <div className="space-y-2">
+  {item.subject && <p className="text-[12px] text-slate-600 dark:text-slate-300">Subject: <strong>{item.subject}</strong></p>}
+  <p className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 dark:bg-slate-950 p-3 text-[13px] leading-relaxed text-slate-800 dark:text-slate-200">{item.message}</p>
+</div>;
+
 export const FollowUpQueue: React.FC<{ onOpenLead?: (leadId: string) => void; onAnswered: (leadId: string) => void }> = ({ onOpenLead, onAnswered }) => {
   const [items, setItems] = useState<FollowUpItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,15 +68,20 @@ export const FollowUpQueue: React.FC<{ onOpenLead?: (leadId: string) => void; on
         <div className="text-right">
           <span className={`text-[12px] font-semibold ${item.status === 'due' ? 'text-rose-600' : 'text-indigo-600'}`}>{item.status === 'due' ? 'Due now' : 'Planned'}</span>
           <p className="text-[12px] text-slate-500">{new Date(item.scheduledAt).toLocaleDateString()}</p>
-          {item.status !== 'due' && <button type="button" onClick={() => onAnswered(item.leadId)} className="mt-1 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300 hover:underline">They answered</button>}
         </div>
       </div>
+      {item.status !== 'due' && <div className="space-y-2">
+        <details>
+          <summary className="cursor-pointer py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200">Read the text</summary>
+          <FollowUpText item={item} />
+        </details>
+        <button type="button" onClick={() => onAnswered(item.leadId)} className="block rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200">Write down their answer</button>
+      </div>}
       {item.status === 'due' && <>
-        {item.subject && <p className="text-[12px] text-slate-600 dark:text-slate-300">Subject: <strong>{item.subject}</strong></p>}
-        <p className="whitespace-pre-wrap rounded-lg bg-slate-50 dark:bg-slate-950 p-3 text-[13px] leading-relaxed text-slate-800 dark:text-slate-200">{item.message}</p>
+        <FollowUpText item={item} />
         {item.sending?.on && item.sending.blocked && <p className="text-[12px] text-amber-800 dark:text-amber-300">{item.sending.blocked}</p>}
         <div className="flex flex-wrap justify-end gap-2">
-          <button type="button" onClick={() => onAnswered(item.leadId)} className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200">They answered</button>
+          <button type="button" onClick={() => onAnswered(item.leadId)} className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200">Write down their answer</button>
           <button type="button" onClick={() => void copy(item)} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200">{copiedId === item.leadId ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} {copiedId === item.leadId ? 'Copied' : 'Copy text'}</button>
           <button type="button" onClick={() => void recordFollowUp(item)} disabled={busyId === item.leadId} className={canSend(item) ? 'rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-50' : 'rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[12px] font-bold text-white disabled:opacity-50'}>{busyId === item.leadId && !canSend(item) ? 'Saving…' : 'I sent it'}</button>
           {canSend(item) && <button type="button" onClick={() => void send(item)} disabled={busyId === item.leadId} className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[12px] font-bold text-white disabled:opacity-50">{busyId === item.leadId ? 'Sending…' : 'Send email'}</button>}

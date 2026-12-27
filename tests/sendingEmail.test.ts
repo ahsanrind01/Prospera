@@ -246,6 +246,9 @@ export async function testSendingEmail() {
     await nothingWentOut(first, /not due/, 2);
     await letTimePass(4 * DAY);
     const queue = (await ask('/outreach/follow-ups')).body.queue as any[];
+    const due = queue.filter((item) => item.status === 'due').length;
+    assert.ok(due > 0);
+    assert.equal((await ask('/operator-overview')).body.followUpsDue, due, 'the Summary shows how many follow-ups wait');
     const followUp = queue.find((item) => item.leadId === first.id);
     assert.deepEqual([followUp.touch, followUp.status, followUp.sending.blocked, followUp.contact], [2, 'due', null, first.enrichment!.detectedEmail]);
     assert.match(queue.find((item) => item.leadId === byHand.id).sending.blocked, /from your own mailbox, so send this one as a reply from there/);

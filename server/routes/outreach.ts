@@ -11,6 +11,7 @@ import { OutreachChannel, LeadRecord } from '../../src/types';
 import { normalizeOutreachContact } from '../services/outreach/contactKey';
 import { followUpsToSend, listSentEmails, NotSent, sendLeadEmail, sendTestEmail } from '../services/outreach/emailSending';
 import { recordOutcome } from '../services/outreach/outcomes';
+import { resultToUndo, undoResult } from '../services/outreach/undoResult';
 import { checkSuppression, markDoNotContact } from '../services/outreach/suppressionAndOutcomeStore';
 
 export const outreachRouter = Router();
@@ -159,6 +160,21 @@ outreachRouter.post('/leads/:id/mark-sent', outreachLimiter, async (req: Request
     data: { sentAt: marked.updated?.sentAt, byHand: true, contactKey },
   });
   res.json(marked.updated);
+});
+
+/** Was the last result a mistake? This says what it was and what taking it back does. */
+outreachRouter.get('/leads/:id/undo-result', async (req: Request, res: Response) => {
+  const lead = await db.getLead(req.params.id);
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  res.json({ undo: await resultToUndo(lead) });
+});
+
+outreachRouter.post('/leads/:id/undo-result', async (req: Request, res: Response) => {
+  const lead = await db.getLead(req.params.id);
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const updated = await undoResult(lead, String(req.body?.status || ''));
+  if (!updated) return res.status(409).json({ error: (await resultToUndo(lead))?.blocked || 'This lead changed a moment ago. Open it again.', code: 'STATE_CONFLICT' });
+  res.json(updated);
 });
 
 outreachRouter.post('/leads/:id/outcome', async (req: Request, res: Response) => {

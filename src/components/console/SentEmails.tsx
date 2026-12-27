@@ -137,7 +137,7 @@ export const SentEmails: React.FC<{ onOpenLead?: (leadId: string) => void; onAns
                         </div>
                         <div className="flex flex-wrap items-center gap-3">
                           <span className={`rounded-full px-2.5 py-0.5 text-[12px] font-semibold ${result.tone}`}>{result.text}</span>
-                          {email.waiting && <button type="button" onClick={() => onAnswered(email.leadId)} className="text-[12px] font-semibold text-indigo-700 hover:underline dark:text-indigo-300">They answered</button>}
+                          {email.waiting && <button type="button" onClick={() => onAnswered(email.leadId)} className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800">Write down their answer</button>}
                         </div>
                       </li>
                     );

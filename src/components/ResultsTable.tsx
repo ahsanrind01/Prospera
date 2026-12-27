@@ -1,7 +1,7 @@
 import React from 'react';
 import { rateRange, type Results } from '../../lib/telemetry/results';
 
-/** Below this many contacted businesses a percentage is mostly luck. */
+/** Below this many contacted businesses a percentage is mostly luck, so the table shows none. */
 export const ENOUGH = 30;
 const percent = (rate: number) => `${(rate * 100).toFixed(rate > 0 && rate < 0.1 ? 1 : 0)}%`;
 
@@ -33,9 +33,9 @@ export const ResultsTable: React.FC<{ label: string; rows: Results[]; name?: (ke
               <td className="px-2 py-2.5 text-right">{row.good}</td>
               <td className="px-2 py-2.5 text-right">{row.meetings}</td>
               <td className="px-2 py-2.5 text-right">{row.won}</td>
-              <td className="px-2 py-2.5 text-right font-semibold">{percent(row.good / row.contacted)}</td>
+              <td className="px-2 py-2.5 text-right font-semibold">{few ? '–' : percent(row.good / row.contacted)}</td>
               <td className="px-2 py-2.5 text-right" title={few ? `Too few to judge: fewer than ${ENOUGH} contacted` : undefined}>
-                {percent(range.low)} to {percent(range.high)}
+                {few ? 'Too few' : `${percent(range.low)} to ${percent(range.high)}`}
               </td>
             </tr>
           );
